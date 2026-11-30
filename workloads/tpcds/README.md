@@ -350,14 +350,14 @@ latency and phase statement rates, not a TPC-DS score.
 ```bash
 ./build/stroppy run tpcds -d trino \
   -D url='http://trino@localhost:8080?catalog=iceberg&schema=tpcds' \
-  --query-benchmark --streams 4 --query-repetitions 2 --cache-state warm \
+  --query-benchmark=true --streams 4 --query-repetitions 2 --cache-state warm \
   --dataset-id sf1 --s3-metrics-url http://localhost:19001/stats \
   --report-file /tmp/trino-query.json
 
 # Skip the SF=1 answer validation when only timings are wanted.
 ./build/stroppy run tpcds -d impala \
   -D url='impala://localhost:21050?auth=NOSASL' \
-  --query-benchmark --query-warmup --steps query_warmup,query_power,query_throughput \
+  --query-benchmark=true --query-warmup=true --steps query_warmup,query_power,query_throughput \
   --streams 4 --cache-state warm --report-file /tmp/impala-query.json
 ```
 
