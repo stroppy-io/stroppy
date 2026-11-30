@@ -34,16 +34,18 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 ### Fixed
 
 - Read-only TPC-DS query benchmarks run through the workload driver and read every result row, so Trino and Impala timings include full query execution and late errors. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
-- `tpcds/s3 --file-rows` sets rows per Parquet file; load retries purge only uncommitted files, while committed snapshots are left intact. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
-- `tpcds/s3` rejects non-S3 warehouse targets before dropping or purging tables, and strips URL credentials from its dataset report. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
-- `tpcds/s3` removes previous Parquet data when resetting tables, so repeated Impala runs do not read stale files. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
+- `tpcds/s3 --file-rows` sets rows per Parquet file; a failed insert or append clears only that attempt's upload, while committed and ambiguous snapshots and earlier files are left intact. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
+- `tpcds/s3` rejects non-S3 warehouse targets, including trailing `?` and `#`, before dropping or purging tables, and strips URL credentials from its dataset report. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
+- `tpcds/s3` reset purges previous Parquet data only when the catalog still owns the table, and refuses a non-empty unowned prefix so a shared warehouse is not deleted. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
 - TPC-DS encoded offline answers are checked on Trino and Impala as well as the built-in SQL drivers when the SF=1 dataset is already loaded. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
-- TPC-DS query 12 returns null instead of failing with division by zero when a generated revenue group is empty. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
+- TPC-DS queries 12, 20, and 98 return null instead of failing with division by zero when a generated revenue group is empty. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
 - TPC-DS grouping queries 36, 70, and 86 run on Trino and Impala by ordering over selected output aliases instead of grouping expressions. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
-- TPC-DS queries that divide integer quantities use wider decimal casts so Trino and Impala keep the specification's fractional answers. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
+- TPC-DS queries that divide integer quantities or average decimal sales use wider decimal inputs and cross-products, so Trino and Impala keep the specification's fractional answers and growth ranking. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
 - `tpcds/s3` no longer contacts the catalog while a workload is described, so `stroppy probe` works offline. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
-- Trino and Impala runs execute only the workload; table setup and loading stay with `tpcds/s3`, and S3 credentials come from the AWS default chain instead of workload parameters. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
-- TPC-DS answer validation sorts rows by full-precision values, so two different rows can no longer share a rounded sort key and be compared against the wrong answer row. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
+- Trino and Impala query runs never execute `drop_schema`, Impala can register missing external tables with `create_schema`, and S3 credentials come from the AWS default chain instead of workload parameters. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
+- TPC-DS answer validation matches rows as tolerance-aware multisets, so differently formatted but equal rows no longer report false mismatches. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
+- The Impala driver defaults to NOSASL authentication when the URL omits `auth`, and query timeouts and cancellation now reach the active Hive operation. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
+- Read-only query benchmark latency excludes failed statements, and a phase reports `complete: false` unless every selected stream and repetition finished. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
 
 ## [6.4.3] - 2026-11-24
 

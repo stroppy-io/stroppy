@@ -39,6 +39,21 @@ func TestPurgeDataPrefixRemovesOnlyDatasetFiles(t *testing.T) {
 	require.FileExists(t, keep)
 }
 
+func TestPrefixEmptyDetectsObjects(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "data")
+	require.NoError(t, os.MkdirAll(root, 0o755))
+
+	empty, err := prefixEmpty(context.Background(), nil, root)
+	require.NoError(t, err)
+	require.True(t, empty)
+
+	require.NoError(t, os.WriteFile(filepath.Join(root, "part.parquet"), []byte("x"), 0o600))
+
+	empty, err = prefixEmpty(context.Background(), nil, root)
+	require.NoError(t, err)
+	require.False(t, empty)
+}
+
 func TestLoadContributionSumsTableStats(t *testing.T) {
 	w := &s3Workload{report: s3LoadReport{
 		ScaleFactor: 1, SchemaSHA256: "0123456789abcdef",
@@ -72,6 +87,8 @@ func TestValidateS3LoadTargetsRejectsUnsafeValues(t *testing.T) {
 		{"http://localhost:8181", "s3://warehouse", "../escape", ""},
 		{"http://localhost:8181", "s3://warehouse", "tpcds", "ftp://localhost"},
 		{"localhost:8181", "s3://warehouse", "tpcds", ""},
+		{"http://localhost:8181", "s3://warehouse?", "tpcds", ""},
+		{"http://localhost:8181", "s3://warehouse#", "tpcds", ""},
 	}
 
 	for _, tc := range cases {

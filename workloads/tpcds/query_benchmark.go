@@ -153,20 +153,34 @@ func (w *workload) executeQueryBenchmark(d *bench.Def, wrap func(bench.Action) b
 	}
 
 	power := w.queryPerf.addPhase("power", 1)
-	w.captureS3Stats(power)
+	w.s3CaptureStep(d, "query_power_s3_before", power)
 
 	power.status = string(d.Execution.WorkerStep("query_power",
 		w.queryInitializer("power", 1, wrap), bench.OncePerWorker(1)).Status)
-	w.captureS3Stats(power)
+	w.s3CaptureStep(d, "query_power_s3_after", power)
 
 	throughput := w.queryPerf.addPhase("throughput", w.streams)
-	w.captureS3Stats(throughput)
+	w.s3CaptureStep(d, "query_throughput_s3_before", throughput)
 
 	throughput.status = string(d.Execution.WorkerStep("query_throughput",
 		w.queryInitializer("throughput", w.streams, wrap), bench.OncePerWorker(w.streams)).Status)
-	w.captureS3Stats(throughput)
+	w.s3CaptureStep(d, "query_throughput_s3_after", throughput)
 
 	return d.Execution.Err()
+}
+
+// s3CaptureStep registers the counter snapshot as an execution action, so
+// defining the workload performs no HTTP work before the run starts.
+func (w *workload) s3CaptureStep(d *bench.Def, name string, phase *queryPerfPhase) {
+	if w.queryPerf.S3MetricsURL == "" {
+		return
+	}
+
+	d.Execution.Step(name, func(context.Context, *bench.Bench) error {
+		w.captureS3Stats(phase)
+
+		return nil
+	})
 }
 
 func (w *workload) queryInitializer(phase string, workers int, wrap func(bench.Action) bench.Action) bench.WorkerInit {
@@ -392,11 +406,17 @@ func buildQueryBenchmarkReport(state *queryPerfState) queryBenchmarkReport {
 	durations := map[string][]float64{}
 
 	for _, phase := range state.phases {
-		summary := summarizeQueryPhase(phase)
+		summary := summarizeQueryPhase(phase, state.Repetitions)
 		value.Phases = append(value.Phases, summary)
 
 		for i := range phase.runs {
 			for _, query := range phase.runs[i].queries {
+				// A failed statement's duration is not a latency sample; mixing
+				// it in turns a fast error into an apparently faster query.
+				if query.Error != "" {
+					continue
+				}
+
 				durations[query.Name] = append(durations[query.Name], query.Seconds*1000)
 			}
 		}
@@ -422,8 +442,8 @@ func buildQueryBenchmarkReport(state *queryPerfState) queryBenchmarkReport {
 	return value
 }
 
-func summarizeQueryPhase(phase *queryPerfPhase) queryBenchmarkPhase {
-	stats := collectPhaseStats(phase)
+func summarizeQueryPhase(phase *queryPerfPhase, repetitions int) queryBenchmarkPhase {
+	stats := collectPhaseStats(phase, phase.streams*repetitions)
 
 	summary := queryBenchmarkPhase{
 		Name: phase.name, Status: phase.status, Streams: phase.streams,
@@ -452,10 +472,12 @@ type phaseStats struct {
 // collectPhaseStats measures one phase window over all runs. Repetitions inside
 // independent workers are not barrier-synchronized, so per-repetition windows
 // would mix workers' rep boundaries; the phase window is the honest wall clock.
-func collectPhaseStats(phase *queryPerfPhase) phaseStats {
+func collectPhaseStats(phase *queryPerfPhase, expectedRuns int) phaseStats {
 	var first, last time.Time
 
-	stats := phaseStats{complete: len(phase.runs) > 0}
+	// A canceled repetition never appends its run, so the count has to reach
+	// the selected streams * repetitions before the phase is complete.
+	stats := phaseStats{complete: len(phase.runs) == expectedRuns && expectedRuns > 0}
 
 	for i := range phase.runs {
 		run := &phase.runs[i]

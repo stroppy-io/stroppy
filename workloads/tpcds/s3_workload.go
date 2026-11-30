@@ -88,8 +88,15 @@ type s3TableStat struct {
 
 func init() { bench.Register(S3) }
 
-func defineS3(d *bench.Def) error {
+func defineS3(d *bench.Def) (err error) {
 	w := &s3Workload{}
+
+	// Close the workload-owned catalog even when step filters exclude the
+	// close_catalog step; a filtered run still opens it for load or verify.
+	defer func() {
+		err = errors.Join(err, w.closeCatalog(context.Background(), nil))
+	}()
+
 	w.catalogURI, _ = d.Param.String("catalog-uri", "http://localhost:8181", "Iceberg REST catalog URL.")
 	w.warehouse, _ = d.Param.String("warehouse", "s3://warehouse", "S3 warehouse location; the bucket must exist.")
 	w.namespace, _ = d.Param.String("namespace", "tpcds", "Iceberg namespace to create and load tables into.")
@@ -100,8 +107,15 @@ func defineS3(d *bench.Def) error {
 	w.fileRows, _ = d.Param.Int("file-rows", 65536,
 		"Rows per Parquet file; larger files reduce lakehouse scan overhead.", bench.Min(1))
 	w.loadRetries, _ = d.Param.Int("load-retries", 2,
-		"Retry a table load from a fresh source after a transient S3 error.", bench.Min(0))
+		"Retry a table load from a fresh source after a transient S3 error.", bench.Min(0), bench.Max(100))
 	w.reset, _ = d.Param.Bool("reset", true, "Drop and purge existing tables in the namespace before creating them.")
+
+	// The load step opens tables when create_tables is filtered out. Reusing
+	// that path must not drop and purge the dataset the operator wants to load
+	// into, so reset only applies to a selected create_tables step.
+	if !d.Execution.Enabled("create_tables") {
+		w.reset = false
+	}
 
 	if err := validateS3LoadTargets(w.catalogURI, w.warehouse, w.namespace, w.endpoint); err != nil {
 		return err
@@ -142,6 +156,68 @@ func (w *s3Workload) tableLocation(name string) string {
 
 func (w *s3Workload) dataLocation(name string) string {
 	return w.tableLocation(name) + "/data"
+}
+
+// attemptCleanupTimeout bounds the detached cleanup of an uncommitted upload,
+// where the parent context is already canceled.
+const attemptCleanupTimeout = 30 * time.Second
+
+// purgeAttempt removes only this attempt's uploaded files. The data directory
+// can hold files from earlier runs, which Impala reads directly, so a failed
+// insert or append must not delete them.
+func purgeAttempt(ctx context.Context, props iceberg.Properties, prefix string) error {
+	if prefix == "" {
+		return nil
+	}
+
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), attemptCleanupTimeout)
+	defer cancel()
+
+	return purgeDataPrefix(cleanupCtx, props, prefix)
+}
+
+// prefixEmpty reports whether the location holds no objects. A reset may reuse
+// an empty prefix without catalog ownership, but must not delete files another
+// catalog sharing the warehouse may own.
+func prefixEmpty(ctx context.Context, props iceberg.Properties, location string) (bool, error) {
+	storage, err := iceio.LoadFS(ctx, props, location)
+	if err != nil {
+		return false, err
+	}
+
+	if closer, ok := storage.(io.Closer); ok {
+		defer closer.Close()
+	}
+
+	listable, ok := storage.(iceio.ListableIO)
+	if !ok {
+		return false, fmt.Errorf("%w: storage cannot list %s", errS3Configuration, location)
+	}
+
+	empty := true
+
+	err = listable.WalkDir(location, func(_ string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			if errors.Is(walkErr, fs.ErrNotExist) {
+				return fs.SkipAll
+			}
+
+			return walkErr
+		}
+
+		if !entry.IsDir() {
+			empty = false
+
+			return fs.SkipAll
+		}
+
+		return nil
+	})
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return false, err
+	}
+
+	return empty, nil
 }
 
 // purgeDataPrefix removes Parquet files left by an earlier load. Regenerated
@@ -249,7 +325,8 @@ func validateS3LoadTargets(catalogURI, warehouse, namespace, endpoint string) er
 
 	parsed, err := url.Parse(warehouse)
 	if err != nil || parsed.Scheme != "s3" || parsed.Host == "" ||
-		parsed.RawQuery != "" || parsed.Fragment != "" || parsed.User != nil {
+		parsed.ForceQuery || parsed.RawQuery != "" || parsed.Fragment != "" ||
+		parsed.User != nil || strings.ContainsAny(warehouse, "?#") {
 		return fmt.Errorf("%w: warehouse must be s3://bucket/prefix", errS3Configuration)
 	}
 
@@ -321,18 +398,40 @@ func (w *s3Workload) connect(ctx context.Context) error {
 }
 
 func (w *s3Workload) createTables(ctx context.Context, b *bench.Bench) error {
-	if err := w.connect(ctx); err != nil {
+	tables, err := w.prepareCatalog(ctx)
+	if err != nil {
 		return err
+	}
+
+	w.tables = make([]s3TableEntry, 0, len(tables))
+
+	for _, schema := range tables {
+		entry, err := w.provisionTable(ctx, schema)
+		if err != nil {
+			return err
+		}
+
+		w.tables = append(w.tables, entry)
+	}
+
+	b.Log.Info("TPC-DS Iceberg tables created", "namespace", w.namespace, "tables", len(w.tables))
+
+	return nil
+}
+
+func (w *s3Workload) prepareCatalog(ctx context.Context) ([]s3TableSchema, error) {
+	if err := w.connect(ctx); err != nil {
+		return nil, err
 	}
 
 	tables, err := readS3Schema()
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	schemaBytes, err := files.ReadFile("schema.pg.sql")
 	if err != nil {
-		return fmt.Errorf("%w: %w", errS3Schema, err)
+		return nil, fmt.Errorf("%w: %w", errS3Schema, err)
 	}
 
 	sum := sha256.Sum256(schemaBytes)
@@ -340,43 +439,74 @@ func (w *s3Workload) createTables(ctx context.Context, b *bench.Bench) error {
 
 	if err := w.catalog.CreateNamespace(ctx, table.Identifier{w.namespace}, nil); err != nil &&
 		!errors.Is(err, catalog.ErrNamespaceAlreadyExists) {
-		return err
+		return nil, err
 	}
 
-	w.tables = make([]s3TableEntry, 0, len(tables))
+	return tables, nil
+}
 
-	for _, schema := range tables {
-		identifier := table.Identifier{w.namespace, schema.name}
+func (w *s3Workload) provisionTable(ctx context.Context, schema s3TableSchema) (s3TableEntry, error) {
+	identifier := table.Identifier{w.namespace, schema.name}
 
-		if w.reset {
-			if err := w.catalog.DropTable(ctx, identifier); err != nil &&
-				!errors.Is(err, catalog.ErrNoSuchTable) {
-				return fmt.Errorf("drop %s: %w", schema.name, err)
-			}
-
-			// Impala reads the table as a Hive external directory, so uncommitted
-			// or previous-run Parquet files must not survive a reset.
-			if err := purgeDataPrefix(ctx, w.properties(), w.dataLocation(schema.name)); err != nil {
-				return fmt.Errorf("reset %s data: %w", schema.name, err)
-			}
+	if w.reset {
+		if err := w.resetTable(ctx, identifier, schema.name); err != nil {
+			return s3TableEntry{}, err
 		}
-
-		icebergSchema, err := table.ArrowSchemaToIcebergWithFreshIDs(schema.arrowSchema(), false)
-		if err != nil {
-			return fmt.Errorf("convert %s schema: %w", schema.name, err)
-		}
-
-		tbl, err := w.catalog.CreateTable(ctx, identifier, icebergSchema,
-			catalog.WithLocation(w.tableLocation(schema.name)),
-			catalog.WithProperties(iceberg.Properties{"format-version": "2"}))
-		if err != nil {
-			return fmt.Errorf("create %s: %w", schema.name, err)
-		}
-
-		w.tables = append(w.tables, s3TableEntry{schema: schema, iceberg: icebergSchema, tbl: tbl})
 	}
 
-	b.Log.Info("TPC-DS Iceberg tables created", "namespace", w.namespace, "tables", len(w.tables))
+	icebergSchema, err := table.ArrowSchemaToIcebergWithFreshIDs(schema.arrowSchema(), false)
+	if err != nil {
+		return s3TableEntry{}, fmt.Errorf("convert %s schema: %w", schema.name, err)
+	}
+
+	tbl, err := w.catalog.CreateTable(ctx, identifier, icebergSchema,
+		catalog.WithLocation(w.tableLocation(schema.name)),
+		catalog.WithProperties(iceberg.Properties{"format-version": "2"}))
+	if err != nil {
+		// Without reset, reuse tables an earlier run or tpcds/s3 created
+		// instead of failing because create_tables was not selected.
+		if !w.reset && errors.Is(err, catalog.ErrTableAlreadyExists) {
+			tbl, err = w.catalog.LoadTable(ctx, identifier)
+		}
+
+		if err != nil {
+			return s3TableEntry{}, fmt.Errorf("create %s: %w", schema.name, err)
+		}
+	}
+
+	return s3TableEntry{schema: schema, iceberg: icebergSchema, tbl: tbl}, nil
+}
+
+// resetTable drops the catalog table and purges only a prefix the catalog
+// owned. Without a catalog table, a non-empty prefix may belong to another
+// catalog sharing the warehouse, so a reset refuses to delete it.
+func (w *s3Workload) resetTable(ctx context.Context, identifier table.Identifier, name string) error {
+	location := w.dataLocation(name)
+
+	err := w.catalog.DropTable(ctx, identifier)
+	if err == nil {
+		// Impala reads the table as a Hive external directory, so uncommitted
+		// or previous-run Parquet files must not survive a reset.
+		if purgeErr := purgeDataPrefix(ctx, w.properties(), location); purgeErr != nil {
+			return fmt.Errorf("reset %s data: %w", name, purgeErr)
+		}
+
+		return nil
+	}
+
+	if !errors.Is(err, catalog.ErrNoSuchTable) {
+		return fmt.Errorf("drop %s: %w", name, err)
+	}
+
+	empty, err := prefixEmpty(ctx, w.properties(), location)
+	if err != nil {
+		return fmt.Errorf("inspect %s data: %w", name, err)
+	}
+
+	if !empty {
+		return fmt.Errorf("%w: %s data exists but the catalog has no table %s.%s owning it",
+			errS3Configuration, name, w.namespace, name)
+	}
 
 	return nil
 }
@@ -426,7 +556,7 @@ func (w *s3Workload) loadTable(ctx context.Context, b *bench.Bench, entry *s3Tab
 			}
 		}
 
-		err := w.tryLoadTable(ctx, b, entry, location)
+		prefix, err := w.tryLoadTable(ctx, b, entry, location)
 		if err == nil {
 			return nil
 		}
@@ -441,14 +571,12 @@ func (w *s3Workload) loadTable(ctx context.Context, b *bench.Bench, entry *s3Tab
 			return err
 		}
 
-		if stageErr.stage == loadStageInsert && attempt+1 < attempts && s3.IsTransient(stageErr.err) {
-			continue
+		if purgeErr := purgeAttempt(ctx, w.properties(), prefix); purgeErr != nil {
+			return errors.Join(err, purgeErr)
 		}
 
-		if w.reset {
-			if purgeErr := purgeDataPrefix(ctx, w.properties(), location); purgeErr != nil {
-				return errors.Join(err, purgeErr)
-			}
+		if w.reset && stageErr.stage == loadStageInsert && attempt+1 < attempts && s3.IsTransient(stageErr.err) {
+			continue
 		}
 
 		return err
@@ -481,28 +609,36 @@ func (w *s3Workload) prepareRetry(
 
 func (w *s3Workload) tryLoadTable(
 	ctx context.Context, b *bench.Bench, entry *s3TableEntry, location string,
-) error {
+) (prefix string, err error) {
 	schema := entry.schema.arrowSchema()
 
 	source, err := tpcdsgen.NewBatchSource(entry.schema.name, w.scaleFactor)
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	result, err := s3.InsertTyped(ctx, w.properties(), location, schema,
 		source, s3.InsertOptions{Workers: w.workers, FileRows: w.fileRows, Convert: s3.TextRowConverter(schema)})
 	if err != nil {
-		return &tableLoadError{stage: loadStageInsert, err: fmt.Errorf("load %s: %w", entry.schema.name, err)}
+		if result != nil {
+			prefix = result.Prefix
+		}
+
+		return prefix, &tableLoadError{stage: loadStageInsert, err: fmt.Errorf("load %s: %w", entry.schema.name, err)}
 	}
 
 	txn := entry.tbl.NewTransaction()
 	if err := txn.AddFiles(ctx, result.Paths, nil, false); err != nil {
-		return &tableLoadError{stage: loadStageAppend, err: fmt.Errorf("add %s files: %w", entry.schema.name, err)}
+		return result.Prefix, &tableLoadError{
+			stage: loadStageAppend, err: fmt.Errorf("add %s files: %w", entry.schema.name, err),
+		}
 	}
 
 	entry.tbl, err = txn.Commit(ctx)
 	if err != nil {
-		return &tableLoadError{stage: loadStageCatalog, err: fmt.Errorf("commit %s: %w", entry.schema.name, err)}
+		return result.Prefix, &tableLoadError{
+			stage: loadStageCatalog, err: fmt.Errorf("commit %s: %w", entry.schema.name, err),
+		}
 	}
 
 	w.report.Tables = append(w.report.Tables, s3TableStat{
@@ -517,7 +653,7 @@ func (w *s3Workload) tryLoadTable(
 		"snapshot", entry.tbl.CurrentSnapshot().SnapshotID, "files", len(result.Paths),
 		"rows", result.Rows, "bytes", result.Bytes)
 
-	return nil
+	return "", nil
 }
 
 func retryDelay(attempt int) time.Duration {
@@ -588,9 +724,12 @@ func (w *s3Workload) verify(ctx context.Context, b *bench.Bench) error {
 }
 
 func (w *s3Workload) closeCatalog(context.Context, *bench.Bench) error {
-	if w.catalog != nil {
-		return w.catalog.Close()
+	if w.catalog == nil {
+		return nil
 	}
 
-	return nil
+	err := w.catalog.Close()
+	w.catalog = nil
+
+	return err
 }

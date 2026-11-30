@@ -165,6 +165,7 @@ func TestWriteParquetFilesHonorFileRows(t *testing.T) {
 		table, err := pqarrow.ReadTable(t.Context(), file, nil, pqarrow.ArrowReadProperties{}, memory.DefaultAllocator)
 		require.NoError(t, err)
 
+		require.LessOrEqual(t, table.NumRows(), int64(3))
 		rows += table.NumRows()
 		table.Release()
 		require.NoError(t, file.Close())

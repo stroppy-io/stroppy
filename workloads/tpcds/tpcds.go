@@ -247,7 +247,13 @@ func define(d *bench.Def) error {
 		}
 	}
 
-	step("drop_schema", w.drop)
+	// Query-only engines read tables provisioned by tpcds/s3. Dropping them
+	// before an ordinary query run would destroy that provisioning, so only
+	// load-capable drivers get a destructive setup step.
+	if !queryOnlyDriver(w.driver) {
+		step("drop_schema", w.drop)
+	}
+
 	step("create_schema", w.create)
 
 	// Query-only engines read a dataset produced by tpcds/s3, so the load path

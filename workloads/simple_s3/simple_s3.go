@@ -50,8 +50,15 @@ type workload struct {
 
 func init() { bench.Register(Test) }
 
-func define(d *bench.Def) error {
+func define(d *bench.Def) (err error) {
 	w := &workload{}
+
+	// Close the workload-owned catalog even when step filters exclude the
+	// close_catalog step; a filtered run still opens it for create/load/verify.
+	defer func() {
+		err = errors.Join(err, w.closeCatalog(context.Background(), nil))
+	}()
+
 	w.catalogURI, _ = d.Param.String("catalog-uri", "http://localhost:8181", "Iceberg REST catalog URL.")
 	w.warehouse, _ = d.Param.String("warehouse", "s3://warehouse", "S3 warehouse location; the bucket must exist.")
 	w.namespace, _ = d.Param.String("namespace", "stroppy", "Iceberg namespace.")
@@ -157,11 +164,14 @@ func (w *workload) create(ctx context.Context, b *bench.Bench) error {
 }
 
 func (w *workload) closeCatalog(context.Context, *bench.Bench) error {
-	if w.cat != nil {
-		return w.cat.Close()
+	if w.cat == nil {
+		return nil
 	}
 
-	return nil
+	err := w.cat.Close()
+	w.cat = nil
+
+	return err
 }
 
 func (w *workload) open(ctx context.Context) error {
@@ -265,12 +275,14 @@ func (w *workload) check(ctx context.Context, b *bench.Bench) error {
 
 	var count int64
 
+	seen := make(map[int64]struct{}, w.rows)
+
 	for record, readErr := range records {
 		if readErr != nil {
 			return readErr
 		}
 
-		err = verifyRecord(record, w.rows)
+		err = verifyRecord(record, w.rows, seen)
 		count += record.NumRows()
 		record.Release()
 
@@ -288,7 +300,7 @@ func (w *workload) check(ctx context.Context, b *bench.Bench) error {
 	return nil
 }
 
-func verifyRecord(record arrow.RecordBatch, rows int64) error {
+func verifyRecord(record arrow.RecordBatch, rows int64, seen map[int64]struct{}) error {
 	ids, idsOK := record.Column(0).(*array.Int64)
 	labels, labelsOK := record.Column(1).(*array.String)
 
@@ -305,6 +317,12 @@ func verifyRecord(record arrow.RecordBatch, rows int64) error {
 			labels.Value(row) != fmt.Sprintf("row-%d", id) || values.Value(row) != field.Int64(uint64(id-1), 0, valueMax) {
 			return errVerification
 		}
+
+		if _, duplicate := seen[id]; duplicate {
+			return fmt.Errorf("%w: duplicate id %d", errVerification, id)
+		}
+
+		seen[id] = struct{}{}
 	}
 
 	return nil

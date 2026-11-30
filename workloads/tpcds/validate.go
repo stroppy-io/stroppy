@@ -17,11 +17,12 @@ import (
 	"github.com/stroppy-io/stroppy/v6/pkg/report"
 )
 
-// The SF=1 answer comparator treats results as multisets. Rows are sorted by a
-// rounded key before a positional compare, so legitimate row-ordering
-// differences (NULLS FIRST vs LAST, tie order) never read as mismatches. Numeric cells
-// compare within a small tolerance; everything else compares exact. Best-effort: deltas
-// are logged, not thrown. Every supported SQL port uses the same qualification answers.
+// The SF=1 answer comparator treats results as multisets: every actual row
+// matches a distinct expected row within numeric tolerance, so row-ordering
+// differences (NULLS FIRST vs LAST, tie order) never read as mismatches. Numeric
+// cells compare within a small tolerance; everything else compares exact.
+// Best-effort: deltas are logged, not thrown. Every supported SQL port uses the
+// same qualification answers.
 
 type answerBlock struct {
 	Columns []string   `json:"columns"`
@@ -231,32 +232,40 @@ func (w *workload) validationContribution(snapshot bench.ReportContext) (bench.R
 
 func compareQuery(query string, got [][]string, want answerBlock) compareResult {
 	wantRows := sortedWant(want.Rows)
+	unmatched := append([][]string(nil), wantRows...)
 
 	var deltas []string
 
-	budget := max(len(got), len(wantRows))
-	for i := range budget {
-		var g, w []string
-		if i < len(got) {
-			g = got[i]
+	for _, g := range got {
+		match := -1
+
+		// Match within tolerance instead of by a rounded sort key: two rows
+		// that differ only in numeric formatting must pair regardless of order.
+		for i, w := range unmatched {
+			if len(cellDeltas(i, g, w)) == 0 {
+				match = i
+
+				break
+			}
 		}
 
-		if i < len(wantRows) {
-			w = wantRows[i]
+		if match >= 0 {
+			unmatched = append(unmatched[:match], unmatched[match+1:]...)
+
+			continue
 		}
 
-		switch {
-		case g == nil:
-			deltas = append(deltas, fmt.Sprintf("row %d: missing, want=%v", i, w))
-		case w == nil:
-			deltas = append(deltas, fmt.Sprintf("row %d: extra, got=%v", i, g))
-		default:
-			deltas = append(deltas, cellDeltas(i, g, w)...)
+		if len(deltas) < maxDeltas {
+			deltas = append(deltas, fmt.Sprintf("extra, got=%v", g))
 		}
+	}
 
+	for _, w := range unmatched {
 		if len(deltas) >= maxDeltas {
 			break
 		}
+
+		deltas = append(deltas, fmt.Sprintf("missing, want=%v", w))
 	}
 
 	status := "ok"

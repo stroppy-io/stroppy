@@ -7,12 +7,14 @@ package impala
 import (
 	"context"
 	"database/sql"
+	stddriver "database/sql/driver"
 	"errors"
 	"fmt"
 	"net/url"
 	"strings"
 	"time"
 
+	"github.com/beltran/gohive/v2"
 	"go.uber.org/zap"
 
 	"github.com/stroppy-io/stroppy/v6/pkg/common/logger"
@@ -20,8 +22,6 @@ import (
 	"github.com/stroppy-io/stroppy/v6/pkg/driver"
 	"github.com/stroppy-io/stroppy/v6/pkg/driver/sqldriver"
 	"github.com/stroppy-io/stroppy/v6/pkg/driver/stats"
-
-	_ "github.com/beltran/gohive/v2" // registers the "hive" database/sql driver
 )
 
 var errUnsupported = errors.New("impala driver: inserts are not supported")
@@ -56,10 +56,12 @@ func NewDriver(ctx context.Context, opts driver.Options) (*Driver, error) {
 		return nil, err
 	}
 
-	db, err := sql.Open("hive", dsn)
+	connector, err := (&gohive.Driver{}).OpenConnector(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open impala: %w", err)
 	}
+
+	db := sql.OpenDB(hiveContextConnector{base: connector})
 
 	if err := sqldriver.ApplySQLConfig(db, opts.Config.SQL); err != nil {
 		db.Close()
@@ -111,7 +113,52 @@ func hiveDSN(raw string) (string, error) {
 		parsed.Path = "/default"
 	}
 
+	// gohive panics on an empty auth when it opens the binary transport, and
+	// Impala's own HS2 default is NOSASL. An explicit auth always wins.
+	query := parsed.Query()
+	if query.Get("auth") == "" {
+		query.Set("auth", "NOSASL")
+		parsed.RawQuery = query.Encode()
+	}
+
 	return parsed.String(), nil
+}
+
+// hiveContextConnector adapts gohive's legacy QueryContext (which takes
+// []driver.Value) to database/sql's context-aware interface. Without it,
+// database/sql falls back to Query with a background context, so a statement
+// deadline is only checked before the call and never enforced during it.
+type hiveContextConnector struct{ base stddriver.Connector }
+
+func (c hiveContextConnector) Connect(ctx context.Context) (stddriver.Conn, error) {
+	conn, err := c.base.Connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	return &hiveConn{Conn: conn}, nil
+}
+
+func (c hiveContextConnector) Driver() stddriver.Driver { return c.base.Driver() }
+
+type hiveConn struct{ stddriver.Conn }
+
+func (c *hiveConn) QueryContext(
+	ctx context.Context, query string, args []stddriver.NamedValue,
+) (stddriver.Rows, error) {
+	legacy, ok := c.Conn.(interface {
+		QueryContext(ctx context.Context, query string, args []stddriver.Value) (stddriver.Rows, error)
+	})
+	if !ok {
+		return nil, stddriver.ErrSkip
+	}
+
+	values := make([]stddriver.Value, len(args))
+	for i := range args {
+		values[i] = args[i].Value
+	}
+
+	return legacy.QueryContext(ctx, query, values)
 }
 
 func trimStatement(sqlStr string) string {

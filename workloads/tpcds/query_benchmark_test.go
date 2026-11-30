@@ -67,6 +67,42 @@ func TestQueryBenchmarkReportComputesWindowsAndStats(t *testing.T) {
 	require.InEpsilon(t, 400.0, query.MaxMS, 1e-9)
 }
 
+func TestQueryBenchmarkPhaseIncompleteWhenRepetitionMissing(t *testing.T) {
+	base := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	state := &queryPerfState{
+		Streams: 1, Repetitions: 2,
+		phases: []*queryPerfPhase{{
+			name: "power", streams: 1,
+			runs: []queryPerfRun{{stream: 0, repetition: 0, started: base, finished: base.Add(time.Second), complete: true}},
+		}},
+	}
+
+	report := buildQueryBenchmarkReport(state)
+	require.False(t, report.Phases[0].Complete)
+}
+
+func TestQueryBenchmarkLatencySkipsFailedStatements(t *testing.T) {
+	base := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	state := &queryPerfState{
+		Streams: 1, Repetitions: 1,
+		phases: []*queryPerfPhase{{
+			name: "power", streams: 1,
+			runs: []queryPerfRun{{
+				stream: 0, repetition: 0, started: base, finished: base.Add(time.Second), complete: true,
+				queries: []benchmarkQuery{
+					{Name: "query_1", Seconds: 0.100},
+					{Name: "query_1", Seconds: 0.001, Error: "boom"},
+				},
+			}},
+		}},
+	}
+
+	report := buildQueryBenchmarkReport(state)
+	require.Len(t, report.Queries, 1)
+	require.Equal(t, 1, report.Queries[0].Runs)
+	require.InEpsilon(t, 100.0, report.Queries[0].MedianMS, 1e-9)
+}
+
 func TestS3StatsDeltaSubtractsSnapshots(t *testing.T) {
 	before := &s3StatsSnapshot{
 		Requests: 10, BytesIn: 100, BytesOut: 200, Errors: 1, LatencySumMS: 1000,

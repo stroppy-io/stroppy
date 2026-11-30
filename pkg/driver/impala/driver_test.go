@@ -12,9 +12,9 @@ import (
 func TestHiveDSN(t *testing.T) {
 	cases := map[string]string{
 		"impala://localhost:21050?auth=NOSASL":   "hive://localhost:21050/default?auth=NOSASL",
-		"impala://localhost:21050":               "hive://localhost:21050/default",
-		"hive://localhost:21050/default":         "hive://localhost:21050/default",
-		"impala://impala.example.com:21050/?x=1": "hive://impala.example.com:21050/default?x=1",
+		"impala://localhost:21050":               "hive://localhost:21050/default?auth=NOSASL",
+		"hive://localhost:21050/default":         "hive://localhost:21050/default?auth=NOSASL",
+		"impala://impala.example.com:21050/?x=1": "hive://impala.example.com:21050/default?auth=NOSASL&x=1",
 	}
 
 	for raw, want := range cases {

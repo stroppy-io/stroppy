@@ -300,9 +300,10 @@ The standalone query-stream generator remains available through
 ## Object-store engines
 
 When the default driver is `trino` or `impala`, the workload uses
-`trino.sql`/`impala.sql` and expects tables to already exist. Load them first
-with the `tpcds/s3` workload, which writes typed Parquet through the S3 driver
-and commits Iceberg snapshots:
+`trino.sql`/`impala.sql` and expects tables to already exist. An ordinary query
+run does not drop them; remove tables through the catalog or a `tpcds/s3` reset.
+Load them first with the `tpcds/s3` workload, which writes typed Parquet through
+the S3 driver and commits Iceberg snapshots:
 
 Credentials are read from the AWS default chain (`AWS_ACCESS_KEY_ID`,
 `AWS_SECRET_ACCESS_KEY`, or a profile), not from workload flags:
@@ -328,7 +329,12 @@ SDK v2 jars the Hive metastore image does not ship.
 `--file-rows` controls rows per Parquet file (default 65536); `--load-retries`
 retries a table from a fresh source after a transient S3 error. A reset purges
 only the table's data prefix and validates the catalog, warehouse, namespace,
-and endpoint first.
+and endpoint first. It deletes that prefix only when the catalog still owns the
+table; if the catalog has no table there, a non-empty prefix is refused so a
+shared warehouse is never purged. Selecting `load_data` without `create_tables`
+opens existing tables instead of resetting them, and a failed insert or append
+clears just that attempt's upload; an ambiguous catalog commit leaves its files
+intact.
 
 The fixture fronts RustFS with `s3proxy`, a transparent reverse proxy that
 records request counts, bytes, status codes, and latency. The S3 API is at
@@ -337,9 +343,10 @@ records request counts, bytes, status codes, and latency. The S3 API is at
 catalog, Trino, and Impala all use the proxy.
 
 A second, comparable local backend is SeaweedFS 3.93:
-`test/compose.s3-seaweed.yml` uses `weed server` with signed S3 credentials from
-`test/seaweed_conf/s3.json`, the same proxy, and the same Trino catalog. It uses
-the same host ports, so run the two stacks sequentially. Its catalog disables
+`test/compose.s3-seaweed.yml` uses `weed server` with signed S3 credentials
+generated from `STROPPY_S3_ACCESS_KEY` and `STROPPY_S3_SECRET_KEY`, the same
+proxy, and the same Trino catalog. It uses the same host ports, so run the two
+stacks sequentially. Its catalog disables
 the AWS SDK checksum trailers with `AWS_REQUEST_CHECKSUM_CALCULATION=when_required`;
 SeaweedFS rejects the trailer-framed metadata uploads otherwise.
 

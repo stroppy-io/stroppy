@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"math"
 	"os"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -53,6 +52,12 @@ func run() int {
 
 	if *pgDSN == "" {
 		fmt.Fprintln(os.Stderr, "-pg is required")
+
+		return exitUsage
+	}
+
+	if *maxDeltas < 1 {
+		fmt.Fprintln(os.Stderr, "-max-deltas must be positive")
 
 		return exitUsage
 	}
@@ -294,44 +299,46 @@ func normalize(value any) string {
 	}
 }
 
+// compare matches rows as multisets: each actual row must pair with a
+// reference row whose cells are equal within tolerance, regardless of sort
+// order. Sorting text would let rows that differ only in numeric formatting
+// land in different positions.
 func compare(want, got [][]string, maxDeltas int) []string {
-	want = sorted(want)
-	got = sorted(got)
+	unmatched := append([][]string(nil), want...)
 
 	var deltas []string
 
-	budget := max(len(got), len(want))
-	for i := range budget {
-		if delta := compareRow(i, want, got); delta != "" {
-			deltas = append(deltas, delta)
+	for _, g := range got {
+		match := -1
+
+		for i, w := range unmatched {
+			if compareCells(0, w, g) == "" {
+				match = i
+
+				break
+			}
 		}
 
+		if match >= 0 {
+			unmatched = append(unmatched[:match], unmatched[match+1:]...)
+
+			continue
+		}
+
+		if len(deltas) < maxDeltas {
+			deltas = append(deltas, fmt.Sprintf("extra %v", g))
+		}
+	}
+
+	for _, w := range unmatched {
 		if len(deltas) >= maxDeltas {
 			break
 		}
+
+		deltas = append(deltas, fmt.Sprintf("missing %v", w))
 	}
 
 	return deltas
-}
-
-func compareRow(i int, want, got [][]string) string {
-	var w, g []string
-	if i < len(want) {
-		w = want[i]
-	}
-
-	if i < len(got) {
-		g = got[i]
-	}
-
-	switch {
-	case w == nil:
-		return fmt.Sprintf("row %d: extra %v", i, g)
-	case g == nil:
-		return fmt.Sprintf("row %d: missing %v", i, w)
-	default:
-		return compareCells(i, w, g)
-	}
 }
 
 func compareCells(i int, w, g []string) string {
@@ -368,14 +375,3 @@ func cellsMatch(got, want string) bool {
 
 	return abs/math.Max(math.Abs(wn), 1) <= relTolerance
 }
-
-func sorted(rows [][]string) [][]string {
-	out := append([][]string(nil), rows...)
-	sort.SliceStable(out, func(i, j int) bool { return rowKey(out[i]) < rowKey(out[j]) })
-
-	return out
-}
-
-// rowKey keeps full precision so rows with different values never share a
-// synthetic sort key; compare applies the numeric tolerance afterwards.
-func rowKey(cells []string) string { return strings.Join(cells, "\x00") }

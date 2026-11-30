@@ -214,6 +214,10 @@ type InsertResult struct {
 	Bytes           int64
 	GenerateSeconds float64
 	WriteSeconds    float64
+	// Prefix names the attempt-specific subdirectory holding these files. It is
+	// set before any upload, so a caller can clean up partial files after a
+	// failed insert without touching files outside the attempt.
+	Prefix string
 }
 
 // InsertTyped streams source batches as Parquet files under location and returns
@@ -243,20 +247,6 @@ func InsertTyped(
 		fileRows = defaultFileRows
 	}
 
-	fs, err := iceio.LoadFS(ctx, properties, location)
-	if err != nil {
-		return nil, err
-	}
-
-	writer, ok := fs.(iceio.WriteFileIO)
-	if !ok {
-		return nil, errLocation
-	}
-
-	if closer, canClose := fs.(io.Closer); canClose {
-		defer closer.Close()
-	}
-
 	prefix := strings.TrimRight(location, "/") + "/" + uuid.NewString()
 
 	var (
@@ -265,9 +255,28 @@ func InsertTyped(
 		statsMu sync.Mutex
 	)
 
+	result.Prefix = prefix
+
 	rows, err := common.RunParallelBatch(ctx, source, workers, min(fileRows, cursorBatchRows),
 		func(workerCtx context.Context, chunk common.Chunk, cursor gen.Cursor) error {
 			fileStart := time.Now()
+
+			// Bind the writer to this worker's context so a stalled upload is
+			// interrupted when the worker group is canceled, instead of the
+			// parent context that outlives the batch.
+			fs, err := iceio.LoadFS(workerCtx, properties, location)
+			if err != nil {
+				return err
+			}
+
+			writer, ok := fs.(iceio.WriteFileIO)
+			if !ok {
+				return errLocation
+			}
+
+			if closer, canClose := fs.(io.Closer); canClose {
+				defer closer.Close()
+			}
 
 			chunkPaths, chunkStats, err := writeParquetFiles(
 				workerCtx, writer, prefix, chunk.Index, schema, cursor, options.Convert, fileRows)
@@ -289,7 +298,7 @@ func InsertTyped(
 			return nil
 		})
 	if err != nil {
-		return nil, err
+		return &result, err
 	}
 
 	result.Paths = paths
@@ -569,6 +578,13 @@ func appendValue(builder array.Builder, value any) error {
 			return nil
 		}
 	case *array.StringBuilder:
+		v, ok := value.(string)
+		if ok {
+			b.Append(v)
+
+			return nil
+		}
+	case *array.LargeStringBuilder:
 		v, ok := value.(string)
 		if ok {
 			b.Append(v)

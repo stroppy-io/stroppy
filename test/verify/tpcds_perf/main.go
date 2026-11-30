@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -79,15 +80,18 @@ type queryLatency struct {
 }
 
 type row struct {
-	Name         string
-	Path         string
-	Report       queryReport
-	PowerSeconds float64
-	ThroughputPS float64
-	S3Requests   uint64
-	S3ReadBytes  uint64
-	S3WriteBytes uint64
-	S3Errors     uint64
+	Name          string
+	Path          string
+	Report        queryReport
+	PowerSeconds  float64
+	ThroughputPS  float64
+	S3Requests    uint64
+	S3ReadBytes   uint64
+	S3WriteBytes  uint64
+	S3Errors      uint64
+	S3Unavailable bool
+	S3Error       string
+	S3Partial     bool
 }
 
 const (
@@ -168,6 +172,8 @@ func readQueryReport(path string) (queryReport, error) {
 func summarize(name, path string, report *queryReport) row {
 	value := row{Name: name, Path: path, Report: *report}
 
+	expected, captured := 0, 0
+
 	for i := range report.Phases {
 		phase := &report.Phases[i]
 
@@ -180,7 +186,15 @@ func summarize(name, path string, report *queryReport) row {
 			continue
 		}
 
+		expected++
+
+		if phase.S3Error != "" {
+			value.S3Error = phase.S3Error
+		}
+
 		if phase.S3 != nil {
+			captured++
+
 			value.S3Requests += phase.S3.Requests
 			value.S3ReadBytes += phase.S3.BytesOut
 			value.S3WriteBytes += phase.S3.BytesIn
@@ -188,7 +202,22 @@ func summarize(name, path string, report *queryReport) row {
 		}
 	}
 
+	// A missing capture must not read as a measured zero.
+	value.S3Unavailable = captured == 0
+	value.S3Partial = captured > 0 && captured < expected
+
 	return value
+}
+
+func s3Cell(value uint64, unavailable, partial bool) string {
+	switch {
+	case unavailable:
+		return "n/a"
+	case partial:
+		return strconv.FormatUint(value, 10) + "*"
+	default:
+		return strconv.FormatUint(value, 10)
+	}
 }
 
 func renderAggregate(rows []row, format string) {
@@ -208,16 +237,27 @@ func renderAggregate(rows []row, format string) {
 			dataset = "-"
 		}
 
+		requests := s3Cell(value.S3Requests, value.S3Unavailable, value.S3Partial)
+		read := s3Cell(value.S3ReadBytes, value.S3Unavailable, value.S3Partial)
+		written := s3Cell(value.S3WriteBytes, value.S3Unavailable, value.S3Partial)
+		failures := s3Cell(value.S3Errors, value.S3Unavailable, value.S3Partial)
+
 		if format == "markdown" {
-			fmt.Fprintf(os.Stdout, "| %s | %s | %g | %d | %d | %s | %.3f | %.1f | %d | %d | %d | %d |\n",
+			fmt.Fprintf(os.Stdout, "| %s | %s | %g | %d | %d | %s | %.3f | %.1f | %s | %s | %s | %s |\n",
 				value.Name, dataset, value.Report.ScaleFactor, value.Report.Streams,
 				value.Report.Repetitions, value.Report.CacheState, value.PowerSeconds,
-				value.ThroughputPS, value.S3Requests, value.S3ReadBytes, value.S3WriteBytes, value.S3Errors)
+				value.ThroughputPS, requests, read, written, failures)
 		} else {
-			fmt.Fprintf(os.Stdout, "%-10s %-10s %6g %7d %5d %8s %12.3f %12.1f %12d %10d\n",
+			fmt.Fprintf(os.Stdout, "%-10s %-10s %6g %7d %5d %8s %12.3f %12.1f %12s %10s\n",
 				value.Name, dataset, value.Report.ScaleFactor, value.Report.Streams,
 				value.Report.Repetitions, value.Report.CacheState, value.PowerSeconds,
-				value.ThroughputPS, value.S3ReadBytes, value.S3Errors)
+				value.ThroughputPS, read, failures)
+		}
+
+		if value.S3Unavailable && value.S3Error != "" {
+			fmt.Fprintf(os.Stdout, "  S3 unavailable: %s\n", value.S3Error)
+		} else if value.S3Partial && value.S3Error != "" {
+			fmt.Fprintf(os.Stdout, "  S3 partial: %s\n", value.S3Error)
 		}
 	}
 }

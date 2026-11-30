@@ -123,7 +123,9 @@ type countingWriter struct {
 func (c *countingWriter) Header() http.Header { return c.writer.Header() }
 
 func (c *countingWriter) WriteHeader(status int) {
-	if c.status == 0 {
+	// Informational responses are forwarded but must not become the recorded
+	// final status; store only the first 2xx+ response.
+	if status >= http.StatusOK && c.status == 0 {
 		c.status = status
 	}
 

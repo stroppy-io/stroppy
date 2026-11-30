@@ -212,10 +212,8 @@ union all
    and t_s_firstyear.year_total > 0
    and t_c_firstyear.year_total > 0
    and t_w_firstyear.year_total > 0
-   and case when t_c_firstyear.year_total > 0 then t_c_secyear.year_total / t_c_firstyear.year_total else null end
-           > case when t_s_firstyear.year_total > 0 then t_s_secyear.year_total / t_s_firstyear.year_total else null end
-   and case when t_c_firstyear.year_total > 0 then t_c_secyear.year_total / t_c_firstyear.year_total else null end
-           > case when t_w_firstyear.year_total > 0 then t_w_secyear.year_total / t_w_firstyear.year_total else null end
+   and case when t_c_firstyear.year_total > 0 and t_s_firstyear.year_total > 0 then t_c_secyear.year_total * t_s_firstyear.year_total else null end > case when t_s_firstyear.year_total > 0 and t_c_firstyear.year_total > 0 then t_s_secyear.year_total * t_c_firstyear.year_total else null end
+   and case when t_c_firstyear.year_total > 0 and t_w_firstyear.year_total > 0 then t_c_secyear.year_total * t_w_firstyear.year_total else null end > case when t_w_firstyear.year_total > 0 and t_c_firstyear.year_total > 0 then t_w_secyear.year_total * t_c_firstyear.year_total else null end
  order by t_s_secyear.customer_id
          ,t_s_secyear.customer_first_name
          ,t_s_secyear.customer_last_name
@@ -687,8 +685,7 @@ with year_total as (
          and t_w_secyear.dyear = 2001+1
          and t_s_firstyear.year_total > 0
          and t_w_firstyear.year_total > 0
-         and case when t_w_firstyear.year_total > 0 then t_w_secyear.year_total / t_w_firstyear.year_total else 0.0 end
-             > case when t_s_firstyear.year_total > 0 then t_s_secyear.year_total / t_s_firstyear.year_total else 0.0 end
+         and case when t_w_firstyear.year_total > 0 and t_s_firstyear.year_total > 0 then t_w_secyear.year_total * t_s_firstyear.year_total else 0.0 end > case when t_s_firstyear.year_total > 0 and t_w_firstyear.year_total > 0 then t_s_secyear.year_total * t_w_firstyear.year_total else 0.0 end
  order by t_s_secyear.customer_id
          ,t_s_secyear.customer_first_name
          ,t_s_secyear.customer_last_name
@@ -1156,8 +1153,8 @@ select  i_item_id
        ,i_class
        ,i_current_price
        ,sum(cs_ext_sales_price) as itemrevenue
-       ,sum(cs_ext_sales_price)*100/sum(sum(cs_ext_sales_price)) over
-           (partition by i_class) as revenueratio
+       ,sum(cs_ext_sales_price)*100/nullif(sum(sum(cs_ext_sales_price)) over
+           (partition by i_class),0) as revenueratio
  from    catalog_sales
      ,item
      ,date_dim
@@ -3829,8 +3826,7 @@ with year_total as (
          and t_w_secyear.year = 2001+1
          and t_s_firstyear.year_total > 0
          and t_w_firstyear.year_total > 0
-         and case when t_w_firstyear.year_total > 0 then t_w_secyear.year_total / t_w_firstyear.year_total else null end
-           > case when t_s_firstyear.year_total > 0 then t_s_secyear.year_total / t_s_firstyear.year_total else null end
+         and case when t_w_firstyear.year_total > 0 and t_s_firstyear.year_total > 0 then t_w_secyear.year_total * t_s_firstyear.year_total else null end > case when t_s_firstyear.year_total > 0 and t_w_firstyear.year_total > 0 then t_s_secyear.year_total * t_w_firstyear.year_total else null end
  order by 1,1,1
 limit 100
 ;
@@ -4312,11 +4308,11 @@ with sr_items as
  group by i_item_id)
   select  sr_items.item_id
        ,sr_item_qty
-       ,cast(sr_item_qty as decimal(18,2))/(sr_item_qty+cr_item_qty+wr_item_qty)/3.0 * 100 sr_dev
+       ,cast(sr_item_qty as decimal(38,10))/(sr_item_qty+cr_item_qty+wr_item_qty)/3.0 * 100 sr_dev
        ,cr_item_qty
-       ,cast(cr_item_qty as decimal(18,2))/(sr_item_qty+cr_item_qty+wr_item_qty)/3.0 * 100 cr_dev
+       ,cast(cr_item_qty as decimal(38,10))/(sr_item_qty+cr_item_qty+wr_item_qty)/3.0 * 100 cr_dev
        ,wr_item_qty
-       ,cast(wr_item_qty as decimal(18,2))/(sr_item_qty+cr_item_qty+wr_item_qty)/3.0 * 100 wr_dev
+       ,cast(wr_item_qty as decimal(38,10))/(sr_item_qty+cr_item_qty+wr_item_qty)/3.0 * 100 wr_dev
        ,(sr_item_qty+cr_item_qty+wr_item_qty)/3.0 average
  from sr_items
      ,cr_items
@@ -4586,8 +4582,8 @@ select i_category, i_class, i_brand,
        s_store_name, s_company_name,
        d_moy,
        cast(sum(ss_sales_price) as decimal(38,10)) sum_sales,
-       cast(avg(sum(ss_sales_price)) over
-         (partition by i_category, i_brand, s_store_name, s_company_name) as decimal(38,10))
+       avg(cast(sum(ss_sales_price) as decimal(38,10))) over
+         (partition by i_category, i_brand, s_store_name, s_company_name)
          avg_monthly_sales
 from item, store_sales, date_dim, store
 where ss_item_sk = i_item_sk and
@@ -4817,8 +4813,8 @@ select i_item_id
       ,i_class
       ,i_current_price
       ,sum(ss_ext_sales_price) as itemrevenue
-      ,sum(ss_ext_sales_price)*100/sum(sum(ss_ext_sales_price)) over
-          (partition by i_class) as revenueratio
+      ,sum(ss_ext_sales_price)*100/nullif(sum(sum(ss_ext_sales_price)) over
+          (partition by i_class),0) as revenueratio
 from
     store_sales
         ,item

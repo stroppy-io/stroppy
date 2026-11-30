@@ -142,7 +142,7 @@ var (
 	numericCastRe    = regexp.MustCompile(`(?i)\bas\s+numeric\b`)
 	lochierOrderRe   = regexp.MustCompile(`(?i)\blochierarchy\s+desc\b`)
 	intervalDayCount = "day"
-	ratioWindowRe    = regexp.MustCompile(`(?is)sum\(sum\(ws_ext_sales_price\)\)\s+over\s+\(partition by i_class\)`)
+	ratioWindowRe    = regexp.MustCompile(`(?is)sum\(sum\((cs|ss|ws)_ext_sales_price\)\)\s+over\s+\(partition by i_class\)`)
 	limitValueRe     = regexp.MustCompile(`(?i)\blimit\s+([0-9]+)`)
 
 	// grouping() expressions are not valid in a top-level ORDER BY on Trino and
@@ -174,10 +174,46 @@ func engineTransform(query, sql string) string {
 	sql = addDecimalDividends(query, sql)
 	sql = boostRatioPrecision(query, sql)
 
+	switch query {
+	case "query4", "query11", "query74":
+		sql = rewriteGrowthComparisons(sql)
+	}
+
 	sql = wrapGroupingOrder(query, sql)
 	sql = lochierOrderRe.ReplaceAllString(sql, "lochierarchy desc")
 
 	return aliasDerivedTables(sql)
+}
+
+// growthClauseRe matches one TPC-DS year-over-year growth ratio, and
+// growthPairRe matches the two-ratio comparison that decides a customer's
+// growth rank. Engine decimal division rounds each ratio to the result scale,
+// so 100.49 over 100.00 ties with 100.00 over 100.00. Cross-multiplying the
+// sealed decimal totals preserves the exact order without a division.
+var (
+	growthClauseRe = regexp.MustCompile(`(?is)case\s+when\s+([a-z0-9_.]+)\.year_total\s*>\s*0\s+then\s+` +
+		`([a-z0-9_.]+)\.year_total\s*/\s*([a-z0-9_.]+)\.year_total\s+else\s+(null|0\.0)\s+end`)
+	growthPairRe = regexp.MustCompile(`(?is)` + growthClauseRe.String() + `\s*>\s*` + growthClauseRe.String())
+)
+
+func rewriteGrowthComparisons(sql string) string {
+	return growthPairRe.ReplaceAllStringFunc(sql, func(pair string) string {
+		clauses := growthClauseRe.FindAllStringSubmatch(pair, 2)
+		if len(clauses) != 2 {
+			return pair
+		}
+
+		product := func(numerator, denominator, otherDenominator, fallback string) string {
+			return "case when " + denominator + ".year_total > 0 and " + otherDenominator +
+				".year_total > 0 then " + numerator + ".year_total * " + otherDenominator +
+				".year_total else " + fallback + " end"
+		}
+
+		left := product(clauses[0][2], clauses[0][3], clauses[1][3], clauses[0][4])
+		right := product(clauses[1][2], clauses[1][3], clauses[0][3], clauses[1][4])
+
+		return left + " > " + right
+	})
 }
 
 func wrapGroupingOrder(query, sql string) string {
@@ -210,7 +246,13 @@ func wrapGroupingOrder(query, sql string) string {
 // addDecimalDividends casts integer numerators so engine division keeps the
 // fractional result the specification expects instead of truncating.
 func addDecimalDividends(query, sql string) string {
-	const cast = "cast(%s as decimal(18,2))"
+	const (
+		cast = "cast(%s as decimal(18,2))"
+		// query83 divides the quantity twice (share of the channel's returns,
+		// then by the channel count), so the intermediate scale must hold the
+		// precision the final *100 exposes.
+		preciseCast = "cast(%s as decimal(38,10))"
+	)
 
 	switch query {
 	case "query21":
@@ -222,7 +264,7 @@ func addDecimalDividends(query, sql string) string {
 	case "query83":
 		for _, channel := range []string{"sr", "cr", "wr"} {
 			sql = strings.ReplaceAll(sql, channel+"_item_qty/(",
-				fmt.Sprintf(cast, channel+"_item_qty")+"/(")
+				fmt.Sprintf(preciseCast, channel+"_item_qty")+"/(")
 		}
 	case "query78":
 		sql = strings.ReplaceAll(sql, "round(ss_qty/",
@@ -258,8 +300,11 @@ func boostRatioPrecision(query, sql string) string {
 		sql = strings.ReplaceAll(sql,
 			"sum(ss_sales_price) sum_sales",
 			"cast(sum(ss_sales_price) as decimal(38,10)) sum_sales")
+		// Trino's decimal AVG returns at the input scale, so widen the sum
+		// before the average instead of padding the rounded result.
 		sql = avgMonthlyRe.ReplaceAllStringFunc(sql, func(m string) string {
-			return "cast(" + m + " as decimal(38,10))"
+			return strings.Replace(m, "sum(ss_sales_price)",
+				"cast(sum(ss_sales_price) as decimal(38,10))", 1)
 		})
 	}
 

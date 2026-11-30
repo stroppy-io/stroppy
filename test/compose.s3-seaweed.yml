@@ -1,24 +1,62 @@
 services:
+  seaweed-config:
+    # Generate the server credentials from the same variables the catalog and
+    # Trino use, so a credential override applies to every fixture service.
+    image: alpine:3.20
+    networks: [engine]
+    volumes:
+      - seaweed-conf:/etc/seaweedfs
+    environment:
+      AWS_ACCESS_KEY_ID: ${STROPPY_S3_ACCESS_KEY:-stroppy}
+      AWS_SECRET_ACCESS_KEY: ${STROPPY_S3_SECRET_KEY:-stroppy-local-only}
+    entrypoint: /bin/sh
+    command:
+      - -c
+      - |
+        cat > /etc/seaweedfs/s3.json <<EOF
+        {"identities":[{"name":"stroppy","credentials":[{"accessKey":"$AWS_ACCESS_KEY_ID","secretKey":"$AWS_SECRET_ACCESS_KEY"}],"actions":["Admin","Read","List","Tagging","Write"]}]}
+        EOF
+
   seaweed:
     image: chrislusf/seaweedfs:3.93
     networks: [engine]
     command: ["server", "-s3", "-s3.port=9000", "-dir=/data", "-s3.config=/etc/seaweedfs/s3.json"]
     volumes:
       - seaweed-data:/data
-      - ./seaweed_conf/s3.json:/etc/seaweedfs/s3.json:ro
+      - seaweed-conf:/etc/seaweedfs:ro
+    depends_on:
+      seaweed-config:
+        condition: service_completed_successfully
 
   seaweed-init:
-    image: chrislusf/seaweedfs:3.93
+    # SeaweedFS's shell prints command errors but exits 0, so readiness and
+    # bucket creation use signed S3 calls whose exit status is reliable.
+    image: amazon/aws-cli:2.17.4
     networks: [engine]
+    environment:
+      AWS_ACCESS_KEY_ID: ${STROPPY_S3_ACCESS_KEY:-stroppy}
+      AWS_SECRET_ACCESS_KEY: ${STROPPY_S3_SECRET_KEY:-stroppy-local-only}
+      AWS_DEFAULT_REGION: us-east-1
+      AWS_EC2_METADATA_DISABLED: "true"
     depends_on:
       seaweed:
         condition: service_started
     entrypoint: /bin/sh
     command:
       - -c
-      - >
-        until echo 's3.bucket.list' | weed shell -master=seaweed:9333; do sleep 2; done;
-        echo 's3.bucket.create -name warehouse' | weed shell -master=seaweed:9333
+      - |
+        for i in $(seq 1 30); do
+          if aws --endpoint-url http://seaweed:9000 s3api list-buckets >/dev/null 2>&1; then
+            break
+          fi
+          if [ "$i" -eq 30 ]; then
+            echo "seaweed S3 did not become ready" >&2
+            exit 1
+          fi
+          sleep 2
+        done
+        aws --endpoint-url http://seaweed:9000 s3api head-bucket --bucket warehouse >/dev/null 2>&1 ||
+          aws --endpoint-url http://seaweed:9000 s3api create-bucket --bucket warehouse
 
   s3proxy:
     build:
@@ -73,6 +111,7 @@ services:
 
 volumes:
   seaweed-data: {}
+  seaweed-conf: {}
 
 networks:
   engine:

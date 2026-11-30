@@ -25,6 +25,35 @@ func TestEngineTransformWrapsBareDateLiteral(t *testing.T) {
 	}
 }
 
+func TestEngineTransformKeepsReturnSharePrecision(t *testing.T) {
+	got := engineTransform("query83", "sr_item_qty/(sr_item_qty+cr_item_qty+wr_item_qty)/3.0 * 100 sr_dev")
+	if !strings.Contains(got, "cast(sr_item_qty as decimal(38,10))/") {
+		t.Fatalf("query83 dividend lost precision: %s", got)
+	}
+}
+
+func TestEngineTransformComparesGrowthByCrossProduct(t *testing.T) {
+	ratio := func(channel, other, fallback string) string {
+		return "case when t_" + channel + "_firstyear.year_total > 0 then t_" + channel +
+			"_secyear.year_total / t_" + channel + "_firstyear.year_total else " + fallback + " end"
+	}
+
+	sql := ratio("w", "s", "0.0") + "\n > " + ratio("s", "w", "0.0")
+
+	got := engineTransform("query11", sql)
+	if strings.Contains(got, "year_total / ") {
+		t.Fatalf("growth comparison kept fixed-scale division: %s", got)
+	}
+	for _, want := range []string{
+		"t_w_secyear.year_total * t_s_firstyear.year_total",
+		"t_s_secyear.year_total * t_w_firstyear.year_total",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("growth comparison missing cross product %q: %s", want, got)
+		}
+	}
+}
+
 func TestEngineTransformCastsIntegerDividends(t *testing.T) {
 	cases := map[string]string{
 		"query21": "inv_after / inv_before",

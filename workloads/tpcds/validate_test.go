@@ -32,6 +32,26 @@ func TestValidationReportUsesPublicStatuses(t *testing.T) {
 	}
 }
 
+func TestCompareQueryMatchesRowsWithinTolerance(t *testing.T) {
+	got := [][]string{{"1.003", "A"}, {"1.000", "B"}}
+	want := answerBlock{Rows: [][]string{{"1.001", "A"}, {"1.002", "B"}}}
+
+	result := compareQuery("q", got, want)
+	if result.status != "ok" {
+		t.Fatalf("status = %q, deltas = %v", result.status, result.deltas)
+	}
+}
+
+func TestCompareQueryRejectsUnmatchedRows(t *testing.T) {
+	got := [][]string{{"1.003", "A"}}
+	want := answerBlock{Rows: [][]string{{"1.001", "A"}, {"1.002", "B"}}}
+
+	result := compareQuery("q", got, want)
+	if result.status != "diff" {
+		t.Fatalf("status = %q, deltas = %v", result.status, result.deltas)
+	}
+}
+
 func TestCompatibleDriversDeclareAnswerValidation(t *testing.T) {
 	catalog, err := bench.NewCatalog(Test)
 	if err != nil {
