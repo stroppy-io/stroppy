@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -101,12 +102,12 @@ func (c *counters) reset() {
 
 type countingReader struct {
 	reader io.ReadCloser
-	bytes  uint64
+	bytes  atomic.Uint64
 }
 
 func (c *countingReader) Read(p []byte) (int, error) {
 	n, err := c.reader.Read(p)
-	c.bytes += uint64(n)
+	c.bytes.Add(uint64(n))
 
 	return n, err
 }
@@ -172,7 +173,7 @@ func newProxy(target *url.URL, counters *counters) http.Handler {
 
 		var bytesIn uint64
 		if body != nil {
-			bytesIn = body.bytes
+			bytesIn = body.bytes.Load()
 		}
 
 		counters.record(request.Method, status, bytesIn, recorder.bytes, time.Since(started))
