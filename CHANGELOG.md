@@ -25,6 +25,10 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 - Metric recording uses worker-local aggregation to reduce client overhead while preserving local reports and OTLP output. ([#297](https://github.com/stroppy-io/stroppy/pull/297))
 - Updated OpenTelemetry to 1.47.0 without restoring its per-observation SDK recording overhead. ([#297](https://github.com/stroppy-io/stroppy/pull/297))
 
+### Changed
+
+- `tpcds/s3` writes larger Parquet files by default, reports generated/uploaded bytes and timing in the dataset report, and retries transient S3 failures from a fresh source.
+
 ### Fixed
 
 - `tpcds/s3` removes previous Parquet data when resetting tables, so repeated Impala runs do not read stale files.

@@ -19,6 +19,7 @@ import (
 	"github.com/apache/arrow-go/v18/parquet/compress"
 	"github.com/apache/arrow-go/v18/parquet/pqarrow"
 	iceio "github.com/apache/iceberg-go/io"
+	"github.com/aws/smithy-go"
 	"github.com/google/uuid"
 
 	"github.com/stroppy-io/stroppy/v6/pkg/config"
@@ -31,7 +32,8 @@ import (
 	_ "github.com/apache/iceberg-go/io/gocloud/s3"
 )
 
-const batchRows = 4096
+// Larger default chunks give lakehouse readers fewer, more useful Parquet files.
+const defaultFileRows = 1 << 16
 
 var (
 	errUnsupported = errors.New("s3: SQL queries and transactions are not supported")
@@ -174,13 +176,31 @@ func (d *Driver) Insert(ctx context.Context, req *driver.InsertRequest) (*stats.
 
 	start := time.Now()
 
-	_, rows, err := InsertTyped(ctx, d.properties, req.Table,
-		ArrowSchema(req.Source.Schema()), req.Source, req.Workers, nil)
+	result, err := InsertTyped(ctx, d.properties, req.Table,
+		ArrowSchema(req.Source.Schema()), req.Source, InsertOptions{Workers: req.Workers})
 	if err != nil {
 		return nil, err
 	}
 
-	return &stats.Query{Rows: rows, Elapsed: time.Since(start)}, nil
+	return &stats.Query{Rows: result.Rows, Elapsed: time.Since(start)}, nil
+}
+
+// InsertOptions controls a typed Parquet load. FileRows is the number of rows
+// per Parquet file; zero uses defaultFileRows.
+type InsertOptions struct {
+	Workers  int
+	FileRows int
+	Convert  RowConverter
+}
+
+// InsertResult reports the uploaded files and the split between generation and
+// writing. The writer may buffer, so Bytes counts what the Parquet writer emitted.
+type InsertResult struct {
+	Paths           []string
+	Rows            int64
+	Bytes           int64
+	GenerateSeconds float64
+	WriteSeconds    float64
 }
 
 // InsertTyped streams source batches as Parquet files under location and returns
@@ -193,26 +213,31 @@ func InsertTyped(
 	location string,
 	schema *arrow.Schema,
 	source gen.BatchSource,
-	workers int,
-	convert RowConverter,
-) ([]string, int64, error) {
+	options InsertOptions,
+) (*InsertResult, error) {
 	parsed, err := url.Parse(location)
 	if err != nil || parsed.Scheme != "s3" || parsed.Host == "" || parsed.RawQuery != "" || parsed.Fragment != "" {
-		return nil, 0, errLocation
+		return nil, errLocation
 	}
 
+	workers := options.Workers
 	if workers < 1 {
 		workers = 1
 	}
 
+	fileRows := options.FileRows
+	if fileRows < 1 {
+		fileRows = defaultFileRows
+	}
+
 	fs, err := iceio.LoadFS(ctx, properties, location)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 
 	writer, ok := fs.(iceio.WriteFileIO)
 	if !ok {
-		return nil, 0, errLocation
+		return nil, errLocation
 	}
 
 	if closer, canClose := fs.(io.Closer); canClose {
@@ -222,35 +247,72 @@ func InsertTyped(
 	prefix := strings.TrimRight(location, "/") + "/" + uuid.NewString()
 
 	var (
-		paths   []string
-		pathsMu sync.Mutex
+		paths    []string
+		result   InsertResult
+		statsMu  sync.Mutex
 	)
 
-	rows, err := common.RunParallelBatch(ctx, source, workers, batchRows,
+	rows, err := common.RunParallelBatch(ctx, source, workers, fileRows,
 		func(workerCtx context.Context, chunk common.Chunk, cursor gen.Cursor) error {
 			path := fmt.Sprintf("%s-%05d.parquet", prefix, chunk.Index)
 			fileStart := time.Now()
 
-			written, err := writeParquet(workerCtx, writer, path, schema, cursor, convert)
+			chunkStats, err := writeParquet(workerCtx, writer, path, schema, cursor, options.Convert)
 			if err != nil {
 				return err
 			}
 
-			insertprogress.AddConfirmed(workerCtx, written)
-			insertprogress.AddBatch(workerCtx, written, time.Since(fileStart))
+			insertprogress.AddConfirmed(workerCtx, chunkStats.rows)
+			insertprogress.AddBatch(workerCtx, chunkStats.rows, time.Since(fileStart))
 
-			pathsMu.Lock()
+			statsMu.Lock()
 			paths = append(paths, path)
-			pathsMu.Unlock()
+			result.Bytes += chunkStats.bytes
+			result.GenerateSeconds += chunkStats.generate.Seconds()
+			result.WriteSeconds += chunkStats.write.Seconds()
+			statsMu.Unlock()
 
 			return nil
 		})
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 
-	return paths, rows, nil
+	result.Paths = paths
+	result.Rows = rows
+
+	return &result, nil
 }
+
+type chunkStats struct {
+	rows     int64
+	bytes    int64
+	generate time.Duration
+	write    time.Duration
+}
+
+// countingFileWriter measures the Parquet bytes written to the backing object
+// store writer, including bytes emitted while closing its trailer.
+type countingFileWriter struct {
+	writer iceio.FileWriter
+	bytes  int64
+}
+
+func (c *countingFileWriter) Write(p []byte) (int, error) {
+	n, err := c.writer.Write(p)
+	c.bytes += int64(n)
+
+	return n, err
+}
+
+func (c *countingFileWriter) ReadFrom(reader io.Reader) (int64, error) {
+	n, err := c.writer.ReadFrom(reader)
+	c.bytes += n
+
+	return n, err
+}
+
+func (c *countingFileWriter) Close() error { return c.writer.Close() }
 
 func writeParquet(
 	ctx context.Context,
@@ -259,20 +321,26 @@ func writeParquet(
 	schema *arrow.Schema,
 	cursor gen.Cursor,
 	convert RowConverter,
-) (written int64, retErr error) {
+) (output chunkStats, retErr error) {
 	file, err := fs.Create(path)
 	if err != nil {
-		return 0, err
+		return output, err
 	}
 
-	writer, err := pqarrow.NewFileWriter(schema, file,
+	counter := &countingFileWriter{writer: file}
+	writer, err := pqarrow.NewFileWriter(schema, counter,
 		parquet.NewWriterProperties(parquet.WithCompression(compress.Codecs.Snappy)),
 		pqarrow.DefaultWriterProps())
 	if err != nil {
-		return 0, errors.Join(err, file.Close())
+		return output, errors.Join(err, file.Close())
 	}
 	// Parquet closes the object writer after its footer, completing the S3 upload.
-	defer func() { retErr = errors.Join(retErr, writer.Close()) }()
+	defer func() {
+		started := time.Now()
+		retErr = errors.Join(retErr, writer.Close())
+		output.write += time.Since(started)
+		output.bytes = counter.bytes
+	}()
 
 	builder := array.NewRecordBuilder(memory.DefaultAllocator, schema)
 	defer builder.Release()
@@ -282,36 +350,40 @@ func writeParquet(
 
 	for {
 		if err := ctx.Err(); err != nil {
-			return written, err
+			return output, err
 		}
 
+		nextStarted := time.Now()
 		batch, err := cursor.Next()
+		output.generate += time.Since(nextStarted)
 		if errors.Is(err, io.EOF) {
 			break
 		}
 
 		if err != nil {
-			return written, err
+			return output, err
 		}
 
 		if err := appendBatch(builder, batch, convert); err != nil {
-			return written, err
+			return output, err
 		}
 
 		generated.Add(int64(batch.Len()))
 
+		writeStarted := time.Now()
 		record := builder.NewRecordBatch()
 		err = writer.Write(record)
 		record.Release()
+		output.write += time.Since(writeStarted)
 
 		if err != nil {
-			return written, err
+			return output, err
 		}
 
-		written += int64(batch.Len())
+		output.rows += int64(batch.Len())
 	}
 
-	return written, ctx.Err()
+	return output, ctx.Err()
 }
 
 func appendBatch(builder *array.RecordBuilder, batch *gen.Batch, convert RowConverter) error {
@@ -412,5 +484,41 @@ func (*Driver) Begin(context.Context, config.TxIsolationLevel) (driver.Tx, error
 	return nil, errUnsupported
 }
 
-func (*Driver) ClassifyError(error) driver.ErrorFacts { return driver.ErrorFacts{} }
-func (*Driver) Teardown(context.Context) error        { return nil }
+func (*Driver) ClassifyError(err error) driver.ErrorFacts { return classifyS3Error(err) }
+
+// IsTransient reports whether an S3 error is worth retrying from a fresh source.
+func IsTransient(err error) bool {
+	return classifyS3Error(err).Kind == driver.ErrorKindTransient
+}
+
+func classifyS3Error(err error) driver.ErrorFacts {
+	if err == nil {
+		return driver.ErrorFacts{}
+	}
+
+	facts := driver.DefaultErrorFacts(err)
+	if facts.Kind != driver.ErrorKindUnknown {
+		return facts
+	}
+
+	var apiErr smithy.APIError
+	if errors.As(err, &apiErr) {
+		switch apiErr.ErrorCode() {
+		case "SlowDown", "ServiceUnavailable", "InternalError", "RequestTimeout",
+			"Throttling", "ThrottlingException", "TooManyRequestsException":
+			return driver.ErrorFacts{Kind: driver.ErrorKindTransient, Backoff: true}
+		}
+	}
+
+	var statusErr interface{ HTTPStatusCode() int }
+	if errors.As(err, &statusErr) {
+		switch statusErr.HTTPStatusCode() {
+		case 408, 429, 500, 502, 503, 504:
+			return driver.ErrorFacts{Kind: driver.ErrorKindTransient, Backoff: true}
+		}
+	}
+
+	return facts
+}
+
+func (*Driver) Teardown(context.Context) error { return nil }

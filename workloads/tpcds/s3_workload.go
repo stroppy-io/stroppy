@@ -43,6 +43,8 @@ type s3Workload struct {
 
 	scaleFactor float64
 	workers     int
+	fileRows    int
+	loadRetries int
 	reset       bool
 
 	catalog *rest.Catalog
@@ -59,16 +61,18 @@ type s3TableEntry struct {
 // s3LoadReport is the dataset identity consumed by query benchmarks and
 // comparison tooling. It describes what was written, not how fast.
 type s3LoadReport struct {
-	CatalogURI   string        `json:"catalog_uri"`
-	Warehouse    string        `json:"warehouse"`
-	Namespace    string        `json:"namespace"`
-	ScaleFactor  float64       `json:"scale_factor"`
-	Workers      int           `json:"load_workers"`
-	Tables       []s3TableStat `json:"tables"`
-	TotalRows    int64         `json:"total_rows"`
-	TotalFiles   int           `json:"total_files"`
-	TotalBytes   int64         `json:"total_bytes"`
-	SchemaSHA256 string        `json:"schema_sha256"`
+	CatalogURI      string        `json:"catalog_uri"`
+	Warehouse       string        `json:"warehouse"`
+	Namespace       string        `json:"namespace"`
+	ScaleFactor     float64       `json:"scale_factor"`
+	Workers         int           `json:"load_workers"`
+	Tables          []s3TableStat `json:"tables"`
+	TotalRows       int64         `json:"total_rows"`
+	TotalFiles      int           `json:"total_files"`
+	TotalBytes      int64         `json:"total_bytes"`
+	GenerateSeconds float64       `json:"generate_seconds"`
+	WriteSeconds    float64       `json:"write_seconds"`
+	SchemaSHA256    string        `json:"schema_sha256"`
 }
 
 type s3TableStat struct {
@@ -91,6 +95,10 @@ func defineS3(d *bench.Def) error {
 	w.region, _ = d.Param.String("s3-region", "", "S3 region; empty uses the AWS default region.")
 	w.scaleFactor, _ = d.Param.Float64("scale-factor", 1, "TPC-DS scale factor.")
 	w.workers, _ = d.Param.Int("load-workers", 4, "Parallel Parquet writers per table.", bench.Min(1))
+	w.fileRows, _ = d.Param.Int("file-rows", 65536,
+		"Rows per Parquet file; larger files reduce lakehouse scan overhead.", bench.Min(1))
+	w.loadRetries, _ = d.Param.Int("load-retries", 2,
+		"Retry a table load from a fresh source after a transient S3 error.", bench.Min(0))
 	w.reset, _ = d.Param.Bool("reset", true, "Drop and purge existing tables in the namespace before creating them.")
 
 	if w.scaleFactor <= 0 {
@@ -326,24 +334,54 @@ func (w *s3Workload) load(ctx context.Context, b *bench.Bench) error {
 	}
 
 	for i := range w.tables {
-		entry := &w.tables[i]
+		if err := w.loadTable(ctx, b, &w.tables[i]); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func (w *s3Workload) loadTable(ctx context.Context, b *bench.Bench, entry *s3TableEntry) error {
+	schema := entry.schema.arrowSchema()
+	location := w.dataLocation(entry.schema.name)
+	attempts := w.loadRetries + 1
+
+	for attempt := 0; attempt < attempts; attempt++ {
+		if attempt > 0 {
+			if !w.reset {
+				return fmt.Errorf("%w: retrying %s would require purging existing data", s3ErrConfiguration, entry.schema.name)
+			}
+
+			if err := purgeDataPrefix(ctx, w.properties(), location); err != nil {
+				return fmt.Errorf("cleanup %s: %w", entry.schema.name, err)
+			}
+
+			if err := sleepContext(ctx, retryDelay(attempt)); err != nil {
+				return err
+			}
+
+			b.Log.Warn("retrying TPC-DS table load after transient S3 error",
+				"table", entry.schema.name, "attempt", attempt+1)
+		}
 
 		source, err := tpcdsgen.NewBatchSource(entry.schema.name, w.scaleFactor)
 		if err != nil {
 			return err
 		}
 
-		schema := entry.schema.arrowSchema()
-		location := strings.TrimRight(entry.tbl.Location(), "/") + "/data"
-
-		paths, rows, err := s3.InsertTyped(ctx, w.properties(), location, schema,
-			source, w.workers, s3.TextRowConverter(schema))
+		result, err := s3.InsertTyped(ctx, w.properties(), location, schema,
+			source, s3.InsertOptions{Workers: w.workers, FileRows: w.fileRows, Convert: s3.TextRowConverter(schema)})
 		if err != nil {
+			if attempt+1 < attempts && s3.IsTransient(err) {
+				continue
+			}
+
 			return fmt.Errorf("load %s: %w", entry.schema.name, err)
 		}
 
 		txn := entry.tbl.NewTransaction()
-		if err := txn.AddFiles(ctx, paths, nil, false); err != nil {
+		if err := txn.AddFiles(ctx, result.Paths, nil, false); err != nil {
 			return fmt.Errorf("add %s files: %w", entry.schema.name, err)
 		}
 
@@ -353,15 +391,42 @@ func (w *s3Workload) load(ctx context.Context, b *bench.Bench) error {
 		}
 
 		w.report.Tables = append(w.report.Tables, s3TableStat{
-			Name: entry.schema.name, Location: w.dataLocation(entry.schema.name),
-			Rows: rows, Files: len(paths), SnapshotID: int64(entry.tbl.CurrentSnapshot().SnapshotID),
+			Name: entry.schema.name, Location: location,
+			Rows: result.Rows, Files: len(result.Paths),
+			Bytes: result.Bytes, SnapshotID: int64(entry.tbl.CurrentSnapshot().SnapshotID),
 		})
+		w.report.GenerateSeconds += result.GenerateSeconds
+		w.report.WriteSeconds += result.WriteSeconds
 
 		b.Log.Info("TPC-DS table committed", "table", w.namespace+"."+entry.schema.name,
-			"snapshot", entry.tbl.CurrentSnapshot().SnapshotID, "files", len(paths), "rows", rows)
+			"snapshot", entry.tbl.CurrentSnapshot().SnapshotID, "files", len(result.Paths),
+			"rows", result.Rows, "bytes", result.Bytes)
+
+		return nil
 	}
 
-	return nil
+	return fmt.Errorf("%w: exhausted retries for %s", s3ErrConfiguration, entry.schema.name)
+}
+
+func retryDelay(attempt int) time.Duration {
+	delay := 250 * time.Millisecond << min(attempt, 3)
+	if delay > 2*time.Second {
+		return 2 * time.Second
+	}
+
+	return delay
+}
+
+func sleepContext(ctx context.Context, delay time.Duration) error {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 func (w *s3Workload) verify(ctx context.Context, b *bench.Bench) error {

@@ -12,6 +12,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/parquet/pqarrow"
 	iceio "github.com/apache/iceberg-go/io"
+	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/stroppy-io/stroppy/v6/pkg/config"
@@ -51,9 +52,12 @@ func TestParquetRoundTrip(t *testing.T) {
 	cursor, err := source.Prepare(0, source.Units(), 2)
 	require.NoError(t, err)
 	path := filepath.Join(t.TempDir(), "rows.parquet")
-	written, err := writeParquet(t.Context(), iceio.LocalFS{}, path, ArrowSchema(schema), cursor, nil)
+	result, err := writeParquet(t.Context(), iceio.LocalFS{}, path, ArrowSchema(schema), cursor, nil)
 	require.NoError(t, err)
-	require.Equal(t, int64(7), written)
+	require.Equal(t, int64(7), result.rows)
+	require.Positive(t, result.bytes)
+	require.GreaterOrEqual(t, result.generate, time.Duration(0))
+	require.GreaterOrEqual(t, result.write, time.Duration(0))
 
 	file, err := (iceio.LocalFS{}).Open(path)
 	require.NoError(t, err)
@@ -144,3 +148,39 @@ type closingWriter struct{ err error }
 func (closingWriter) Write(p []byte) (int, error)           { return len(p), nil }
 func (f closingWriter) Close() error                        { return f.err }
 func (f closingWriter) ReadFrom(r io.Reader) (int64, error) { return io.Copy(io.Discard, r) }
+
+func TestClassifyS3ErrorMarksRetriableErrors(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+	}{
+		{"slow down", apiError{code: "SlowDown"}},
+		{"service unavailable code", apiError{code: "ServiceUnavailable"}},
+		{"http 503", statusError{status: 503}},
+		{"http 429", statusError{status: 429}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			facts := (&Driver{}).ClassifyError(tc.err)
+			require.Equal(t, driver.ErrorKindTransient, facts.Kind)
+			require.True(t, facts.Backoff)
+			require.True(t, IsTransient(tc.err))
+		})
+	}
+
+	require.False(t, IsTransient(context.Canceled))
+	require.Equal(t, driver.ErrorKindCanceled, (&Driver{}).ClassifyError(context.Canceled).Kind)
+}
+
+type apiError struct{ code string }
+
+func (e apiError) Error() string                 { return e.code }
+func (e apiError) ErrorCode() string             { return e.code }
+func (e apiError) ErrorMessage() string          { return e.code }
+func (e apiError) ErrorFault() smithy.ErrorFault { return smithy.FaultServer }
+
+type statusError struct{ status int }
+
+func (e statusError) Error() string       { return "status" }
+func (e statusError) HTTPStatusCode() int { return e.status }
