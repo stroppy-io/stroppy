@@ -50,12 +50,12 @@ func TestQueryBenchmarkReportComputesWindowsAndStats(t *testing.T) {
 	require.Len(t, report.Phases, 2)
 
 	power := report.Phases[0]
-	require.InEpsilon(t, 10.0, power.Seconds, 1e-9)
+	require.InEpsilon(t, 20.0, power.Seconds, 1e-9)
 	require.Equal(t, 4, power.Statements)
 	require.InEpsilon(t, 0.2, power.StatementsPerSecond, 1e-9)
 
 	throughput := report.Phases[1]
-	require.InEpsilon(t, 5.0, throughput.Seconds, 1e-9)
+	require.InEpsilon(t, 10.0, throughput.Seconds, 1e-9)
 	require.InEpsilon(t, 8.0/10.0, throughput.StatementsPerSecond, 1e-9)
 	require.True(t, throughput.Complete)
 

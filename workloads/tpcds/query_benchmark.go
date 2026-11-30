@@ -187,18 +187,13 @@ func (w *workload) queryInitializer(phase string, workers int, wrap func(bench.A
 			return nil, err
 		}
 
-		session, err := b.Session(ctx)
-		if err != nil {
-			return nil, err
-		}
-
-		return wrap(func(ctx context.Context, _ *bench.Bench) error {
+		return wrap(func(ctx context.Context, b *bench.Bench) error {
 			for repetition := range w.queryPerf.Repetitions {
 				if err := ctx.Err(); err != nil {
 					return err
 				}
 
-				if err := w.runQueryPerf(ctx, session, phase, stream, repetition, queries); err != nil {
+				if err := w.runQueryPerf(ctx, b, phase, stream, repetition, queries); err != nil {
 					return err
 				}
 			}
@@ -209,7 +204,7 @@ func (w *workload) queryInitializer(phase string, workers int, wrap func(bench.A
 }
 
 func (w *workload) runQueryPerf(
-	ctx context.Context, session *bench.Session, phase string, stream, repetition int, queries []namedQuery,
+	ctx context.Context, b *bench.Bench, phase string, stream, repetition int, queries []namedQuery,
 ) error {
 	run := queryPerfRun{stream: stream, repetition: repetition, started: time.Now()}
 
@@ -223,9 +218,7 @@ func (w *workload) runQueryPerf(
 			return err
 		}
 
-		started := time.Now()
-		err := session.Exec(ctx, query.sql, nil)
-		elapsed := time.Since(started)
+		elapsed, err := executeQuery(ctx, b, query.sql)
 
 		if metric := w.metrics[query.name]; metric != nil {
 			metric.record(ctx, elapsed, err != nil)
@@ -250,6 +243,27 @@ func (w *workload) runQueryPerf(
 	run.complete = true
 
 	return nil
+}
+
+// executeQuery drains the result before returning so late execution errors and
+// the full read path are part of the measurement.
+func executeQuery(ctx context.Context, b *bench.Bench, sqlStr string) (time.Duration, error) {
+	started := time.Now()
+
+	rows, err := b.Query(ctx, sqlStr, nil)
+	if err != nil {
+		return time.Since(started), err
+	}
+
+	for rows.Next() {
+	}
+
+	closeErr := rows.Close()
+	if closeErr == nil {
+		closeErr = rows.Err()
+	}
+
+	return time.Since(started), closeErr
 }
 
 func (w *workload) captureS3Stats(phase *queryPerfPhase) {
@@ -313,17 +327,12 @@ func (w *workload) queryWarmupAction(ctx context.Context, b *bench.Bench) error 
 		return err
 	}
 
-	session, err := b.Session(ctx)
-	if err != nil {
-		return err
-	}
-
 	for _, query := range queries {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 
-		if err := session.Exec(ctx, query.sql, nil); err != nil {
+		if _, err := executeQuery(ctx, b, query.sql); err != nil {
 			return bench.Fatal(err)
 		}
 	}
@@ -413,21 +422,14 @@ func buildQueryBenchmarkReport(state *queryPerfState) queryBenchmarkReport {
 	return value
 }
 
-type queryPhaseWindow struct {
-	started    time.Time
-	finished   time.Time
-	statements int
-	complete   bool
-}
-
 func summarizeQueryPhase(phase *queryPerfPhase) queryBenchmarkPhase {
-	windows, statements, failed := collectPhaseWindows(phase)
+	stats := collectPhaseStats(phase)
 
 	summary := queryBenchmarkPhase{
 		Name: phase.name, Status: phase.status, Streams: phase.streams,
-		Statements: statements, FailedRuns: failed,
+		WindowsSeconds: stats.windows, Seconds: stats.seconds, StatementsPerSecond: stats.rate,
+		Statements: stats.statements, FailedRuns: stats.failed, Complete: stats.complete,
 	}
-	summary.WindowsSeconds, summary.Seconds, summary.StatementsPerSecond, summary.Complete = windowRates(windows)
 
 	if phase.s3Before != nil && phase.s3After != nil {
 		summary.S3 = s3StatsDelta(phase.s3Before, phase.s3After)
@@ -438,72 +440,58 @@ func summarizeQueryPhase(phase *queryPerfPhase) queryBenchmarkPhase {
 	return summary
 }
 
-func collectPhaseWindows(phase *queryPerfPhase) (windows map[int]*queryPhaseWindow, statements, failed int) {
-	windows = map[int]*queryPhaseWindow{}
-	statements, failed = 0, 0
+type phaseStats struct {
+	windows    []float64
+	seconds    float64
+	rate       float64
+	complete   bool
+	statements int
+	failed     int
+}
+
+// collectPhaseStats measures one phase window over all runs. Repetitions inside
+// independent workers are not barrier-synchronized, so per-repetition windows
+// would mix workers' rep boundaries; the phase window is the honest wall clock.
+func collectPhaseStats(phase *queryPerfPhase) phaseStats {
+	var first, last time.Time
+
+	stats := phaseStats{complete: len(phase.runs) > 0}
 
 	for i := range phase.runs {
 		run := &phase.runs[i]
-		statements += len(run.queries)
+		stats.statements += len(run.queries)
 
 		if !run.complete {
-			failed++
+			stats.failed++
+			stats.complete = false
 		}
 
 		if run.started.IsZero() || run.finished.IsZero() {
 			continue
 		}
 
-		window, ok := windows[run.repetition]
-		if !ok {
-			window = &queryPhaseWindow{started: run.started, complete: true}
-			windows[run.repetition] = window
+		stats.windows = append(stats.windows, run.finished.Sub(run.started).Seconds())
+
+		if first.IsZero() || run.started.Before(first) {
+			first = run.started
 		}
 
-		if run.started.Before(window.started) {
-			window.started = run.started
+		if last.IsZero() || run.finished.After(last) {
+			last = run.finished
 		}
-
-		if run.finished.After(window.finished) {
-			window.finished = run.finished
-		}
-
-		window.statements += len(run.queries)
-		window.complete = window.complete && run.complete
 	}
 
-	return windows, statements, failed
-}
+	sort.Float64s(stats.windows)
 
-func windowRates(windows map[int]*queryPhaseWindow) (seconds []float64, median, rate float64, complete bool) {
-	seconds = make([]float64, 0, len(windows))
-	windowStatements := 0
-	complete = len(windows) > 0
-
-	for _, window := range windows {
-		elapsed := window.finished.Sub(window.started).Seconds()
-		if elapsed <= 0 {
-			continue
-		}
-
-		seconds = append(seconds, elapsed)
-		windowStatements += window.statements
-		complete = complete && window.complete
+	if !first.IsZero() && !last.IsZero() {
+		stats.seconds = last.Sub(first).Seconds()
 	}
 
-	sort.Float64s(seconds)
-	median = percentile(seconds, 0.50)
-
-	var total float64
-	for _, value := range seconds {
-		total += value
+	if stats.seconds > 0 {
+		stats.rate = float64(stats.statements) / stats.seconds
 	}
 
-	if total > 0 {
-		rate = float64(windowStatements) / total
-	}
-
-	return seconds, median, rate, complete
+	return stats
 }
 
 func s3StatsDelta(before, after *s3StatsSnapshot) *queryBenchmarkS3Stats {
