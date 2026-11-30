@@ -33,8 +33,11 @@ import (
 	_ "github.com/apache/iceberg-go/io/gocloud/s3"
 )
 
-// Larger default chunks give lakehouse readers fewer, more useful Parquet files.
-const defaultFileRows = 1 << 16
+// Larger default files give lakehouse readers fewer, more useful Parquet files.
+const (
+	defaultFileRows = 1 << 16
+	cursorBatchRows = 4096
+)
 
 var (
 	errUnsupported = errors.New("s3: SQL queries and transactions are not supported")
@@ -262,12 +265,12 @@ func InsertTyped(
 		statsMu sync.Mutex
 	)
 
-	rows, err := common.RunParallelBatch(ctx, source, workers, fileRows,
+	rows, err := common.RunParallelBatch(ctx, source, workers, min(fileRows, cursorBatchRows),
 		func(workerCtx context.Context, chunk common.Chunk, cursor gen.Cursor) error {
-			path := fmt.Sprintf("%s-%05d.parquet", prefix, chunk.Index)
 			fileStart := time.Now()
 
-			chunkStats, err := writeParquet(workerCtx, writer, path, schema, cursor, options.Convert)
+			chunkPaths, chunkStats, err := writeParquetFiles(
+				workerCtx, writer, prefix, chunk.Index, schema, cursor, options.Convert, fileRows)
 			if err != nil {
 				return err
 			}
@@ -277,7 +280,7 @@ func InsertTyped(
 
 			statsMu.Lock()
 
-			paths = append(paths, path)
+			paths = append(paths, chunkPaths...)
 			result.Bytes += chunkStats.bytes
 			result.GenerateSeconds += chunkStats.generate.Seconds()
 			result.WriteSeconds += chunkStats.write.Seconds()
@@ -325,84 +328,192 @@ func (c *countingFileWriter) ReadFrom(reader io.Reader) (int64, error) {
 
 func (c *countingFileWriter) Close() error { return c.writer.Close() }
 
-func writeParquet(
+// writeParquetFiles drains one worker cursor into Parquet files of at most
+// fileRows rows. A worker chunk can span several files because chunk sizes
+// follow the source's unit range, not the file target.
+func writeParquetFiles(
 	ctx context.Context,
 	fs iceio.WriteFileIO,
-	path string,
+	prefix string,
+	chunkIndex int,
 	schema *arrow.Schema,
 	cursor gen.Cursor,
 	convert RowConverter,
-) (output chunkStats, retErr error) {
-	file, err := fs.Create(path)
-	if err != nil {
-		return output, err
+	fileRows int,
+) (paths []string, output chunkStats, retErr error) {
+	sink := &parquetSink{
+		fs: fs, schema: schema, prefix: prefix, chunkIndex: chunkIndex, fileRows: fileRows,
+		builder: array.NewRecordBuilder(memory.DefaultAllocator, schema),
 	}
-
-	counter := &countingFileWriter{writer: file}
-
-	writer, err := pqarrow.NewFileWriter(schema, counter,
-		parquet.NewWriterProperties(parquet.WithCompression(compress.Codecs.Snappy)),
-		pqarrow.DefaultWriterProps())
-	if err != nil {
-		return output, errors.Join(err, file.Close())
-	}
-	// Parquet closes the object writer after its footer, completing the S3 upload.
-	defer func() {
-		started := time.Now()
-		retErr = errors.Join(retErr, writer.Close())
-		output.write += time.Since(started)
-		output.bytes = counter.bytes
-	}()
-
-	builder := array.NewRecordBuilder(memory.DefaultAllocator, schema)
-	defer builder.Release()
+	defer sink.builder.Release()
+	defer func() { retErr = errors.Join(retErr, sink.closeFile()) }()
 
 	generated := insertprogress.NewGeneratedRowCounter(ctx)
 	defer generated.Flush()
 
 	for {
 		if err := ctx.Err(); err != nil {
-			return output, err
+			return sink.paths, sink.stats, err
 		}
 
 		nextStarted := time.Now()
 		batch, err := cursor.Next()
-		output.generate += time.Since(nextStarted)
+		sink.stats.generate += time.Since(nextStarted)
 
 		if errors.Is(err, io.EOF) {
 			break
 		}
 
 		if err != nil {
-			return output, err
+			return sink.paths, sink.stats, err
 		}
 
-		if err := appendBatch(builder, batch, convert); err != nil {
-			return output, err
-		}
-
-		generated.Add(int64(batch.Len()))
-
-		writeStarted := time.Now()
-		record := builder.NewRecordBatch()
-		err = writer.Write(record)
-		record.Release()
-
-		output.write += time.Since(writeStarted)
-
+		rowsAdded, err := sink.writeBatch(batch, convert)
 		if err != nil {
-			return output, err
+			return sink.paths, sink.stats, err
 		}
 
-		output.rows += int64(batch.Len())
+		generated.Add(int64(rowsAdded))
 	}
 
-	return output, ctx.Err()
+	if err := sink.closeFile(); err != nil {
+		return sink.paths, sink.stats, err
+	}
+
+	return sink.paths, sink.stats, ctx.Err()
 }
 
-func appendBatch(builder *array.RecordBuilder, batch *gen.Batch, convert RowConverter) error {
+type parquetSink struct {
+	fs         iceio.WriteFileIO
+	schema     *arrow.Schema
+	prefix     string
+	chunkIndex int
+	fileIndex  int
+	fileRows   int
+
+	path       string
+	counter    *countingFileWriter
+	writer     *pqarrow.FileWriter
+	builder    *array.RecordBuilder
+	rowsInFile int
+	paths      []string
+	stats      chunkStats
+}
+
+func (s *parquetSink) writeBatch(batch *gen.Batch, convert RowConverter) (int, error) {
+	written := 0
+
+	for position := 0; position < batch.Len(); {
+		count := min(s.fileRows-s.rowsInFile, batch.Len()-position)
+		if count <= 0 {
+			if err := s.closeFile(); err != nil {
+				return written, err
+			}
+
+			count = min(s.fileRows, batch.Len()-position)
+		}
+
+		if err := s.addRows(batch, position, position+count, convert); err != nil {
+			return written, err
+		}
+
+		position += count
+		written += count
+
+		if s.rowsInFile >= s.fileRows {
+			if err := s.closeFile(); err != nil {
+				return written, err
+			}
+		}
+	}
+
+	return written, nil
+}
+
+func (s *parquetSink) addRows(batch *gen.Batch, start, end int, convert RowConverter) error {
+	if s.writer == nil {
+		if err := s.openFile(); err != nil {
+			return err
+		}
+	}
+
+	if err := appendBatchRange(s.builder, batch, convert, start, end); err != nil {
+		return err
+	}
+
+	writeStarted := time.Now()
+	record := s.builder.NewRecordBatch()
+	err := s.writer.Write(record)
+	record.Release()
+
+	s.stats.write += time.Since(writeStarted)
+
+	if err != nil {
+		return err
+	}
+
+	rows := int64(end - start)
+	s.stats.rows += rows
+	s.rowsInFile += int(rows)
+
+	return nil
+}
+
+func (s *parquetSink) openFile() error {
+	path := fmt.Sprintf("%s-%05d-%05d.parquet", s.prefix, s.chunkIndex, s.fileIndex)
+
+	file, err := s.fs.Create(path)
+	if err != nil {
+		return err
+	}
+
+	counter := &countingFileWriter{writer: file}
+
+	writer, err := pqarrow.NewFileWriter(s.schema, counter,
+		parquet.NewWriterProperties(parquet.WithCompression(compress.Codecs.Snappy)),
+		pqarrow.DefaultWriterProps())
+	if err != nil {
+		return errors.Join(err, file.Close())
+	}
+
+	s.path = path
+	s.counter = counter
+	s.writer = writer
+	s.rowsInFile = 0
+
+	return nil
+}
+
+func (s *parquetSink) closeFile() error {
+	if s.writer == nil {
+		return nil
+	}
+
+	started := time.Now()
+	err := s.writer.Close()
+
+	s.stats.write += time.Since(started)
+	s.stats.bytes += s.counter.bytes
+
+	if err != nil {
+		return err
+	}
+
+	s.paths = append(s.paths, s.path)
+	s.fileIndex++
+	s.path = ""
+	s.counter = nil
+	s.writer = nil
+	s.rowsInFile = 0
+
+	return nil
+}
+
+func appendBatchRange(
+	builder *array.RecordBuilder, batch *gen.Batch, convert RowConverter, start, end int,
+) error {
 	values := make([]any, len(builder.Fields()))
-	for row := range batch.Len() {
+	for row := start; row < end; row++ {
 		batch.MaterializeRow(row, values)
 
 		if convert != nil {

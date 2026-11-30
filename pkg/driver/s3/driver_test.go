@@ -51,15 +51,17 @@ func TestParquetRoundTrip(t *testing.T) {
 		})
 	cursor, err := source.Prepare(0, source.Units(), 2)
 	require.NoError(t, err)
-	path := filepath.Join(t.TempDir(), "rows.parquet")
-	result, err := writeParquet(t.Context(), iceio.LocalFS{}, path, ArrowSchema(schema), cursor, nil)
+	prefix := filepath.Join(t.TempDir(), "rows")
+	paths, result, err := writeParquetFiles(t.Context(), iceio.LocalFS{}, prefix, 0,
+		ArrowSchema(schema), cursor, nil, 7)
 	require.NoError(t, err)
+	require.Len(t, paths, 1)
 	require.Equal(t, int64(7), result.rows)
 	require.Positive(t, result.bytes)
 	require.GreaterOrEqual(t, result.generate, time.Duration(0))
 	require.GreaterOrEqual(t, result.write, time.Duration(0))
 
-	file, err := (iceio.LocalFS{}).Open(path)
+	file, err := (iceio.LocalFS{}).Open(paths[0])
 	require.NoError(t, err)
 
 	defer file.Close()
@@ -120,17 +122,55 @@ func TestInsertRejectsUnsupportedInputs(t *testing.T) {
 func TestWriterPropagatesErrors(t *testing.T) {
 	source := gen.FromRows(1, func(uint64) (struct{ ID int64 }, error) { return struct{ ID int64 }{1}, nil })
 	failure := errors.New("source failed")
-	path := filepath.Join(t.TempDir(), "failed.parquet")
-	_, err := writeParquet(t.Context(), iceio.LocalFS{}, path, ArrowSchema(source.Schema()), failingCursor{failure}, nil)
+	prefix := filepath.Join(t.TempDir(), "failed")
+
+	_, _, err := writeParquetFiles(t.Context(), iceio.LocalFS{}, prefix, 0,
+		ArrowSchema(source.Schema()), failingCursor{failure}, nil, 1)
 	require.ErrorIs(t, err, failure)
+
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	_, err = writeParquet(ctx, iceio.LocalFS{}, path, ArrowSchema(source.Schema()), failingCursor{io.EOF}, nil)
+	_, _, err = writeParquetFiles(ctx, iceio.LocalFS{}, prefix, 0,
+		ArrowSchema(source.Schema()), failingCursor{io.EOF}, nil, 1)
 	require.ErrorIs(t, err, context.Canceled)
-	_, err = writeParquet(t.Context(), closingFS{failure}, "ignored",
-		ArrowSchema(source.Schema()), failingCursor{io.EOF}, nil)
+
+	cursor, err := source.Prepare(0, source.Units(), 1)
+	require.NoError(t, err)
+	_, _, err = writeParquetFiles(t.Context(), closingFS{failure}, "ignored", 0,
+		ArrowSchema(source.Schema()), cursor, nil, 10)
 	require.ErrorIs(t, err, failure)
+}
+
+func TestWriteParquetFilesHonorFileRows(t *testing.T) {
+	source := gen.FromRows(7, func(entity uint64) (struct{ ID int64 }, error) {
+		return struct{ ID int64 }{int64(entity) + 1}, nil
+	})
+	cursor, err := source.Prepare(0, source.Units(), 3)
+	require.NoError(t, err)
+
+	prefix := filepath.Join(t.TempDir(), "split")
+	schema := ArrowSchema(source.Schema())
+	paths, result, err := writeParquetFiles(t.Context(), iceio.LocalFS{}, prefix, 0, schema, cursor, nil, 3)
+	require.NoError(t, err)
+	require.Len(t, paths, 3)
+	require.Equal(t, int64(7), result.rows)
+
+	var rows int64
+
+	for _, path := range paths {
+		file, err := (iceio.LocalFS{}).Open(path)
+		require.NoError(t, err)
+
+		table, err := pqarrow.ReadTable(t.Context(), file, nil, pqarrow.ArrowReadProperties{}, memory.DefaultAllocator)
+		require.NoError(t, err)
+
+		rows += table.NumRows()
+		table.Release()
+		require.NoError(t, file.Close())
+	}
+
+	require.Equal(t, int64(7), rows)
 }
 
 type failingCursor struct{ err error }
