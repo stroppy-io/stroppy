@@ -92,7 +92,7 @@ func tpcdsSupported(dt bench.DriverTypeName) bool {
 	return dt != bench.DriverCRDB && dt != bench.DriverS3
 }
 
-//nolint:gocognit,gocyclo,cyclop,funlen,maintidx // query choices precede schema-changing actions.
+//nolint:gocognit,cyclop,funlen // query choices precede schema-changing actions.
 func define(d *bench.Def) error {
 	settings := bench.RunParameters(&d.Param, bench.RunDefaults{})
 	w := &workload{}
