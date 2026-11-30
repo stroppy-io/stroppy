@@ -2,8 +2,13 @@ package tpcds
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"strings"
 	"time"
 
@@ -42,12 +47,37 @@ type s3Workload struct {
 
 	catalog *rest.Catalog
 	tables  []s3TableEntry
+	report  s3LoadReport
 }
 
 type s3TableEntry struct {
 	schema  s3TableSchema
 	iceberg *iceberg.Schema
 	tbl     *table.Table
+}
+
+// s3LoadReport is the dataset identity consumed by query benchmarks and
+// comparison tooling. It describes what was written, not how fast.
+type s3LoadReport struct {
+	CatalogURI   string        `json:"catalog_uri"`
+	Warehouse    string        `json:"warehouse"`
+	Namespace    string        `json:"namespace"`
+	ScaleFactor  float64       `json:"scale_factor"`
+	Workers      int           `json:"load_workers"`
+	Tables       []s3TableStat `json:"tables"`
+	TotalRows    int64         `json:"total_rows"`
+	TotalFiles   int           `json:"total_files"`
+	TotalBytes   int64         `json:"total_bytes"`
+	SchemaSHA256 string        `json:"schema_sha256"`
+}
+
+type s3TableStat struct {
+	Name       string `json:"name"`
+	Location   string `json:"location"`
+	Rows       int64  `json:"rows"`
+	Files      int    `json:"files"`
+	Bytes      int64  `json:"bytes"`
+	SnapshotID int64  `json:"snapshot_id"`
 }
 
 func init() { bench.Register(S3) }
@@ -61,11 +91,19 @@ func defineS3(d *bench.Def) error {
 	w.region, _ = d.Param.String("s3-region", "", "S3 region; empty uses the AWS default region.")
 	w.scaleFactor, _ = d.Param.Float64("scale-factor", 1, "TPC-DS scale factor.")
 	w.workers, _ = d.Param.Int("load-workers", 4, "Parallel Parquet writers per table.", bench.Min(1))
-	w.reset, _ = d.Param.Bool("reset", true, "Drop existing tables in the namespace before creating them.")
+	w.reset, _ = d.Param.Bool("reset", true, "Drop and purge existing tables in the namespace before creating them.")
 
 	if w.scaleFactor <= 0 {
 		return fmt.Errorf("%w: scale factor must be positive, got %g", s3ErrConfiguration, w.scaleFactor)
 	}
+
+	w.report = s3LoadReport{
+		CatalogURI: w.catalogURI, Warehouse: w.warehouse, Namespace: w.namespace,
+		ScaleFactor: w.scaleFactor, Workers: w.workers,
+	}
+
+	d.Report.Contribute("tpcds.s3_load", 1, w.loadContribution)
+	d.Report.Render("tpcds.s3_load", renderS3Load)
 
 	d.Drivers.Declare("default", bench.DriverConfig{Kind: bench.DriverS3, URL: w.endpointOrS3()})
 	d.Execution.Step("create_tables", w.createTables)
@@ -82,6 +120,110 @@ func (w *s3Workload) endpointOrS3() string {
 	}
 
 	return w.endpoint
+}
+
+func (w *s3Workload) tableLocation(name string) string {
+	return strings.TrimRight(w.warehouse, "/") + "/" + w.namespace + "/" + name
+}
+
+func (w *s3Workload) dataLocation(name string) string {
+	return w.tableLocation(name) + "/data"
+}
+
+// purgeDataPrefix removes Parquet files left by an earlier load. Regenerated
+// data must never mix with stale files because Impala scans this directory.
+func purgeDataPrefix(ctx context.Context, props iceberg.Properties, location string) error {
+	storage, err := iceio.LoadFS(ctx, props, location)
+	if err != nil {
+		return err
+	}
+
+	if closer, ok := storage.(io.Closer); ok {
+		defer closer.Close()
+	}
+
+	if remover, ok := storage.(iceio.RemoveAllIO); ok {
+		if err := remover.RemoveAll(location); err != nil {
+			return fmt.Errorf("remove %s: %w", location, err)
+		}
+
+		return nil
+	}
+
+	listable, ok := storage.(iceio.ListableIO)
+	if !ok {
+		return fmt.Errorf("%w: storage cannot list %s", s3ErrConfiguration, location)
+	}
+
+	var paths []string
+
+	err = listable.WalkDir(location, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			if errors.Is(walkErr, fs.ErrNotExist) {
+				return fs.SkipDir
+			}
+
+			return walkErr
+		}
+
+		if !entry.IsDir() {
+			paths = append(paths, path)
+		}
+
+		return nil
+	})
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("walk %s: %w", location, err)
+	}
+
+	if len(paths) == 0 {
+		return nil
+	}
+
+	bulk, ok := storage.(iceio.BulkRemovableIO)
+	if !ok {
+		return fmt.Errorf("%w: storage cannot delete files in %s", s3ErrConfiguration, location)
+	}
+
+	if _, err := bulk.DeleteFiles(ctx, paths); err != nil {
+		return fmt.Errorf("delete %s: %w", location, err)
+	}
+
+	return nil
+}
+
+func (w *s3Workload) loadContribution(_ bench.ReportContext) (bench.ReportContribution, error) {
+	value := w.report
+	value.Tables = append([]s3TableStat(nil), w.report.Tables...)
+	value.TotalRows, value.TotalFiles, value.TotalBytes = 0, 0, 0
+
+	for _, table := range value.Tables {
+		value.TotalRows += table.Rows
+		value.TotalFiles += table.Files
+		value.TotalBytes += table.Bytes
+	}
+
+	return bench.ReportContribution{Data: value}, nil
+}
+
+func renderS3Load(writer io.Writer, data json.RawMessage) error {
+	var value s3LoadReport
+	if err := json.Unmarshal(data, &value); err != nil {
+		return err
+	}
+
+	_, err := fmt.Fprintf(writer, "TPC-DS S3 load @%g: %d tables, %d files, %d bytes, schema %s\n",
+		value.ScaleFactor, len(value.Tables), value.TotalFiles, value.TotalBytes, shortHash(value.SchemaSHA256))
+
+	return err
+}
+
+func shortHash(hash string) string {
+	if len(hash) > 12 {
+		return hash[:12]
+	}
+
+	return hash
 }
 
 // properties carries non-secret S3 options; credentials come from the default
@@ -125,6 +267,14 @@ func (w *s3Workload) createTables(ctx context.Context, b *bench.Bench) error {
 		return err
 	}
 
+	schemaBytes, err := files.ReadFile("schema.pg.sql")
+	if err != nil {
+		return fmt.Errorf("%w: %w", s3ErrSchema, err)
+	}
+
+	sum := sha256.Sum256(schemaBytes)
+	w.report.SchemaSHA256 = hex.EncodeToString(sum[:])
+
 	if err := w.catalog.CreateNamespace(ctx, table.Identifier{w.namespace}, nil); err != nil &&
 		!errors.Is(err, catalog.ErrNamespaceAlreadyExists) {
 		return err
@@ -140,6 +290,12 @@ func (w *s3Workload) createTables(ctx context.Context, b *bench.Bench) error {
 				!errors.Is(err, catalog.ErrNoSuchTable) {
 				return fmt.Errorf("drop %s: %w", schema.name, err)
 			}
+
+			// Impala reads the table as a Hive external directory, so uncommitted
+			// or previous-run Parquet files must not survive a reset.
+			if err := purgeDataPrefix(ctx, w.properties(), w.dataLocation(schema.name)); err != nil {
+				return fmt.Errorf("reset %s data: %w", schema.name, err)
+			}
 		}
 
 		icebergSchema, err := table.ArrowSchemaToIcebergWithFreshIDs(schema.arrowSchema(), false)
@@ -148,7 +304,7 @@ func (w *s3Workload) createTables(ctx context.Context, b *bench.Bench) error {
 		}
 
 		tbl, err := w.catalog.CreateTable(ctx, identifier, icebergSchema,
-			catalog.WithLocation(strings.TrimRight(w.warehouse, "/")+"/"+w.namespace+"/"+schema.name),
+			catalog.WithLocation(w.tableLocation(schema.name)),
 			catalog.WithProperties(iceberg.Properties{"format-version": "2"}))
 		if err != nil {
 			return fmt.Errorf("create %s: %w", schema.name, err)
@@ -195,6 +351,11 @@ func (w *s3Workload) load(ctx context.Context, b *bench.Bench) error {
 		if err != nil {
 			return fmt.Errorf("commit %s: %w", entry.schema.name, err)
 		}
+
+		w.report.Tables = append(w.report.Tables, s3TableStat{
+			Name: entry.schema.name, Location: w.dataLocation(entry.schema.name),
+			Rows: rows, Files: len(paths), SnapshotID: int64(entry.tbl.CurrentSnapshot().SnapshotID),
+		})
 
 		b.Log.Info("TPC-DS table committed", "table", w.namespace+"."+entry.schema.name,
 			"snapshot", entry.tbl.CurrentSnapshot().SnapshotID, "files", len(paths), "rows", rows)

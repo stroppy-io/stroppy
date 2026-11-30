@@ -291,7 +291,8 @@ func cellDeltas(i int, g, w []string) []string {
 
 func answerValidationSupported(dt bench.DriverTypeName) bool {
 	switch dt {
-	case bench.DriverPostgres, bench.DriverMySQL, bench.DriverTiDB, bench.DriverYugabyte, bench.DriverYDB:
+	case bench.DriverPostgres, bench.DriverMySQL, bench.DriverTiDB, bench.DriverYugabyte, bench.DriverYDB,
+		bench.DriverTrino, bench.DriverImpala:
 		return true
 	default:
 		return false

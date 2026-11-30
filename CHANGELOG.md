@@ -26,6 +26,8 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 
 ### Fixed
 
+- `tpcds/s3` removes previous Parquet data when resetting tables, so repeated Impala runs do not read stale files.
+- TPC-DS encoded offline answers are checked on Trino and Impala as well as the built-in SQL drivers when the SF=1 dataset is already loaded.
 - TPC-DS query 12 returns null instead of failing with division by zero when a generated revenue group is empty.
 - TPC-DS grouping queries 36, 70, and 86 run on Trino and Impala by ordering over selected output aliases instead of grouping expressions.
 - TPC-DS queries that divide integer quantities use wider decimal casts so Trino and Impala keep the specification's fractional answers.

@@ -116,6 +116,18 @@ func TestAllSkippedValidationIsSkipped(t *testing.T) {
 	}
 }
 
+func TestAnswerValidationSupportsObjectStoreEngines(t *testing.T) {
+	for _, dt := range []bench.DriverTypeName{bench.DriverTrino, bench.DriverImpala} {
+		if !answerValidationSupported(dt) {
+			t.Fatalf("answer validation not supported for %s", dt)
+		}
+	}
+
+	if answerValidationSupported(bench.DriverNoop) {
+		t.Fatal("answer validation must remain unsupported for noop")
+	}
+}
+
 func TestRowKeySeparatesColumnsAndNormalizesNumbers(t *testing.T) {
 	if rowKey([]string{"1", "23"}) == rowKey([]string{"12", "3"}) {
 		t.Fatal("row keys collide across a shifted column boundary")

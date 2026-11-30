@@ -216,6 +216,13 @@ func define(d *bench.Def) error {
 	step("drop_schema", w.drop)
 	step("create_schema", w.create)
 
+	// Query-only engines read a dataset produced by tpcds/s3, so the load path
+	// that normally registers validation never runs. Keep the SF=1 answer gate
+	// available for them through the same step name.
+	if queryOnlyDriver(w.driver) && w.genStream < 0 && !w.throughput && answerValidationSupported(w.driver) {
+		step("validate_answers", w.validate)
+	}
+
 	if !queryOnlyDriver(w.driver) {
 		w.executeLoad(d, dialectChoice.Step)
 	}
