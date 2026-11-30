@@ -1,0 +1,14 @@
+{
+  "identities": [
+    {
+      "name": "stroppy",
+      "credentials": [
+        {
+          "accessKey": "stroppy",
+          "secretKey": "stroppy-local-only"
+        }
+      ],
+      "actions": ["Admin", "Read", "List", "Tagging", "Write"]
+    }
+  ]
+}

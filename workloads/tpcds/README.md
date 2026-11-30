@@ -336,6 +336,13 @@ records request counts, bytes, status codes, and latency. The S3 API is at
 `http://localhost:19001/stats` (`POST /reset` clears them). Stroppy, the Iceberg
 catalog, Trino, and Impala all use the proxy.
 
+A second, comparable local backend is SeaweedFS 3.93:
+`test/compose.s3-seaweed.yml` uses `weed server` with signed S3 credentials from
+`test/seaweed_conf/s3.json`, the same proxy, and the same Trino catalog. It uses
+the same host ports, so run the two stacks sequentially. Its catalog disables
+the AWS SDK checksum trailers with `AWS_REQUEST_CHECKSUM_CALCULATION=when_required`;
+SeaweedFS rejects the trailer-framed metadata uploads otherwise.
+
 ## Read-only query benchmark
 
 `--query-benchmark` measures query latency and rate against preloaded tables

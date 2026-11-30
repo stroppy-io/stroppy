@@ -1,0 +1,79 @@
+services:
+  seaweed:
+    image: chrislusf/seaweedfs:3.93
+    networks: [engine]
+    command: ["server", "-s3", "-s3.port=9000", "-dir=/data", "-s3.config=/etc/seaweedfs/s3.json"]
+    volumes:
+      - seaweed-data:/data
+      - ./seaweed_conf/s3.json:/etc/seaweedfs/s3.json:ro
+
+  seaweed-init:
+    image: chrislusf/seaweedfs:3.93
+    networks: [engine]
+    depends_on:
+      seaweed:
+        condition: service_started
+    entrypoint: /bin/sh
+    command:
+      - -c
+      - >
+        until echo 's3.bucket.list' | weed shell -master=seaweed:9333; do sleep 2; done;
+        echo 's3.bucket.create -name warehouse' | weed shell -master=seaweed:9333
+
+  s3proxy:
+    build:
+      context: ./s3proxy
+    networks: [engine]
+    depends_on:
+      seaweed:
+        condition: service_started
+    ports:
+      - "127.0.0.1:19000:9000"
+      - "127.0.0.1:19001:9100"
+    command: ["-listen", ":9000", "-admin", ":9100", "-upstream", "http://seaweed:9000"]
+
+  catalog:
+    image: apache/iceberg-rest-fixture@sha256:009f9f6897cc1e8fd6e8133c401c7a3e7c333c71293a621d06a71570ae989c29
+    networks: [engine]
+    depends_on:
+      seaweed-init:
+        condition: service_completed_successfully
+      s3proxy:
+        condition: service_started
+    ports:
+      - "127.0.0.1:8181:8181"
+    environment:
+      AWS_ACCESS_KEY_ID: ${STROPPY_S3_ACCESS_KEY:-stroppy}
+      AWS_SECRET_ACCESS_KEY: ${STROPPY_S3_SECRET_KEY:-stroppy-local-only}
+      AWS_REGION: us-east-1
+      CATALOG_WAREHOUSE: s3://warehouse/
+      CATALOG_IO__IMPL: org.apache.iceberg.aws.s3.S3FileIO
+      CATALOG_S3_ENDPOINT: http://s3proxy:9000
+      CATALOG_S3_PATH__STYLE__ACCESS: "true"
+      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+      AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+      JAVA_TOOL_OPTIONS: >-
+        -Daws.requestChecksumCalculation=WHEN_REQUIRED
+        -Daws.responseChecksumValidation=WHEN_REQUIRED
+
+  trino:
+    image: trinodb/trino:476
+    networks: [engine]
+    depends_on:
+      catalog:
+        condition: service_started
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      AWS_ACCESS_KEY_ID: ${STROPPY_S3_ACCESS_KEY:-stroppy}
+      AWS_SECRET_ACCESS_KEY: ${STROPPY_S3_SECRET_KEY:-stroppy-local-only}
+      AWS_REGION: us-east-1
+    volumes:
+      - ./trino/iceberg.properties:/etc/trino/catalog/iceberg.properties:ro
+
+volumes:
+  seaweed-data: {}
+
+networks:
+  engine:
+    name: stroppy-seaweed-net
