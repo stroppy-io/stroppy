@@ -67,6 +67,7 @@ type workload struct {
 	queryCacheState  string
 	queryWarmup      bool
 	queryDatasetID   string
+	queryS3StatsURL  string
 }
 
 type namedQuery struct {
@@ -109,6 +110,8 @@ func define(d *bench.Def) error {
 		"Run the power query stream once before measurement and discard its timings.")
 	w.queryDatasetID, _ = d.Param.String("dataset-id", "",
 		"Opaque dataset identifier recorded with the query benchmark report.")
+	w.queryS3StatsURL, _ = d.Param.String("s3-metrics-url", "",
+		"Optional S3 proxy stats URL; per-phase request and byte deltas are attached to the query report.")
 	refreshSet, refreshInfo := d.Param.Int64("refresh-set", 1,
 		"First maintenance set; required when continuing existing data.", bench.Min(int64(1)))
 	streamDefault := benchmarkStreamDefault(benchmark || queryBenchmark)

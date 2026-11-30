@@ -64,3 +64,28 @@ func TestQueryBenchmarkReportComputesWindowsAndStats(t *testing.T) {
 	require.Equal(t, 400.0, query.P95MS)
 	require.Equal(t, 400.0, query.MaxMS)
 }
+
+func TestS3StatsDeltaSubtractsSnapshots(t *testing.T) {
+	before := &s3StatsSnapshot{
+		Requests: 10, BytesIn: 100, BytesOut: 200, Errors: 1, LatencySumMS: 1000,
+		StatusCounts: map[string]uint64{"200": 10, "503": 1},
+	}
+	after := &s3StatsSnapshot{
+		Requests: 16, BytesIn: 160, BytesOut: 260, Errors: 3, LatencySumMS: 2500,
+		StatusCounts: map[string]uint64{"200": 15, "503": 3},
+	}
+
+	delta := s3StatsDelta(before, after)
+	require.NotNil(t, delta)
+	require.Equal(t, uint64(6), delta.Requests)
+	require.Equal(t, uint64(60), delta.BytesIn)
+	require.Equal(t, uint64(60), delta.BytesOut)
+	require.Equal(t, uint64(2), delta.Errors)
+	require.InEpsilon(t, 250.0, delta.LatencyMSAvg, 1e-9)
+	require.Equal(t, uint64(5), delta.StatusCounts["200"])
+	require.Equal(t, uint64(2), delta.StatusCounts["503"])
+
+	if s3StatsDelta(after, before) != nil {
+		t.Fatal("decreasing counters must not produce a phase delta")
+	}
+}

@@ -325,6 +325,12 @@ See `test/compose.s3-engines.yml` for a local RustFS/Trino/Impala stack.
 Run `test/impala_conf/prepare.sh` first: it extracts the `hadoop-aws` and AWS
 SDK v2 jars the Hive metastore image does not ship.
 
+The fixture fronts RustFS with `s3proxy`, a transparent reverse proxy that
+records request counts, bytes, status codes, and latency. The S3 API is at
+`http://localhost:19000`; the proxy stats are at
+`http://localhost:19001/stats` (`POST /reset` clears them). Stroppy, the Iceberg
+catalog, Trino, and Impala all use the proxy.
+
 ## Read-only query benchmark
 
 `--query-benchmark` measures query latency and rate against preloaded tables
@@ -340,7 +346,8 @@ latency and phase statement rates, not a TPC-DS score.
 ./build/stroppy run tpcds -d trino \
   -D url='http://trino@localhost:8080?catalog=iceberg&schema=tpcds' \
   --query-benchmark --streams 4 --query-repetitions 2 --cache-state warm \
-  --dataset-id sf1 --report-file /tmp/trino-query.json
+  --dataset-id sf1 --s3-metrics-url http://localhost:19001/stats \
+  --report-file /tmp/trino-query.json
 
 # Skip the SF=1 answer validation when only timings are wanted.
 ./build/stroppy run tpcds -d impala \

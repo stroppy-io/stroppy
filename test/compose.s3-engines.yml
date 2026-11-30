@@ -6,8 +6,6 @@ services:
       RUSTFS_ACCESS_KEY: ${STROPPY_S3_ACCESS_KEY:-stroppy}
       RUSTFS_SECRET_KEY: ${STROPPY_S3_SECRET_KEY:-stroppy-local-only}
       RUSTFS_OBS_LOG_STDOUT_ENABLED: "true"
-    ports:
-      - "127.0.0.1:19000:9000"
     volumes:
       - warehouse-data:/data
     healthcheck:
@@ -15,6 +13,18 @@ services:
       interval: 2s
       timeout: 2s
       retries: 30
+
+  s3proxy:
+    build:
+      context: ./s3proxy
+    networks: [engine]
+    depends_on:
+      warehouse:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:19000:9000"
+      - "127.0.0.1:19001:9100"
+    command: ["-listen", ":9000", "-admin", ":9100", "-upstream", "http://warehouse:9000"]
 
   create-bucket:
     image: rustfs/rustfs:1.0.0
@@ -38,6 +48,8 @@ services:
     depends_on:
       create-bucket:
         condition: service_completed_successfully
+      s3proxy:
+        condition: service_started
     ports:
       - "127.0.0.1:8181:8181"
     environment:
@@ -46,7 +58,7 @@ services:
       AWS_REGION: us-east-1
       CATALOG_WAREHOUSE: s3://warehouse/
       CATALOG_IO__IMPL: org.apache.iceberg.aws.s3.S3FileIO
-      CATALOG_S3_ENDPOINT: http://warehouse:9000
+      CATALOG_S3_ENDPOINT: http://s3proxy:9000
       CATALOG_S3_PATH__STYLE__ACCESS: "true"
 
   trino:

@@ -10,7 +10,7 @@
   </property>
   <property>
     <name>fs.s3a.endpoint</name>
-    <value>http://warehouse:9000</value>
+    <value>http://s3proxy:9000</value>
   </property>
   <property>
     <name>fs.s3a.path.style.access</name>
