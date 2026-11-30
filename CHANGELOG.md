@@ -20,6 +20,7 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 - The `trino` and `impala` drivers run TPC-DS query workloads over S3-backed Iceberg/Parquet catalogs, with engine-specific query assets.
 - TPC-DS can measure read-only power and throughput runs on preloaded tables with `--query-benchmark`, reporting per-query latency, statement rates, cache state, and dataset identity without a TPC-DS score.
 - The local S3 engine fixture routes store traffic through a logging proxy, and the query benchmark can attach per-phase request, byte, and latency counters with `--s3-metrics-url`.
+- Saved read-only TPC-DS query reports can be compared by engine with `test/verify/tpcds_perf` or `make tpcds-compare`.
 
 ### Changed
 

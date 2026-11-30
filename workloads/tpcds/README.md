@@ -355,3 +355,15 @@ latency and phase statement rates, not a TPC-DS score.
   --query-benchmark --query-warmup --steps query_warmup,query_power,query_throughput \
   --streams 4 --cache-state warm --report-file /tmp/impala-query.json
 ```
+
+Compare saved reports without touching any database:
+
+```bash
+go run ./test/verify/tpcds_perf \
+  -report pg=/tmp/pg-query.json -report trino=/tmp/trino-query.json \
+  -report impala=/tmp/impala-query.json
+```
+
+Add `-per-query` for median/p95 latency per statement and `-format markdown`
+for a table suitable for reports. The same reports carry the S3 proxy counters
+when the fixture proxy is used.

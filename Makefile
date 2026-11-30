@@ -146,6 +146,10 @@ gen-tpcds-streams: # Generate TPC-DS query streams (DIALECT, SCALE, SEED, STREAM
 		-seed $(or $(SEED),19620718) -streams $(or $(STREAMS),1) \
 		-out $(or $(OUT),./tpcds-streams)
 
+.PHONY: tpcds-compare
+tpcds-compare: # Compare read-only TPC-DS query reports (REPORTS="-report pg=... -report trino=...")
+	go run ./test/verify/tpcds_perf $(REPORTS)
+
 gen-tpch-json: # Regenerate workloads/tpch/distributions.json and answers_sf1.json from upstream files
 	@if [ -z "$(TPCH_DISTS)" ]; then \
 		echo "error: TPCH_DISTS must point to upstream dists.dss"; \
