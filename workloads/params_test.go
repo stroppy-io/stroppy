@@ -39,11 +39,17 @@ func TestBuiltInWorkloadParameterSchemas(t *testing.T) {
 		{"tpcc/tx", tpccParamSchema()},
 		{"tpcds", []bench.ParamSchema{
 			param("benchmark", bench.ParamTypeBool, false, "BENCHMARK", "benchmark"),
+			tpcdsCacheStateParam(),
+			param("dataset-id", bench.ParamTypeString, "", "DATASET_ID", "datasetId"),
 			param("load-workers", bench.ParamTypeInt, 0, "LOAD_WORKERS", "loadWorkers"),
 			param("pg-unlogged", bench.ParamTypeBool, false, "PG_UNLOGGED", "pgUnlogged"),
+			param("query-benchmark", bench.ParamTypeBool, false, "QUERY_BENCHMARK", "queryBenchmark"),
+			boundedIntParam("query-repetitions", 1, "QUERY_REPETITIONS", "queryRepetitions", 1),
 			param("query-seed", bench.ParamTypeInt64, int64(19620718), "QUERY_SEED", "querySeed"),
 			param("query-stream", bench.ParamTypeInt, 0, "QUERY_STREAM", "queryStream"),
+			param("query-warmup", bench.ParamTypeBool, false, "QUERY_WARMUP", "queryWarmup"),
 			tpcDSRefreshSetParam(),
+			param("s3-metrics-url", bench.ParamTypeString, "", "S3_METRICS_URL", "s3MetricsUrl"),
 			param("scale-factor", bench.ParamTypeFloat64, float64(1), "SCALE_FACTOR", "scaleFactor"),
 			param("schema-file", bench.ParamTypeString, "", "SCHEMA_FILE", "schemaFile"),
 			mppDialectParam("mariadb"),
@@ -154,6 +160,13 @@ func picodataLimitParam(name, env, config string) bench.ParamSchema {
 	limit.Constraints = []bench.Constraint{{Kind: "max", Value: uint64(1<<63 - 1)}}
 
 	return limit
+}
+
+func tpcdsCacheStateParam() bench.ParamSchema {
+	cache := param("cache-state", bench.ParamTypeString, "unspecified", "CACHE_STATE", "cacheState")
+	cache.Constraints = []bench.Constraint{{Kind: "one-of", Value: []string{"cold", "warm", "unspecified"}}}
+
+	return cache
 }
 
 func tpcDSRefreshSetParam() bench.ParamSchema {
