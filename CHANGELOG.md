@@ -33,6 +33,9 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 
 ### Fixed
 
+- Read-only TPC-DS query benchmarks run through the workload driver and read every result row, so Trino and Impala timings include full query execution and late errors.
+- `tpcds/s3 --file-rows` sets rows per Parquet file; load retries purge only uncommitted files, while committed snapshots are left intact.
+- `tpcds/s3` rejects non-S3 warehouse targets before dropping or purging tables, and strips URL credentials from its dataset report.
 - `tpcds/s3` removes previous Parquet data when resetting tables, so repeated Impala runs do not read stale files.
 - TPC-DS encoded offline answers are checked on Trino and Impala as well as the built-in SQL drivers when the SF=1 dataset is already loaded.
 - TPC-DS query 12 returns null instead of failing with division by zero when a generated revenue group is empty.

@@ -325,6 +325,11 @@ See `test/compose.s3-engines.yml` for a local RustFS/Trino/Impala stack.
 Run `test/impala_conf/prepare.sh` first: it extracts the `hadoop-aws` and AWS
 SDK v2 jars the Hive metastore image does not ship.
 
+`--file-rows` controls rows per Parquet file (default 65536); `--load-retries`
+retries a table from a fresh source after a transient S3 error. A reset purges
+only the table's data prefix and validates the catalog, warehouse, namespace,
+and endpoint first.
+
 The fixture fronts RustFS with `s3proxy`, a transparent reverse proxy that
 records request counts, bytes, status codes, and latency. The S3 API is at
 `http://localhost:19000`; the proxy stats are at
