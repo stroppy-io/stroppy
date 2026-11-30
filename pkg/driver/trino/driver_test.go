@@ -30,7 +30,7 @@ func TestValidateTrinoURL(t *testing.T) {
 func TestTrimStatement(t *testing.T) {
 	require.Equal(t, "select 1", trimStatement("  select 1;  "))
 	require.Equal(t, "select 1", trimStatement("select 1"))
-	require.Equal(t, "", trimStatement(";"))
+	require.Empty(t, trimStatement(";"))
 }
 
 func TestTxPassThrough(t *testing.T) {

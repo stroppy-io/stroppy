@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -118,50 +119,59 @@ func TextRowConverter(schema *arrow.Schema) RowConverter {
 
 			field := schema.Field(i)
 
-			switch typ := field.Type.(type) {
-			case *arrow.StringType, *arrow.LargeStringType:
-				row[i] = text
-			case *arrow.Int32Type:
-				parsed, err := strconv.ParseInt(strings.TrimSpace(text), 10, 32)
-				if err != nil {
-					return fmt.Errorf("%w: column %d %q: %w", errValue, i, text, err)
-				}
-
-				row[i] = int32(parsed)
-			case *arrow.Int64Type:
-				parsed, err := strconv.ParseInt(strings.TrimSpace(text), 10, 64)
-				if err != nil {
-					return fmt.Errorf("%w: column %d %q: %w", errValue, i, text, err)
-				}
-
-				row[i] = parsed
-			case *arrow.Float64Type:
-				parsed, err := strconv.ParseFloat(strings.TrimSpace(text), 64)
-				if err != nil {
-					return fmt.Errorf("%w: column %d %q: %w", errValue, i, text, err)
-				}
-
-				row[i] = parsed
-			case *arrow.Date32Type:
-				parsed, err := time.Parse("2006-01-02", strings.TrimSpace(text))
-				if err != nil {
-					return fmt.Errorf("%w: column %d %q: %w", errValue, i, text, err)
-				}
-
-				row[i] = arrow.Date32FromTime(parsed)
-			case *arrow.Decimal128Type:
-				parsed, err := decimal128.FromString(strings.TrimSpace(text), int32(typ.Precision), int32(typ.Scale))
-				if err != nil {
-					return fmt.Errorf("%w: column %d %q: %w", errValue, i, text, err)
-				}
-
-				row[i] = parsed
-			default:
-				return fmt.Errorf("%w: column %d unsupported Arrow type %s", errValue, i, field.Type)
+			converted, err := convertTextCell(&field, text)
+			if err != nil {
+				return fmt.Errorf("%w: column %d %q: %w", errValue, i, text, err)
 			}
+
+			row[i] = converted
 		}
 
 		return nil
+	}
+}
+
+func convertTextCell(field *arrow.Field, text string) (any, error) {
+	switch typ := field.Type.(type) {
+	case *arrow.StringType, *arrow.LargeStringType:
+		return text, nil
+	case *arrow.Int32Type:
+		parsed, err := strconv.ParseInt(strings.TrimSpace(text), 10, 32)
+		if err != nil {
+			return nil, err
+		}
+
+		return int32(parsed), nil
+	case *arrow.Int64Type:
+		parsed, err := strconv.ParseInt(strings.TrimSpace(text), 10, 64)
+		if err != nil {
+			return nil, err
+		}
+
+		return parsed, nil
+	case *arrow.Float64Type:
+		parsed, err := strconv.ParseFloat(strings.TrimSpace(text), 64)
+		if err != nil {
+			return nil, err
+		}
+
+		return parsed, nil
+	case *arrow.Date32Type:
+		parsed, err := time.Parse("2006-01-02", strings.TrimSpace(text))
+		if err != nil {
+			return nil, err
+		}
+
+		return arrow.Date32FromTime(parsed), nil
+	case *arrow.Decimal128Type:
+		parsed, err := decimal128.FromString(strings.TrimSpace(text), typ.Precision, typ.Scale)
+		if err != nil {
+			return nil, err
+		}
+
+		return parsed, nil
+	default:
+		return nil, fmt.Errorf("%w: unsupported Arrow type %s", errValue, field.Type)
 	}
 }
 
@@ -247,9 +257,9 @@ func InsertTyped(
 	prefix := strings.TrimRight(location, "/") + "/" + uuid.NewString()
 
 	var (
-		paths    []string
-		result   InsertResult
-		statsMu  sync.Mutex
+		paths   []string
+		result  InsertResult
+		statsMu sync.Mutex
 	)
 
 	rows, err := common.RunParallelBatch(ctx, source, workers, fileRows,
@@ -266,6 +276,7 @@ func InsertTyped(
 			insertprogress.AddBatch(workerCtx, chunkStats.rows, time.Since(fileStart))
 
 			statsMu.Lock()
+
 			paths = append(paths, path)
 			result.Bytes += chunkStats.bytes
 			result.GenerateSeconds += chunkStats.generate.Seconds()
@@ -328,6 +339,7 @@ func writeParquet(
 	}
 
 	counter := &countingFileWriter{writer: file}
+
 	writer, err := pqarrow.NewFileWriter(schema, counter,
 		parquet.NewWriterProperties(parquet.WithCompression(compress.Codecs.Snappy)),
 		pqarrow.DefaultWriterProps())
@@ -356,6 +368,7 @@ func writeParquet(
 		nextStarted := time.Now()
 		batch, err := cursor.Next()
 		output.generate += time.Since(nextStarted)
+
 		if errors.Is(err, io.EOF) {
 			break
 		}
@@ -374,6 +387,7 @@ func writeParquet(
 		record := builder.NewRecordBatch()
 		err = writer.Write(record)
 		record.Release()
+
 		output.write += time.Since(writeStarted)
 
 		if err != nil {
@@ -513,7 +527,8 @@ func classifyS3Error(err error) driver.ErrorFacts {
 	var statusErr interface{ HTTPStatusCode() int }
 	if errors.As(err, &statusErr) {
 		switch statusErr.HTTPStatusCode() {
-		case 408, 429, 500, 502, 503, 504:
+		case http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusInternalServerError,
+			http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
 			return driver.ErrorFacts{Kind: driver.ErrorKindTransient, Backoff: true}
 		}
 	}

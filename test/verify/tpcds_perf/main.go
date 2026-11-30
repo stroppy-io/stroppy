@@ -13,6 +13,11 @@ import (
 	"strings"
 )
 
+var (
+	errReportArgument      = errors.New("report must be NAME=PATH")
+	errNoQueryContribution = errors.New("report has no tpcds.query_benchmark contribution")
+)
+
 type reportArgs []string
 
 func (args *reportArgs) String() string { return strings.Join(*args, ",") }
@@ -20,7 +25,7 @@ func (args *reportArgs) String() string { return strings.Join(*args, ",") }
 func (args *reportArgs) Set(value string) error {
 	name, path, ok := strings.Cut(value, "=")
 	if !ok || name == "" || path == "" {
-		return errors.New("report must be NAME=PATH")
+		return errReportArgument
 	}
 
 	*args = append(*args, value)
@@ -85,22 +90,32 @@ type row struct {
 	S3Errors     uint64
 }
 
+const (
+	minReportCount = 2
+	exitFailure    = 1
+	exitUsage      = 2
+
+	markdownAggregateHeader = "| engine | dataset | SF | streams | reps | cache | power s | " +
+		"statements/s | S3 requests | S3 read B | S3 write B | S3 errors |"
+)
+
 func main() {
 	var reports reportArgs
 
 	perQuery := flag.Bool("per-query", false, "Print per-query median/p95 latency")
 	format := flag.String("format", "text", "Output format: text or markdown")
+
 	flag.Var(&reports, "report", "Benchmark report as NAME=PATH (repeatable)")
 	flag.Parse()
 
-	if len(reports) < 2 {
+	if len(reports) < minReportCount {
 		fmt.Fprintln(os.Stderr, "at least two -report NAME=PATH arguments are required")
-		os.Exit(2)
+		os.Exit(exitUsage)
 	}
 
 	if *format != "text" && *format != "markdown" {
 		fmt.Fprintln(os.Stderr, "format must be text or markdown")
-		os.Exit(2)
+		os.Exit(exitUsage)
 	}
 
 	rows := make([]row, 0, len(reports))
@@ -110,13 +125,14 @@ func main() {
 		report, err := readQueryReport(path)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "%s: %v\n", name, err)
-			os.Exit(1)
+			os.Exit(exitFailure)
 		}
 
-		rows = append(rows, summarize(name, path, report))
+		rows = append(rows, summarize(name, path, &report))
 	}
 
 	renderAggregate(rows, *format)
+
 	if *perQuery {
 		renderPerQuery(rows, *format)
 	}
@@ -146,13 +162,15 @@ func readQueryReport(path string) (queryReport, error) {
 		return value, nil
 	}
 
-	return queryReport{}, errors.New("report has no tpcds.query_benchmark contribution")
+	return queryReport{}, errNoQueryContribution
 }
 
-func summarize(name, path string, report queryReport) row {
-	value := row{Name: name, Path: path, Report: report}
+func summarize(name, path string, report *queryReport) row {
+	value := row{Name: name, Path: path, Report: *report}
 
-	for _, phase := range report.Phases {
+	for i := range report.Phases {
+		phase := &report.Phases[i]
+
 		switch phase.Name {
 		case "power":
 			value.PowerSeconds = phase.Seconds
@@ -175,26 +193,28 @@ func summarize(name, path string, report queryReport) row {
 
 func renderAggregate(rows []row, format string) {
 	if format == "markdown" {
-		fmt.Println("| engine | dataset | SF | streams | reps | cache | power s | statements/s | S3 requests | S3 read B | S3 write B | S3 errors |")
-		fmt.Println("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+		fmt.Fprintln(os.Stdout, markdownAggregateHeader)
+		fmt.Fprintln(os.Stdout, "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
 	} else {
-		fmt.Printf("%-10s %-10s %6s %7s %5s %8s %12s %12s %12s %10s\n",
+		fmt.Fprintf(os.Stdout, "%-10s %-10s %6s %7s %5s %8s %12s %12s %12s %10s\n",
 			"engine", "dataset", "SF", "streams", "reps", "cache", "power_s", "statements/s", "S3_read_B", "S3_err")
 	}
 
-	for _, value := range rows {
+	for i := range rows {
+		value := &rows[i]
+
 		dataset := value.Report.DatasetID
 		if dataset == "" {
 			dataset = "-"
 		}
 
 		if format == "markdown" {
-			fmt.Printf("| %s | %s | %g | %d | %d | %s | %.3f | %.1f | %d | %d | %d | %d |\n",
+			fmt.Fprintf(os.Stdout, "| %s | %s | %g | %d | %d | %s | %.3f | %.1f | %d | %d | %d | %d |\n",
 				value.Name, dataset, value.Report.ScaleFactor, value.Report.Streams,
 				value.Report.Repetitions, value.Report.CacheState, value.PowerSeconds,
 				value.ThroughputPS, value.S3Requests, value.S3ReadBytes, value.S3WriteBytes, value.S3Errors)
 		} else {
-			fmt.Printf("%-10s %-10s %6g %7d %5d %8s %12.3f %12.1f %12d %10d\n",
+			fmt.Fprintf(os.Stdout, "%-10s %-10s %6g %7d %5d %8s %12.3f %12.1f %12d %10d\n",
 				value.Name, dataset, value.Report.ScaleFactor, value.Report.Streams,
 				value.Report.Repetitions, value.Report.CacheState, value.PowerSeconds,
 				value.ThroughputPS, value.S3ReadBytes, value.S3Errors)
@@ -207,72 +227,98 @@ func renderPerQuery(rows []row, format string) {
 		return
 	}
 
-	perEngine := make([]map[string]queryLatency, len(rows))
+	perEngine, names := queryLatencies(rows)
+	renderPerQueryHeader(rows, format)
+
+	for _, name := range names {
+		renderPerQueryRow(name, perEngine, format)
+	}
+}
+
+func queryLatencies(rows []row) (perEngine []map[string]queryLatency, names []string) {
+	perEngine = make([]map[string]queryLatency, len(rows))
 	unique := map[string]bool{}
 
-	for i, value := range rows {
-		perEngine[i] = make(map[string]queryLatency, len(value.Report.Queries))
-		for _, query := range value.Report.Queries {
+	for i := range rows {
+		perEngine[i] = make(map[string]queryLatency, len(rows[i].Report.Queries))
+
+		for q := range rows[i].Report.Queries {
+			query := rows[i].Report.Queries[q]
 			perEngine[i][query.Name] = query
 			unique[query.Name] = true
 		}
 	}
 
-	names := make([]string, 0, len(unique))
+	names = make([]string, 0, len(unique))
 	for name := range unique {
 		names = append(names, name)
 	}
 
 	sort.Strings(names)
 
+	return perEngine, names
+}
+
+func renderPerQueryHeader(rows []row, format string) {
 	if format == "markdown" {
-		fmt.Print("\n| query |")
-		for _, value := range rows {
-			fmt.Printf(" %s p50/p95 |", value.Name)
+		fmt.Fprint(os.Stdout, "\n| query |")
+
+		for i := range rows {
+			fmt.Fprintf(os.Stdout, " %s p50/p95 |", rows[i].Name)
 		}
 
-		fmt.Println()
-		fmt.Print("| --- |")
+		fmt.Fprintln(os.Stdout)
+		fmt.Fprint(os.Stdout, "| --- |")
+
 		for range rows {
-			fmt.Print(" --- |")
+			fmt.Fprint(os.Stdout, " --- |")
 		}
 
-		fmt.Println()
+		fmt.Fprintln(os.Stdout)
+
+		return
+	}
+
+	fmt.Fprintf(os.Stdout, "\n%-16s", "query")
+
+	for i := range rows {
+		fmt.Fprintf(os.Stdout, " %-22s", rows[i].Name+" p50/p95")
+	}
+
+	fmt.Fprintln(os.Stdout)
+}
+
+func renderPerQueryRow(name string, perEngine []map[string]queryLatency, format string) {
+	if format == "markdown" {
+		fmt.Fprintf(os.Stdout, "| %s |", name)
 	} else {
-		fmt.Printf("\n%-16s", "query")
-		for _, value := range rows {
-			fmt.Printf(" %-22s", value.Name+" p50/p95")
-		}
-
-		fmt.Println()
+		fmt.Fprintf(os.Stdout, "%-16s", name)
 	}
 
-	for _, name := range names {
+	for i := range perEngine {
+		query, ok := perEngine[i][name]
+		if !ok {
+			renderMissingQuery(format)
+
+			continue
+		}
+
 		if format == "markdown" {
-			fmt.Printf("| %s |", name)
+			fmt.Fprintf(os.Stdout, " %.1f/%.1f |", query.MedianMS, query.P95MS)
 		} else {
-			fmt.Printf("%-16s", name)
+			fmt.Fprintf(os.Stdout, " %9.1f/%9.1f", query.MedianMS, query.P95MS)
 		}
-
-		for _, engine := range perEngine {
-			query, ok := engine[name]
-			if !ok {
-				if format == "markdown" {
-					fmt.Print(" - |")
-				} else {
-					fmt.Printf(" %-22s", "-")
-				}
-
-				continue
-			}
-
-			if format == "markdown" {
-				fmt.Printf(" %.1f/%.1f |", query.MedianMS, query.P95MS)
-			} else {
-				fmt.Printf(" %9.1f/%9.1f", query.MedianMS, query.P95MS)
-			}
-		}
-
-		fmt.Println()
 	}
+
+	fmt.Fprintln(os.Stdout)
+}
+
+func renderMissingQuery(format string) {
+	if format == "markdown" {
+		fmt.Fprint(os.Stdout, " - |")
+
+		return
+	}
+
+	fmt.Fprintf(os.Stdout, " %-22s", "-")
 }

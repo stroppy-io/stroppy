@@ -25,6 +25,7 @@ func TestReadTPCDSSchemaMapsTypes(t *testing.T) {
 	}
 
 	dateDim := byName["date_dim"]
+
 	fields := make(map[string]arrow.DataType, len(dateDim.columns))
 	for _, column := range dateDim.columns {
 		fields[column.name] = column.typ
@@ -36,9 +37,11 @@ func TestReadTPCDSSchemaMapsTypes(t *testing.T) {
 
 	storeSales := byName["store_sales"]
 	decimalFields := 0
+
 	for _, column := range storeSales.columns {
 		if decimal, ok := column.typ.(*arrow.Decimal128Type); ok {
 			require.Equal(t, int32(2), decimal.Scale)
+
 			decimalFields++
 		}
 	}

@@ -51,7 +51,7 @@ func TestReadQueryReport(t *testing.T) {
 		t.Fatalf("report content = %+v", report)
 	}
 
-	value := summarize("trino", path, report)
+	value := summarize("trino", path, &report)
 	if value.PowerSeconds != 10.5 || value.ThroughputPS != 80 {
 		t.Fatalf("summary = %+v", value)
 	}

@@ -1,6 +1,7 @@
 package tpcds
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -10,10 +11,12 @@ import (
 )
 
 var (
-	createTableRe = regexp.MustCompile(`^CREATE TABLE ([a-z_][a-z0-9_]*)\s*\(`)
-	columnRe      = regexp.MustCompile(`^([a-z_][a-z0-9_]*)\s+(.+?),?\s*$`)
-	decimalRe     = regexp.MustCompile(`^decimal\(\s*([0-9]+)\s*,\s*([0-9]+)\s*\)$`)
-	charRe        = regexp.MustCompile(`^(?:char|varchar|character|text)\s*(?:\([0-9]+\))?$`)
+	createTableRe  = regexp.MustCompile(`^CREATE TABLE ([a-z_][a-z0-9_]*)\s*\(`)
+	columnRe       = regexp.MustCompile(`^([a-z_][a-z0-9_]*)\s+(.+?),?\s*$`)
+	decimalRe      = regexp.MustCompile(`^decimal\(\s*(\d+)\s*,\s*(\d+)\s*\)$`)
+	charRe         = regexp.MustCompile(`^(?:char|varchar|character|text)\s*(?:\(\d+\))?$`)
+	errDecimalType = errors.New("invalid decimal type")
+	errColumnType  = errors.New("unsupported column type")
 )
 
 // s3TableSchema mirrors the parsed TPC-DS schema asset: emission order is the
@@ -50,6 +53,7 @@ func readS3Schema() ([]s3TableSchema, error) {
 
 		if m := createTableRe.FindStringSubmatch(line); m != nil {
 			cur = &s3TableSchema{name: m[1]}
+
 			continue
 		}
 
@@ -59,7 +63,7 @@ func readS3Schema() ([]s3TableSchema, error) {
 
 		if line == ");" {
 			if len(cur.columns) == 0 {
-				return nil, fmt.Errorf("%w: table %s has no columns", s3ErrSchema, cur.name)
+				return nil, fmt.Errorf("%w: table %s has no columns", errS3Schema, cur.name)
 			}
 
 			tables = append(tables, *cur)
@@ -70,19 +74,19 @@ func readS3Schema() ([]s3TableSchema, error) {
 
 		m := columnRe.FindStringSubmatch(line)
 		if m == nil {
-			return nil, fmt.Errorf("%w: unrecognized schema line %q", s3ErrSchema, line)
+			return nil, fmt.Errorf("%w: unrecognized schema line %q", errS3Schema, line)
 		}
 
 		typ, err := parseArrowType(strings.TrimSpace(m[2]))
 		if err != nil {
-			return nil, fmt.Errorf("%w: %s.%s: %w", s3ErrSchema, cur.name, m[1], err)
+			return nil, fmt.Errorf("%w: %s.%s: %w", errS3Schema, cur.name, m[1], err)
 		}
 
 		cur.columns = append(cur.columns, s3ArrowField{name: m[1], typ: typ})
 	}
 
 	if cur != nil {
-		return nil, fmt.Errorf("%w: unterminated CREATE TABLE %s", s3ErrSchema, cur.name)
+		return nil, fmt.Errorf("%w: unterminated CREATE TABLE %s", errS3Schema, cur.name)
 	}
 
 	return tables, nil
@@ -103,9 +107,10 @@ func parseArrowType(text string) (arrow.DataType, error) {
 		}
 
 		if precision < 1 || precision > 38 || scale < 0 || scale > precision {
-			return nil, fmt.Errorf("invalid decimal(%d,%d)", precision, scale)
+			return nil, fmt.Errorf("%w: decimal(%d,%d)", errDecimalType, precision, scale)
 		}
 
+		//nolint:gosec // precision and scale are bounded to 38 by the check above.
 		return &arrow.Decimal128Type{Precision: int32(precision), Scale: int32(scale)}, nil
 	}
 
@@ -119,7 +124,7 @@ func parseArrowType(text string) (arrow.DataType, error) {
 	case text == "date":
 		return arrow.FixedWidthTypes.Date32, nil
 	default:
-		return nil, fmt.Errorf("unsupported type %q", text)
+		return nil, fmt.Errorf("%w %q", errColumnType, text)
 	}
 }
 

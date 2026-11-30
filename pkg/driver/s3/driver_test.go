@@ -128,7 +128,8 @@ func TestWriterPropagatesErrors(t *testing.T) {
 
 	_, err = writeParquet(ctx, iceio.LocalFS{}, path, ArrowSchema(source.Schema()), failingCursor{io.EOF}, nil)
 	require.ErrorIs(t, err, context.Canceled)
-	_, err = writeParquet(t.Context(), closingFS{failure}, "ignored", ArrowSchema(source.Schema()), failingCursor{io.EOF}, nil)
+	_, err = writeParquet(t.Context(), closingFS{failure}, "ignored",
+		ArrowSchema(source.Schema()), failingCursor{io.EOF}, nil)
 	require.ErrorIs(t, err, failure)
 }
 

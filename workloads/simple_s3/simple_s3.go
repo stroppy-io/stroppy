@@ -31,11 +31,12 @@ var (
 )
 
 const (
-	defaultRows     int64 = 1000
-	sourceBatchRows       = 4096
-	seed                  = 0xC0FFEE
-	valueMax        int64 = 999
-	valueColumn           = 2
+	defaultRows         int64 = 1000
+	sourceBatchRows           = 4096
+	catalogCloseTimeout       = 30 * time.Second
+	seed                      = 0xC0FFEE
+	valueMax            int64 = 999
+	valueColumn               = 2
 )
 
 type workload struct {
@@ -81,7 +82,7 @@ func define(d *bench.Def) error {
 		d.Execution.Step("verify", w.check)
 	}
 
-	d.Execution.Step("close_catalog", w.closeCatalog, bench.Always(30*time.Second))
+	d.Execution.Step("close_catalog", w.closeCatalog, bench.Always(catalogCloseTimeout))
 
 	return d.Execution.Err()
 }

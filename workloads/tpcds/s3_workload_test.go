@@ -13,7 +13,7 @@ import (
 
 func TestS3VerifyRequiresLoadedTables(t *testing.T) {
 	w := &s3Workload{}
-	require.ErrorIs(t, w.verify(context.Background(), nil), s3ErrConfiguration)
+	require.ErrorIs(t, w.verify(context.Background(), nil), errS3Configuration)
 }
 
 func TestS3PropertiesCarryNoCredentials(t *testing.T) {

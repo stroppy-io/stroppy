@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	_ "github.com/beltran/gohive/v2" // registers the "hive" database/sql driver
 	"go.uber.org/zap"
 
 	"github.com/stroppy-io/stroppy/v6/pkg/common/logger"
@@ -21,6 +20,8 @@ import (
 	"github.com/stroppy-io/stroppy/v6/pkg/driver"
 	"github.com/stroppy-io/stroppy/v6/pkg/driver/sqldriver"
 	"github.com/stroppy-io/stroppy/v6/pkg/driver/stats"
+
+	_ "github.com/beltran/gohive/v2" // registers the "hive" database/sql driver
 )
 
 var errUnsupported = errors.New("impala driver: inserts are not supported")

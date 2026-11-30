@@ -28,7 +28,8 @@ var (
 	errQueryBenchmarkConflict    = errors.New("tpcds: --benchmark and --query-benchmark are mutually exclusive")
 	errQueryBenchmarkOptions     = errors.New("tpcds: query benchmark needs built-in query assets, " +
 		"generated streams, and no explicit --query-stream")
-	errS3Driver                    = errors.New("[tpcds] the s3 driver only writes files; load with tpcds/s3 and run queries with trino or impala")
+	errS3Driver = errors.New("[tpcds] the s3 driver only writes files; " +
+		"load with tpcds/s3 and run queries with trino or impala")
 	errUnknownDialect              = errors.New("dsqgen: unknown dialect")
 	errIncompleteQuerySet          = errors.New("tpcds: generated query set is incomplete")
 	errGeneratedStreamsUnsupported = errors.New("[tpcds] this driver runs the baked query set (power test) only; " +
@@ -90,17 +91,19 @@ func tpcdsSupported(dt bench.DriverTypeName) bool {
 	return dt != bench.DriverCRDB && dt != bench.DriverS3
 }
 
-//nolint:gocognit,cyclop,funlen // query choices precede schema-changing actions.
+//nolint:gocognit,gocyclo,cyclop,funlen,maintidx // query choices precede schema-changing actions.
 func define(d *bench.Def) error {
 	settings := bench.RunParameters(&d.Param, bench.RunDefaults{})
 	w := &workload{}
 	benchmark, _ := d.Param.Bool("benchmark", false,
 		"Run load, power, two throughput tests and data maintenance; report QphDS@SF.")
+
 	queryBenchmark, _ := d.Param.Bool("query-benchmark", false,
 		"Measure power and throughput queries on preloaded data; report query latency and rates only.")
 	if benchmark && queryBenchmark {
 		return errQueryBenchmarkConflict
 	}
+
 	w.queryBenchmark = queryBenchmark
 	w.queryRepetitions, _ = d.Param.Int("query-repetitions", 1,
 		"Repeat each power or throughput stream this many times.", bench.Min(1))
@@ -605,7 +608,8 @@ func (w *workload) analyze(ctx context.Context, b *bench.Bench) func() error {
 					return fmt.Errorf("analyze %s: %w", table, err)
 				}
 			}
-		case bench.DriverPicodata, bench.DriverYDB, bench.DriverNoop, bench.DriverCSV, bench.DriverS3, bench.DriverRecording:
+		case bench.DriverPicodata, bench.DriverYDB, bench.DriverNoop, bench.DriverCSV,
+			bench.DriverS3, bench.DriverRecording, bench.DriverTrino, bench.DriverImpala:
 			// no ANALYZE; planner runs on index stats from create_indexes.
 		}
 

@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	_ "github.com/trinodb/trino-go-client/trino" // registers the database/sql driver
 	"go.uber.org/zap"
 
 	"github.com/stroppy-io/stroppy/v6/pkg/common/logger"
@@ -20,6 +19,8 @@ import (
 	"github.com/stroppy-io/stroppy/v6/pkg/driver"
 	"github.com/stroppy-io/stroppy/v6/pkg/driver/sqldriver"
 	"github.com/stroppy-io/stroppy/v6/pkg/driver/stats"
+
+	_ "github.com/trinodb/trino-go-client/trino" // registers the database/sql driver
 )
 
 var errUnsupported = errors.New("trino driver: inserts are not supported")

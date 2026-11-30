@@ -17,6 +17,11 @@ import (
 
 const queryBenchmarkDisclaimer = "Read-only query execution metric; not a TPC-DS score or certification."
 
+var (
+	errQueryBenchmarkState = errors.New("tpcds: query benchmark state is missing")
+	errS3MetricsStatus     = errors.New("s3 metrics endpoint returned a non-200 status")
+)
+
 type queryPerfState struct {
 	ScaleFactor  float64
 	Streams      int
@@ -210,7 +215,7 @@ func (w *workload) runQueryPerf(
 
 	defer func() {
 		run.finished = time.Now()
-		w.queryPerf.appendRun(phase, run)
+		w.queryPerf.appendRun(phase, &run)
 	}()
 
 	for _, query := range queries {
@@ -274,7 +279,7 @@ func fetchS3Stats(endpoint string) (*s3StatsSnapshot, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, http.NoBody)
 	if err != nil {
 		return nil, err
 	}
@@ -286,7 +291,7 @@ func fetchS3Stats(endpoint string) (*s3StatsSnapshot, error) {
 	defer response.Body.Close()
 
 	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("s3 metrics endpoint returned %s", response.Status)
+		return nil, fmt.Errorf("%w: %s", errS3MetricsStatus, response.Status)
 	}
 
 	var snapshot s3StatsSnapshot
@@ -342,24 +347,24 @@ func (s *queryPerfState) addPhase(name string, streams int) *queryPerfPhase {
 	return phase
 }
 
-func (s *queryPerfState) appendRun(phase string, run queryPerfRun) {
+func (s *queryPerfState) appendRun(phase string, run *queryPerfRun) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	for _, candidate := range s.phases {
 		if candidate.name == phase {
-			candidate.runs = append(candidate.runs, run)
+			candidate.runs = append(candidate.runs, *run)
 
 			return
 		}
 	}
 
-	s.phases = append(s.phases, &queryPerfPhase{name: phase, runs: []queryPerfRun{run}})
+	s.phases = append(s.phases, &queryPerfPhase{name: phase, runs: []queryPerfRun{*run}})
 }
 
 func (w *workload) queryBenchmarkContribution(_ bench.ReportContext) (bench.ReportContribution, error) {
 	if w.queryPerf == nil {
-		return bench.ReportContribution{}, errors.New("tpcds: query benchmark state is missing")
+		return bench.ReportContribution{}, errQueryBenchmarkState
 	}
 
 	w.queryPerf.mu.Lock()
@@ -381,8 +386,8 @@ func buildQueryBenchmarkReport(state *queryPerfState) queryBenchmarkReport {
 		summary := summarizeQueryPhase(phase)
 		value.Phases = append(value.Phases, summary)
 
-		for _, run := range phase.runs {
-			for _, query := range run.queries {
+		for i := range phase.runs {
+			for _, query := range phase.runs[i].queries {
 				durations[query.Name] = append(durations[query.Name], query.Seconds*1000)
 			}
 		}
@@ -416,11 +421,29 @@ type queryPhaseWindow struct {
 }
 
 func summarizeQueryPhase(phase *queryPerfPhase) queryBenchmarkPhase {
-	windows := map[int]*queryPhaseWindow{}
-	statements := 0
-	failed := 0
+	windows, statements, failed := collectPhaseWindows(phase)
 
-	for _, run := range phase.runs {
+	summary := queryBenchmarkPhase{
+		Name: phase.name, Status: phase.status, Streams: phase.streams,
+		Statements: statements, FailedRuns: failed,
+	}
+	summary.WindowsSeconds, summary.Seconds, summary.StatementsPerSecond, summary.Complete = windowRates(windows)
+
+	if phase.s3Before != nil && phase.s3After != nil {
+		summary.S3 = s3StatsDelta(phase.s3Before, phase.s3After)
+	}
+
+	summary.S3Error = phase.s3Err
+
+	return summary
+}
+
+func collectPhaseWindows(phase *queryPerfPhase) (windows map[int]*queryPhaseWindow, statements, failed int) {
+	windows = map[int]*queryPhaseWindow{}
+	statements, failed = 0, 0
+
+	for i := range phase.runs {
+		run := &phase.runs[i]
 		statements += len(run.queries)
 
 		if !run.complete {
@@ -449,13 +472,13 @@ func summarizeQueryPhase(phase *queryPerfPhase) queryBenchmarkPhase {
 		window.complete = window.complete && run.complete
 	}
 
-	summary := queryBenchmarkPhase{
-		Name: phase.name, Status: phase.status, Streams: phase.streams,
-		Statements: statements, FailedRuns: failed, Complete: len(windows) > 0,
-	}
+	return windows, statements, failed
+}
 
-	var seconds []float64
-	var windowStatements int
+func windowRates(windows map[int]*queryPhaseWindow) (seconds []float64, median, rate float64, complete bool) {
+	seconds = make([]float64, 0, len(windows))
+	windowStatements := 0
+	complete = len(windows) > 0
 
 	for _, window := range windows {
 		elapsed := window.finished.Sub(window.started).Seconds()
@@ -465,12 +488,11 @@ func summarizeQueryPhase(phase *queryPerfPhase) queryBenchmarkPhase {
 
 		seconds = append(seconds, elapsed)
 		windowStatements += window.statements
-		summary.Complete = summary.Complete && window.complete
+		complete = complete && window.complete
 	}
 
 	sort.Float64s(seconds)
-	summary.WindowsSeconds = seconds
-	summary.Seconds = percentile(seconds, 0.50)
+	median = percentile(seconds, 0.50)
 
 	var total float64
 	for _, value := range seconds {
@@ -478,16 +500,10 @@ func summarizeQueryPhase(phase *queryPerfPhase) queryBenchmarkPhase {
 	}
 
 	if total > 0 {
-		summary.StatementsPerSecond = float64(windowStatements) / total
+		rate = float64(windowStatements) / total
 	}
 
-	if phase.s3Before != nil && phase.s3After != nil {
-		summary.S3 = s3StatsDelta(phase.s3Before, phase.s3After)
-	}
-
-	summary.S3Error = phase.s3Err
-
-	return summary
+	return seconds, median, rate, complete
 }
 
 func s3StatsDelta(before, after *s3StatsSnapshot) *queryBenchmarkS3Stats {
@@ -548,13 +564,16 @@ func renderQueryBenchmark(writer io.Writer, data json.RawMessage) error {
 	}
 
 	if _, err := fmt.Fprintf(writer,
-		"TPC-DS read-only query benchmark @%g: %d statements, power=%s, throughput=%.1f statements/s (Sq=%d, reps=%d, cache=%s)\n",
-		value.ScaleFactor, statementTotal(value.Phases), formatSeconds(value, "power"),
-		statementRate(value, "throughput"), value.Streams, value.Repetitions, value.CacheState); err != nil {
+		"TPC-DS read-only query benchmark @%g: %d statements, power=%s, "+
+			"throughput=%.1f statements/s (Sq=%d, reps=%d, cache=%s)\n",
+		value.ScaleFactor, statementTotal(value.Phases), formatSeconds(value.Phases, "power"),
+		statementRate(value.Phases, "throughput"), value.Streams, value.Repetitions, value.CacheState); err != nil {
 		return err
 	}
 
-	for _, phase := range value.Phases {
+	for i := range value.Phases {
+		phase := &value.Phases[i]
+
 		switch {
 		case phase.S3 != nil:
 			fmt.Fprintf(writer, "  %s S3: %d requests, %d bytes read, %d bytes written, %d errors, %.1f ms avg\n",
@@ -569,27 +588,28 @@ func renderQueryBenchmark(writer io.Writer, data json.RawMessage) error {
 
 func statementTotal(phases []queryBenchmarkPhase) int {
 	total := 0
-	for _, phase := range phases {
-		total += phase.Statements
+
+	for i := range phases {
+		total += phases[i].Statements
 	}
 
 	return total
 }
 
-func formatSeconds(value queryBenchmarkReport, name string) string {
-	for _, phase := range value.Phases {
-		if phase.Name == name {
-			return fmt.Sprintf("%.3fs", phase.Seconds)
+func formatSeconds(phases []queryBenchmarkPhase, name string) string {
+	for i := range phases {
+		if phases[i].Name == name {
+			return fmt.Sprintf("%.3fs", phases[i].Seconds)
 		}
 	}
 
 	return "n/a"
 }
 
-func statementRate(value queryBenchmarkReport, name string) float64 {
-	for _, phase := range value.Phases {
-		if phase.Name == name {
-			return phase.StatementsPerSecond
+func statementRate(phases []queryBenchmarkPhase, name string) float64 {
+	for i := range phases {
+		if phases[i].Name == name {
+			return phases[i].StatementsPerSecond
 		}
 	}
 

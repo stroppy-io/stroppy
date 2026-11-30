@@ -30,8 +30,8 @@ import (
 var (
 	S3 = bench.Test{Name: "tpcds/s3", Define: defineS3, Source: publication("S3")}
 
-	s3ErrSchema        = errors.New("tpcds/s3: invalid schema asset")
-	s3ErrConfiguration = errors.New("tpcds/s3: invalid configuration")
+	errS3Schema        = errors.New("tpcds/s3: invalid schema asset")
+	errS3Configuration = errors.New("tpcds/s3: invalid configuration")
 )
 
 type s3Workload struct {
@@ -102,7 +102,7 @@ func defineS3(d *bench.Def) error {
 	w.reset, _ = d.Param.Bool("reset", true, "Drop and purge existing tables in the namespace before creating them.")
 
 	if w.scaleFactor <= 0 {
-		return fmt.Errorf("%w: scale factor must be positive, got %g", s3ErrConfiguration, w.scaleFactor)
+		return fmt.Errorf("%w: scale factor must be positive, got %g", errS3Configuration, w.scaleFactor)
 	}
 
 	w.report = s3LoadReport{
@@ -160,7 +160,7 @@ func purgeDataPrefix(ctx context.Context, props iceberg.Properties, location str
 
 	listable, ok := storage.(iceio.ListableIO)
 	if !ok {
-		return fmt.Errorf("%w: storage cannot list %s", s3ErrConfiguration, location)
+		return fmt.Errorf("%w: storage cannot list %s", errS3Configuration, location)
 	}
 
 	var paths []string
@@ -190,7 +190,7 @@ func purgeDataPrefix(ctx context.Context, props iceberg.Properties, location str
 
 	bulk, ok := storage.(iceio.BulkRemovableIO)
 	if !ok {
-		return fmt.Errorf("%w: storage cannot delete files in %s", s3ErrConfiguration, location)
+		return fmt.Errorf("%w: storage cannot delete files in %s", errS3Configuration, location)
 	}
 
 	if _, err := bulk.DeleteFiles(ctx, paths); err != nil {
@@ -277,7 +277,7 @@ func (w *s3Workload) createTables(ctx context.Context, b *bench.Bench) error {
 
 	schemaBytes, err := files.ReadFile("schema.pg.sql")
 	if err != nil {
-		return fmt.Errorf("%w: %w", s3ErrSchema, err)
+		return fmt.Errorf("%w: %w", errS3Schema, err)
 	}
 
 	sum := sha256.Sum256(schemaBytes)
@@ -343,69 +343,96 @@ func (w *s3Workload) load(ctx context.Context, b *bench.Bench) error {
 }
 
 func (w *s3Workload) loadTable(ctx context.Context, b *bench.Bench, entry *s3TableEntry) error {
-	schema := entry.schema.arrowSchema()
 	location := w.dataLocation(entry.schema.name)
 	attempts := w.loadRetries + 1
 
-	for attempt := 0; attempt < attempts; attempt++ {
+	for attempt := range attempts {
 		if attempt > 0 {
-			if !w.reset {
-				return fmt.Errorf("%w: retrying %s would require purging existing data", s3ErrConfiguration, entry.schema.name)
-			}
-
-			if err := purgeDataPrefix(ctx, w.properties(), location); err != nil {
-				return fmt.Errorf("cleanup %s: %w", entry.schema.name, err)
-			}
-
-			if err := sleepContext(ctx, retryDelay(attempt)); err != nil {
+			if err := w.prepareRetry(ctx, b, entry, location, attempt); err != nil {
 				return err
 			}
-
-			b.Log.Warn("retrying TPC-DS table load after transient S3 error",
-				"table", entry.schema.name, "attempt", attempt+1)
 		}
 
-		source, err := tpcdsgen.NewBatchSource(entry.schema.name, w.scaleFactor)
-		if err != nil {
-			return err
+		err := w.tryLoadTable(ctx, b, entry, location)
+		if err == nil {
+			return nil
 		}
 
-		result, err := s3.InsertTyped(ctx, w.properties(), location, schema,
-			source, s3.InsertOptions{Workers: w.workers, FileRows: w.fileRows, Convert: s3.TextRowConverter(schema)})
-		if err != nil {
-			if attempt+1 < attempts && s3.IsTransient(err) {
-				continue
+		if !s3.IsTransient(err) || attempt+1 >= attempts {
+			if s3.IsTransient(err) && w.reset {
+				if purgeErr := purgeDataPrefix(ctx, w.properties(), location); purgeErr != nil {
+					return errors.Join(err, purgeErr)
+				}
 			}
 
-			return fmt.Errorf("load %s: %w", entry.schema.name, err)
+			return err
 		}
-
-		txn := entry.tbl.NewTransaction()
-		if err := txn.AddFiles(ctx, result.Paths, nil, false); err != nil {
-			return fmt.Errorf("add %s files: %w", entry.schema.name, err)
-		}
-
-		entry.tbl, err = txn.Commit(ctx)
-		if err != nil {
-			return fmt.Errorf("commit %s: %w", entry.schema.name, err)
-		}
-
-		w.report.Tables = append(w.report.Tables, s3TableStat{
-			Name: entry.schema.name, Location: location,
-			Rows: result.Rows, Files: len(result.Paths),
-			Bytes: result.Bytes, SnapshotID: int64(entry.tbl.CurrentSnapshot().SnapshotID),
-		})
-		w.report.GenerateSeconds += result.GenerateSeconds
-		w.report.WriteSeconds += result.WriteSeconds
-
-		b.Log.Info("TPC-DS table committed", "table", w.namespace+"."+entry.schema.name,
-			"snapshot", entry.tbl.CurrentSnapshot().SnapshotID, "files", len(result.Paths),
-			"rows", result.Rows, "bytes", result.Bytes)
-
-		return nil
 	}
 
-	return fmt.Errorf("%w: exhausted retries for %s", s3ErrConfiguration, entry.schema.name)
+	return nil
+}
+
+func (w *s3Workload) prepareRetry(
+	ctx context.Context, b *bench.Bench, entry *s3TableEntry, location string, attempt int,
+) error {
+	if !w.reset {
+		return fmt.Errorf("%w: retrying %s would require purging existing data",
+			errS3Configuration, entry.schema.name)
+	}
+
+	if err := purgeDataPrefix(ctx, w.properties(), location); err != nil {
+		return fmt.Errorf("cleanup %s: %w", entry.schema.name, err)
+	}
+
+	if err := sleepContext(ctx, retryDelay(attempt)); err != nil {
+		return err
+	}
+
+	b.Log.Warn("retrying TPC-DS table load after transient S3 error",
+		"table", entry.schema.name, "attempt", attempt+1)
+
+	return nil
+}
+
+func (w *s3Workload) tryLoadTable(
+	ctx context.Context, b *bench.Bench, entry *s3TableEntry, location string,
+) error {
+	schema := entry.schema.arrowSchema()
+
+	source, err := tpcdsgen.NewBatchSource(entry.schema.name, w.scaleFactor)
+	if err != nil {
+		return err
+	}
+
+	result, err := s3.InsertTyped(ctx, w.properties(), location, schema,
+		source, s3.InsertOptions{Workers: w.workers, FileRows: w.fileRows, Convert: s3.TextRowConverter(schema)})
+	if err != nil {
+		return fmt.Errorf("load %s: %w", entry.schema.name, err)
+	}
+
+	txn := entry.tbl.NewTransaction()
+	if err := txn.AddFiles(ctx, result.Paths, nil, false); err != nil {
+		return fmt.Errorf("add %s files: %w", entry.schema.name, err)
+	}
+
+	entry.tbl, err = txn.Commit(ctx)
+	if err != nil {
+		return fmt.Errorf("commit %s: %w", entry.schema.name, err)
+	}
+
+	w.report.Tables = append(w.report.Tables, s3TableStat{
+		Name: entry.schema.name, Location: location,
+		Rows: result.Rows, Files: len(result.Paths),
+		Bytes: result.Bytes, SnapshotID: entry.tbl.CurrentSnapshot().SnapshotID,
+	})
+	w.report.GenerateSeconds += result.GenerateSeconds
+	w.report.WriteSeconds += result.WriteSeconds
+
+	b.Log.Info("TPC-DS table committed", "table", w.namespace+"."+entry.schema.name,
+		"snapshot", entry.tbl.CurrentSnapshot().SnapshotID, "files", len(result.Paths),
+		"rows", result.Rows, "bytes", result.Bytes)
+
+	return nil
 }
 
 func retryDelay(attempt int) time.Duration {
@@ -431,7 +458,7 @@ func sleepContext(ctx context.Context, delay time.Duration) error {
 
 func (w *s3Workload) verify(ctx context.Context, b *bench.Bench) error {
 	if len(w.tables) == 0 {
-		return fmt.Errorf("%w: no tables loaded; include create_tables and load_data", s3ErrConfiguration)
+		return fmt.Errorf("%w: no tables loaded; include create_tables and load_data", errS3Configuration)
 	}
 
 	for i := range w.tables {
@@ -442,6 +469,7 @@ func (w *s3Workload) verify(ctx context.Context, b *bench.Bench) error {
 		}
 
 		scan := entry.tbl.Scan(table.WithMaxConcurrency(1))
+
 		_, records, err := scan.ToArrowRecords(ctx)
 		if err != nil {
 			scan.Close()
@@ -450,6 +478,7 @@ func (w *s3Workload) verify(ctx context.Context, b *bench.Bench) error {
 		}
 
 		var rows int64
+
 		for record, readErr := range records {
 			if readErr != nil {
 				scan.Close()
@@ -464,7 +493,7 @@ func (w *s3Workload) verify(ctx context.Context, b *bench.Bench) error {
 		scan.Close()
 
 		if rows == 0 {
-			return fmt.Errorf("%w: table %s is empty", s3ErrConfiguration, entry.schema.name)
+			return fmt.Errorf("%w: table %s is empty", errS3Configuration, entry.schema.name)
 		}
 
 		b.Log.Info("TPC-DS table verified", "table", w.namespace+"."+entry.schema.name, "rows", rows)

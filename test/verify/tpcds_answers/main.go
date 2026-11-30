@@ -16,20 +16,24 @@ import (
 	"strings"
 	"time"
 
-	_ "github.com/beltran/gohive/v2"
-	_ "github.com/jackc/pgx/v5/stdlib"
-	_ "github.com/trinodb/trino-go-client/trino"
-
 	"github.com/stroppy-io/stroppy/v6/pkg/bench"
 	"github.com/stroppy-io/stroppy/v6/workloads"
 	_ "github.com/stroppy-io/stroppy/v6/workloads/tpcds" // registers the preset asset
+
+	_ "github.com/beltran/gohive/v2"
+	_ "github.com/jackc/pgx/v5/stdlib"
+	_ "github.com/trinodb/trino-go-client/trino"
 )
 
 const (
-	relTolerance = 1e-3
-	absTolerance = 0.01
-	queryTimeout = 2 * time.Minute
-	preset       = string(workloads.PresetTPCDS)
+	relTolerance     = 1e-3
+	absTolerance     = 0.01
+	queryTimeout     = 2 * time.Minute
+	pingTimeout      = 30 * time.Second
+	defaultMaxDeltas = 3
+	preset           = string(workloads.PresetTPCDS)
+	exitFailure      = 1
+	exitUsage        = 2
 )
 
 type engine struct {
@@ -37,29 +41,35 @@ type engine struct {
 	db   *sql.DB
 }
 
-func main() {
+func main() { os.Exit(run()) }
+
+func run() int {
 	pgDSN := flag.String("pg", "", "PostgreSQL reference DSN")
 	trinoDSN := flag.String("trino", "", "Trino DSN (empty skips Trino)")
 	impalaDSN := flag.String("impala", "", "Impala hive:// DSN (empty skips Impala)")
-	maxDeltas := flag.Int("max-deltas", 3, "deltas to print per query")
+	maxDeltas := flag.Int("max-deltas", defaultMaxDeltas, "deltas to print per query")
+
 	flag.Parse()
 
 	if *pgDSN == "" {
 		fmt.Fprintln(os.Stderr, "-pg is required")
-		os.Exit(2)
+
+		return exitUsage
 	}
 
 	reference, err := openEngine("postgres", "pgx", *pgDSN)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+
+		return exitFailure
 	}
 	defer reference.db.Close()
 
 	referenceQueries, names, err := assetQueries("pg.sql")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+
+		return exitFailure
 	}
 
 	type target struct {
@@ -73,7 +83,8 @@ func main() {
 		trino, err := openEngine("trino", "trino", *trinoDSN)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
+
+			return exitFailure
 		}
 		defer trino.db.Close()
 
@@ -84,7 +95,8 @@ func main() {
 		impala, err := openEngine("impala", "hive", *impalaDSN)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
+
+			return exitFailure
 		}
 		defer impala.db.Close()
 
@@ -97,7 +109,8 @@ func main() {
 		queries, _, err := assetQueries(target.asset)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
+
+			return exitFailure
 		}
 
 		failed, checked := compareAll(reference, target.engine, referenceQueries, queries, names, *maxDeltas)
@@ -105,12 +118,14 @@ func main() {
 			failures++
 		}
 
-		fmt.Printf("== %s vs postgres: checked=%d mismatched=%d\n", target.engine.name, checked, failed)
+		fmt.Fprintf(os.Stdout, "== %s vs postgres: checked=%d mismatched=%d\n", target.engine.name, checked, failed)
 	}
 
 	if failures > 0 {
-		os.Exit(1)
+		return exitFailure
 	}
+
+	return 0
 }
 
 func openEngine(name, driver, dsn string) (*engine, error) {
@@ -119,7 +134,7 @@ func openEngine(name, driver, dsn string) (*engine, error) {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), pingTimeout)
 	defer cancel()
 
 	if err := db.PingContext(ctx); err != nil {
@@ -131,15 +146,16 @@ func openEngine(name, driver, dsn string) (*engine, error) {
 	return &engine{name: name, db: db}, nil
 }
 
-func assetQueries(name string) (map[string]string, []string, error) {
+func assetQueries(name string) (queries map[string]string, names []string, err error) {
 	data, err := workloads.ReadPresetFile(preset, name)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read %s: %w", name, err)
 	}
 
 	parsed := bench.ParseSQL(string(data))
-	names := parsed.Names("")
-	queries := make(map[string]string, len(names))
+	names = parsed.Names("")
+
+	queries = make(map[string]string, len(names))
 	for _, queryName := range names {
 		if body, ok := parsed.Query("", queryName); ok {
 			queries[queryName] = body
@@ -163,7 +179,8 @@ func compareAll(
 
 		targetSQL, ok := targetQueries[name]
 		if !ok {
-			fmt.Printf("%s: %s missing from asset\n", target.name, name)
+			fmt.Fprintf(os.Stdout, "%s: %s missing from asset\n", target.name, name)
+
 			failed++
 
 			continue
@@ -171,7 +188,8 @@ func compareAll(
 
 		want, err := rows(reference, referenceSQL)
 		if err != nil {
-			fmt.Printf("postgres: %s error: %v\n", name, err)
+			fmt.Fprintf(os.Stdout, "postgres: %s error: %v\n", name, err)
+
 			failed++
 
 			continue
@@ -179,7 +197,8 @@ func compareAll(
 
 		got, err := rows(target, targetSQL)
 		if err != nil {
-			fmt.Printf("%s: %s error: %v\n", target.name, name, err)
+			fmt.Fprintf(os.Stdout, "%s: %s error: %v\n", target.name, name, err)
+
 			failed++
 
 			continue
@@ -189,9 +208,10 @@ func compareAll(
 
 		deltas := compare(want, got, maxDeltas)
 		if len(deltas) > 0 {
-			fmt.Printf("%s: %s mismatch (%d vs %d rows)\n", target.name, name, len(got), len(want))
+			fmt.Fprintf(os.Stdout, "%s: %s mismatch (%d vs %d rows)\n", target.name, name, len(got), len(want))
+
 			for _, delta := range deltas {
-				fmt.Printf("  %s\n", delta)
+				fmt.Fprintf(os.Stdout, "  %s\n", delta)
 			}
 
 			failed++
@@ -222,6 +242,7 @@ func rows(engine *engine, statement string) ([][]string, error) {
 
 	for sqlRows.Next() {
 		values := make([]any, len(columns))
+
 		ptrs := make([]any, len(columns))
 		for i := range values {
 			ptrs[i] = &values[i]
@@ -278,34 +299,11 @@ func compare(want, got [][]string, maxDeltas int) []string {
 	got = sorted(got)
 
 	var deltas []string
+
 	budget := max(len(got), len(want))
 	for i := range budget {
-		var w, g []string
-		if i < len(want) {
-			w = want[i]
-		}
-		if i < len(got) {
-			g = got[i]
-		}
-
-		switch {
-		case w == nil:
-			deltas = append(deltas, fmt.Sprintf("row %d: extra %v", i, g))
-		case g == nil:
-			deltas = append(deltas, fmt.Sprintf("row %d: missing %v", i, w))
-		default:
-			for c := range max(len(w), len(g)) {
-				// Missing cells in one side read as an extra column, not a value mismatch.
-				if c >= len(w) || c >= len(g) {
-					deltas = append(deltas, fmt.Sprintf("row %d: column count %d vs %d", i, len(g), len(w)))
-					break
-				}
-
-				if !cellsMatch(g[c], w[c]) {
-					deltas = append(deltas, fmt.Sprintf("row %d col %d: got %s want %s", i, c, g[c], w[c]))
-					break
-				}
-			}
+		if delta := compareRow(i, want, got); delta != "" {
+			deltas = append(deltas, delta)
 		}
 
 		if len(deltas) >= maxDeltas {
@@ -316,12 +314,48 @@ func compare(want, got [][]string, maxDeltas int) []string {
 	return deltas
 }
 
+func compareRow(i int, want, got [][]string) string {
+	var w, g []string
+	if i < len(want) {
+		w = want[i]
+	}
+
+	if i < len(got) {
+		g = got[i]
+	}
+
+	switch {
+	case w == nil:
+		return fmt.Sprintf("row %d: extra %v", i, g)
+	case g == nil:
+		return fmt.Sprintf("row %d: missing %v", i, w)
+	default:
+		return compareCells(i, w, g)
+	}
+}
+
+func compareCells(i int, w, g []string) string {
+	for c := range max(len(w), len(g)) {
+		// Missing cells in one side read as an extra column, not a value mismatch.
+		if c >= len(w) || c >= len(g) {
+			return fmt.Sprintf("row %d: column count %d vs %d", i, len(g), len(w))
+		}
+
+		if !cellsMatch(g[c], w[c]) {
+			return fmt.Sprintf("row %d col %d: got %s want %s", i, c, g[c], w[c])
+		}
+	}
+
+	return ""
+}
+
 func cellsMatch(got, want string) bool {
 	if got == want {
 		return true
 	}
 
 	gn, errG := strconv.ParseFloat(strings.TrimSpace(got), 64)
+
 	wn, errW := strconv.ParseFloat(strings.TrimSpace(want), 64)
 	if errG != nil || errW != nil || math.IsInf(gn, 0) || math.IsNaN(gn) || math.IsInf(wn, 0) || math.IsNaN(wn) {
 		return false
