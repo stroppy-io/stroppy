@@ -57,3 +57,31 @@ func TestLoadContributionSumsTableStats(t *testing.T) {
 	require.Equal(t, 3, value.TotalFiles)
 	require.Equal(t, int64(30), value.TotalBytes)
 }
+
+func TestValidateS3LoadTargetsRejectsUnsafeValues(t *testing.T) {
+	err := validateS3LoadTargets("http://localhost:8181", "s3://warehouse", "tpcds", "http://localhost:19000")
+	if err != nil {
+		t.Fatalf("valid targets rejected: %v", err)
+	}
+
+	cases := []struct {
+		catalog, warehouse, namespace, endpoint string
+	}{
+		{"http://localhost:8181", "/tmp/warehouse", "tpcds", ""},
+		{"http://localhost:8181", "s3://", "tpcds", ""},
+		{"http://localhost:8181", "s3://warehouse", "../escape", ""},
+		{"http://localhost:8181", "s3://warehouse", "tpcds", "ftp://localhost"},
+		{"localhost:8181", "s3://warehouse", "tpcds", ""},
+	}
+
+	for _, tc := range cases {
+		if err := validateS3LoadTargets(tc.catalog, tc.warehouse, tc.namespace, tc.endpoint); err == nil {
+			t.Fatalf("unsafe target accepted: %+v", tc)
+		}
+	}
+}
+
+func TestRedactURLRemovesCredentials(t *testing.T) {
+	redacted := redactURL("http://user:token@catalog:8181/v1?secret=1#fragment")
+	require.Equal(t, "http://catalog:8181/v1", redacted)
+}

@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -101,12 +103,16 @@ func defineS3(d *bench.Def) error {
 		"Retry a table load from a fresh source after a transient S3 error.", bench.Min(0))
 	w.reset, _ = d.Param.Bool("reset", true, "Drop and purge existing tables in the namespace before creating them.")
 
+	if err := validateS3LoadTargets(w.catalogURI, w.warehouse, w.namespace, w.endpoint); err != nil {
+		return err
+	}
+
 	if w.scaleFactor <= 0 {
 		return fmt.Errorf("%w: scale factor must be positive, got %g", errS3Configuration, w.scaleFactor)
 	}
 
 	w.report = s3LoadReport{
-		CatalogURI: w.catalogURI, Warehouse: w.warehouse, Namespace: w.namespace,
+		CatalogURI: redactURL(w.catalogURI), Warehouse: redactURL(w.warehouse), Namespace: w.namespace,
 		ScaleFactor: w.scaleFactor, Workers: w.workers,
 	}
 
@@ -234,6 +240,55 @@ func shortHash(hash string) string {
 	return hash
 }
 
+var namespaceRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
+
+func validateS3LoadTargets(catalogURI, warehouse, namespace, endpoint string) error {
+	if err := validateHTTPURL(catalogURI, "catalog-uri"); err != nil {
+		return err
+	}
+
+	parsed, err := url.Parse(warehouse)
+	if err != nil || parsed.Scheme != "s3" || parsed.Host == "" ||
+		parsed.RawQuery != "" || parsed.Fragment != "" || parsed.User != nil {
+		return fmt.Errorf("%w: warehouse must be s3://bucket/prefix", errS3Configuration)
+	}
+
+	if namespace == "" || !namespaceRE.MatchString(namespace) {
+		return fmt.Errorf("%w: namespace must be a simple identifier", errS3Configuration)
+	}
+
+	if endpoint != "" {
+		if err := validateHTTPURL(endpoint, "s3-endpoint"); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func validateHTTPURL(raw, name string) error {
+	parsed, err := url.Parse(raw)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return fmt.Errorf("%w: %s must be an HTTP or HTTPS URL", errS3Configuration, name)
+	}
+
+	return nil
+}
+
+// redactURL removes credentials and request metadata before report storage.
+func redactURL(raw string) string {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+
+	parsed.User = nil
+	parsed.RawQuery = ""
+	parsed.Fragment = ""
+
+	return parsed.String()
+}
+
 // properties carries non-secret S3 options; credentials come from the default
 // AWS credential chain (environment or profile), never from workload parameters.
 func (w *s3Workload) properties() iceberg.Properties {
@@ -342,6 +397,23 @@ func (w *s3Workload) load(ctx context.Context, b *bench.Bench) error {
 	return nil
 }
 
+type loadStage string
+
+const (
+	loadStageInsert  loadStage = "insert"
+	loadStageCatalog loadStage = "catalog"
+)
+
+// tableLoadError marks the phase that failed so retries never purge objects a
+// catalog commit may already reference.
+type tableLoadError struct {
+	stage loadStage
+	err   error
+}
+
+func (e *tableLoadError) Error() string { return e.err.Error() }
+func (e *tableLoadError) Unwrap() error { return e.err }
+
 func (w *s3Workload) loadTable(ctx context.Context, b *bench.Bench, entry *s3TableEntry) error {
 	location := w.dataLocation(entry.schema.name)
 	attempts := w.loadRetries + 1
@@ -358,15 +430,22 @@ func (w *s3Workload) loadTable(ctx context.Context, b *bench.Bench, entry *s3Tab
 			return nil
 		}
 
-		if !s3.IsTransient(err) || attempt+1 >= attempts {
-			if s3.IsTransient(err) && w.reset {
-				if purgeErr := purgeDataPrefix(ctx, w.properties(), location); purgeErr != nil {
-					return errors.Join(err, purgeErr)
-				}
-			}
-
+		stageErr := &tableLoadError{}
+		if !errors.As(err, &stageErr) || stageErr.stage != loadStageInsert {
 			return err
 		}
+
+		if attempt+1 < attempts && s3.IsTransient(stageErr.err) {
+			continue
+		}
+
+		if w.reset {
+			if purgeErr := purgeDataPrefix(ctx, w.properties(), location); purgeErr != nil {
+				return errors.Join(err, purgeErr)
+			}
+		}
+
+		return err
 	}
 
 	return nil
@@ -407,17 +486,17 @@ func (w *s3Workload) tryLoadTable(
 	result, err := s3.InsertTyped(ctx, w.properties(), location, schema,
 		source, s3.InsertOptions{Workers: w.workers, FileRows: w.fileRows, Convert: s3.TextRowConverter(schema)})
 	if err != nil {
-		return fmt.Errorf("load %s: %w", entry.schema.name, err)
+		return &tableLoadError{stage: loadStageInsert, err: fmt.Errorf("load %s: %w", entry.schema.name, err)}
 	}
 
 	txn := entry.tbl.NewTransaction()
 	if err := txn.AddFiles(ctx, result.Paths, nil, false); err != nil {
-		return fmt.Errorf("add %s files: %w", entry.schema.name, err)
+		return &tableLoadError{stage: loadStageCatalog, err: fmt.Errorf("add %s files: %w", entry.schema.name, err)}
 	}
 
 	entry.tbl, err = txn.Commit(ctx)
 	if err != nil {
-		return fmt.Errorf("commit %s: %w", entry.schema.name, err)
+		return &tableLoadError{stage: loadStageCatalog, err: fmt.Errorf("commit %s: %w", entry.schema.name, err)}
 	}
 
 	w.report.Tables = append(w.report.Tables, s3TableStat{
