@@ -97,6 +97,10 @@ func (r *ReportDeclarations) Contribute(kind string, schema int, contributor Rep
 		invalid("report", errEmptyReportKind)
 	}
 
+	if kind == report.ExecutionGraphsKind {
+		invalid("report", inputError("report kind %q is reserved for execution topology", kind))
+	}
+
 	if schema < 1 {
 		invalid("report", errInvalidReportSchema)
 	}
@@ -248,7 +252,7 @@ func finalizeRunReport(
 	}
 
 	switch {
-	case runErr != nil && errors.Is(runErr, context.Canceled):
+	case runErr != nil && (errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded)):
 		run.Status = report.StatusCanceled
 	case runErr != nil:
 		run.Status = report.StatusFailed
@@ -436,7 +440,7 @@ func reportMetric(metric metricdata.Metrics) (report.Metric, bool) {
 			})
 		}
 
-		if !poolGauge(aggregation.DataPoints) {
+		if !poolGauge(aggregation.DataPoints) && !progressSourceGauge(aggregation.DataPoints) {
 			result.Total = &total
 		}
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -95,15 +96,11 @@ func tpcdsSupported(dt bench.DriverTypeName) bool {
 func define(d *bench.Def) error {
 	settings := bench.RunParameters(&d.Param, bench.RunDefaults{})
 	w := &workload{}
-	benchmark, _ := d.Param.Bool("benchmark", false,
+	benchmark, benchmarkInfo := d.Param.Bool("benchmark", false,
 		"Run load, power, two throughput tests and data maintenance; report QphDS@SF.")
 
 	queryBenchmark, _ := d.Param.Bool("query-benchmark", false,
 		"Measure power and throughput queries on preloaded data; report query latency and rates only.")
-	if benchmark && queryBenchmark {
-		return errQueryBenchmarkConflict
-	}
-
 	w.queryBenchmark = queryBenchmark
 	w.queryRepetitions, _ = d.Param.Int("query-repetitions", 1,
 		"Repeat each power or throughput stream this many times.", bench.Min(1))
@@ -115,6 +112,21 @@ func define(d *bench.Def) error {
 		"Opaque dataset identifier recorded with the query benchmark report.")
 	w.queryS3StatsURL, _ = d.Param.String("s3-metrics-url", "",
 		"Optional S3 proxy stats URL; per-phase request and byte deltas are attached to the query report.")
+
+	mode, modeInfo := d.Param.String("mode", "legacy", "Execution graph mode; legacy preserves benchmark selection.",
+		bench.OneOf("legacy", "queries", "benchmark"))
+	if modeInfo.Explicit() && mode != "legacy" {
+		if benchmarkInfo.Explicit() && benchmark != (mode == "benchmark") {
+			return errBenchmarkOptions
+		}
+
+		benchmark = mode == "benchmark"
+	}
+
+	if benchmark && queryBenchmark {
+		return errQueryBenchmarkConflict
+	}
+
 	refreshSet, refreshInfo := d.Param.Int64("refresh-set", 1,
 		"First maintenance set; required when continuing existing data.", bench.Min(int64(1)))
 	streamDefault := benchmarkStreamDefault(benchmark || queryBenchmark)
@@ -177,10 +189,6 @@ func define(d *bench.Def) error {
 		return err
 	}
 
-	step := func(name string, action bench.Action, options ...bench.StepOption) {
-		d.Execution.Step(name, dialectChoice.Step(action), options...)
-	}
-
 	w.useUnlogged = w.useUnlogged && w.driver == bench.DriverPostgres
 
 	w.throughput = w.streams > 1
@@ -197,7 +205,110 @@ func define(d *bench.Def) error {
 		}
 	}
 
-	schemaFile, queryFile := dialectFiles(w.driver, dialectChoice.GP(), w.schemaFile, w.sqlFile)
+	schemaFile, queryFile := w.sqlFiles(dialectChoice.GP())
+
+	if err := w.loadSQL(d, schemaFile, queryFile); err != nil {
+		return err
+	}
+
+	w.metrics = declareQueryMetrics(&d.Metrics, w.querySQL.Names(""))
+
+	if w.queryBenchmark {
+		return w.executeQueryBenchmark(d, dialectChoice.Step)
+	}
+
+	return w.executeGraph(d, dialectChoice, settings, benchmark, refreshSet, refreshInfo.Explicit())
+}
+
+func (w *workload) executeGraph(
+	d *bench.Def, dialectChoice *mpp.Selection, settings bench.RunSettings,
+	benchmark bool, refreshSet int64, refreshExplicit bool,
+) error {
+	g := d.Execution.Graph("tpcds")
+
+	var previous, members []bench.NodeRef
+
+	step := func(name string, action bench.Action, options ...bench.StepOption) bench.NodeRef {
+		node := g.Node(name, dialectChoice.Step(action), options...).After(previous...)
+		previous = []bench.NodeRef{node}
+		members = append(members, node)
+
+		return node
+	}
+	benchmarkWork := w
+
+	if !benchmark {
+		candidate := *w
+		benchmarkWork = &candidate
+	}
+
+	benchmarkErr := benchmarkWork.configureBenchmark(d, settings, refreshSet, refreshExplicit, benchmark)
+	if benchmark && benchmarkErr != nil {
+		return benchmarkErr
+	}
+	defer func() {
+		if benchmarkWork.benchmark != nil && benchmarkWork.benchmark.directory != "" {
+			_ = os.RemoveAll(benchmarkWork.benchmark.directory)
+		}
+	}()
+
+	var maintenance bench.NodeRef
+	if benchmarkErr == nil {
+		maintenance = g.Node("generate_maintenance", dialectChoice.Step(benchmarkWork.generateMaintenance))
+		if benchmark {
+			previous = []bench.NodeRef{maintenance}
+		}
+	}
+
+	// Query-only engines read tables provisioned by tpcds/s3. Dropping them
+	// before an ordinary query run would destroy that provisioning, so only
+	// load-capable drivers get a destructive setup step.
+	if !queryOnlyDriver(w.driver) {
+		step("drop_schema", w.drop)
+	}
+
+	step("create_schema", w.create)
+
+	if queryOnlyDriver(w.driver) {
+		// Keep the SF=1 answer gate available for preloaded datasets through
+		// the same step name the load path registers.
+		if w.genStream < 0 && !w.throughput && answerValidationSupported(w.driver) {
+			step("validate_answers", w.validate)
+		}
+	} else {
+		w.executeLoad(step)
+	}
+
+	setup := slices.Clone(members)
+	query := g.Node("workload", dialectChoice.Step(w.work), settings.Policy()).After(previous...)
+	g.Mode("queries", "Query workload with optional setup and qualification", append(slices.Clone(setup), query)...)
+
+	benchmarkMembers := append([]bench.NodeRef{maintenance}, setup...)
+
+	if benchmarkErr == nil {
+		benchmarkStep := func(name string, action bench.Action, options ...bench.StepOption) bench.NodeRef {
+			node := g.Node(name, dialectChoice.Step(action), options...).After(previous...)
+			previous = []bench.NodeRef{node}
+			benchmarkMembers = append(benchmarkMembers, node)
+
+			return node
+		}
+		benchmarkWork.declareBenchmark(g, benchmarkStep, dialectChoice.Step, &previous, &benchmarkMembers)
+		g.Mode("benchmark", "Power, two throughput tests and data maintenance", benchmarkMembers...)
+	} else {
+		g.Mode("benchmark", "Power, two throughput tests and data maintenance").Require(benchmarkErr)
+	}
+
+	selected := "queries"
+	if benchmark {
+		selected = "benchmark"
+	}
+
+	return g.Run(selected)
+}
+
+func (w *workload) sqlFiles(gp bool) (schemaFile, queryFile string) {
+	schemaFile, queryFile = dialectFiles(w.driver, gp, w.schemaFile, w.sqlFile)
 	if w.sqlDialect == "mariadb" {
 		if w.schemaFile == "" {
 			schemaFile = "schema.mysql.sql"
@@ -208,6 +319,11 @@ func define(d *bench.Def) error {
 		}
 	}
 
+	return schemaFile, queryFile
+}
+
+func (w *workload) loadSQL(d *bench.Def, schemaFile, queryFile string) error {
+	var err error
 	if w.schemaFile != "" {
 		w.schemaSQL, err = d.Queries.Override(schemaFile)
 	} else {
@@ -224,75 +340,26 @@ func define(d *bench.Def) error {
 		w.querySQL, err = d.Queries.Load(files, queryFile)
 	}
 
-	if err != nil {
-		return err
-	}
-
-	w.metrics = declareQueryMetrics(&d.Metrics, w.querySQL.Names(""))
-	if w.queryBenchmark {
-		return w.executeQueryBenchmark(d, dialectChoice.Step)
-	}
-
-	if benchmark {
-		if err := w.configureBenchmark(d, settings, refreshSet, refreshInfo.Explicit()); err != nil {
-			return err
-		}
-	}
-
-	if benchmark {
-		step("generate_maintenance", w.generateMaintenance)
-
-		if w.benchmark.directory != "" {
-			defer os.RemoveAll(w.benchmark.directory)
-		}
-	}
-
-	// Query-only engines read tables provisioned by tpcds/s3. Dropping them
-	// before an ordinary query run would destroy that provisioning, so only
-	// load-capable drivers get a destructive setup step.
-	if !queryOnlyDriver(w.driver) {
-		step("drop_schema", w.drop)
-	}
-
-	step("create_schema", w.create)
-
-	// Query-only engines read a dataset produced by tpcds/s3, so the load path
-	// that normally registers validation never runs. Keep the SF=1 answer gate
-	// available for them through the same step name.
-	if queryOnlyDriver(w.driver) && w.genStream < 0 && !w.throughput && answerValidationSupported(w.driver) {
-		step("validate_answers", w.validate)
-	}
-
-	if !queryOnlyDriver(w.driver) {
-		w.executeLoad(d, dialectChoice.Step)
-	}
-
-	if benchmark {
-		w.executeBenchmark(d, dialectChoice.Step)
-	} else {
-		step("workload", w.work, settings.Policy())
-	}
-
-	return d.Execution.Err()
+	return err
 }
 
-func (w *workload) executeLoad(d *bench.Def, wrap func(bench.Action) bench.Action) {
+func (w *workload) executeLoad(step func(string, bench.Action, ...bench.StepOption) bench.NodeRef) {
 	if w.useUnlogged {
-		d.Execution.Step("set_unlogged", wrap(w.unlogged))
+		step("set_unlogged", w.unlogged)
 	}
 
-	d.Execution.Step("load_data", wrap(w.load))
+	step("load_data", w.load)
 	section := schemaSection{w, "create_indexes"}
-	d.Execution.Step(section.name, wrap(section.Run))
+	step(section.name, section.Run)
 
 	if w.useUnlogged {
-		d.Execution.Step("set_logged", wrap(w.logged))
+		step("set_logged", w.logged)
 	}
 
-	d.Execution.Step("analyze", wrap(w.analyzeAction))
+	step("analyze", w.analyzeAction)
 
 	if !w.throughput && w.genStream < 0 && answerValidationSupported(w.driver) {
-		d.Execution.Step("validate_answers", wrap(w.validate))
+		step("validate_answers", w.validate)
 	}
 }
 
@@ -340,7 +407,10 @@ func (s schemaSection) Run(ctx context.Context, b *bench.Bench) error {
 }
 
 func (w *workload) load(ctx context.Context, b *bench.Bench) error {
-	for _, table := range tpcdsTables {
+	total := float64(len(tpcdsTables))
+	for index, table := range tpcdsTables {
+		b.Progress(ctx, bench.ProgressUpdate{Activity: table, Unit: "tables", Current: float64(index), Total: &total})
+
 		source, err := tpcdsgen.NewBatchSource(table, w.scaleFactor)
 		if err != nil {
 			return err
@@ -386,14 +456,24 @@ func (w *workload) work(ctx context.Context, b *bench.Bench) error {
 		return err
 	}
 
-	for _, q := range queries {
+	total := float64(len(queries))
+	for index, q := range queries {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 
+		b.Progress(ctx, bench.ProgressUpdate{
+			Activity: queryProgressName(q.name), Unit: "queries", Current: float64(index), Total: &total,
+		})
+
 		start := time.Now()
 		err := b.Exec(ctx, q.sql, nil)
 		elapsed := time.Since(start)
+
+		b.Progress(ctx, bench.ProgressUpdate{
+			Activity: queryProgressName(q.name), Unit: "queries", Current: float64(index + 1), Total: &total,
+		})
+
 		w.metrics[q.name].record(ctx, elapsed, err != nil)
 
 		if err != nil {

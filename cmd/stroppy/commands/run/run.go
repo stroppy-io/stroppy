@@ -677,7 +677,35 @@ func printSelectedWorkloadHelp(
 		return invalidConfig(fmt.Errorf("%w: %q", errUnknownWorkload, scriptArg))
 	}
 
-	return printWorkloadHelp(cmd, &description)
+	if err := printWorkloadHelp(cmd, &description); err != nil {
+		return err
+	}
+
+	graphs, err := catalog.Graphs(description.Name)
+	if err != nil {
+		return err
+	}
+
+	for _, graph := range graphs {
+		if _, err := fmt.Fprintf(cmd.OutOrStdout(), "\nExecution graph %s (default mode %q):\n",
+			graph.Name, graph.Mode); err != nil {
+			return err
+		}
+
+		for _, mode := range graph.Modes {
+			availability := "available"
+			if !mode.Available {
+				availability = mode.Reason
+			}
+
+			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "  %s: %s [%s]\n",
+				mode.Name, mode.Description, availability); err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
 }
 
 func printWorkloadHelp(cmd *cobra.Command, description *bench.Description) error {
@@ -718,6 +746,11 @@ func printWorkloadHelp(cmd *cobra.Command, description *bench.Description) error
 	output.WriteString("      --pprof-mutex-fraction N Sample one in N mutex events\n")
 	output.WriteString("  -h, --help               Show this help\n")
 	output.WriteString("\nBoolean parameters require an explicit value: --flag=true or --flag=false.\n")
+	output.WriteString("\nProgress is a best-effort work estimate with equal selected phase weights, not an ETA.\n")
+
+	for _, step := range description.Steps {
+		fmt.Fprintf(&output, "  %s: %s\n", step.Name, step.Progress)
+	}
 
 	writeParamHelpSection(
 		&output,

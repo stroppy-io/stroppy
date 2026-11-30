@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -24,18 +25,20 @@ var (
 )
 
 type workload struct {
-	sql           *bench.SQL
-	schema        *bench.SQL // sql, except on the MPP dialect where the schema has its own file
-	driverType    bench.DriverTypeName
-	isPicodata    bool
-	needsEndDates bool
-	scaleFactor   float64
-	loadWorkers   int
-	useUnlogged   bool
-	ydbColumn     bool
-	ydbStoreMode  string
-	sqlFile       string
-	queryOptions  string
+	sql               *bench.SQL
+	schema            *bench.SQL // sql, except on the MPP dialect where the schema has its own file
+	driverType        bench.DriverTypeName
+	isPicodata        bool
+	needsEndDates     bool
+	scaleFactor       float64
+	loadWorkers       int
+	useUnlogged       bool
+	ydbColumn         bool
+	ydbStoreMode      string
+	sqlFile           string
+	queryOptions      string
+	selectedMode      string
+	modeLoadCompleted time.Time
 
 	params         map[string]map[string]any // final per-query params (end dates + q1 cutoff precomputed)
 	m              map[string]*queryMetrics
@@ -90,10 +93,6 @@ func define(d *bench.Def) error {
 		return err
 	}
 
-	step := func(name string, action bench.Action) {
-		d.Execution.Step(name, dialectChoice.Step(action))
-	}
-
 	w.useUnlogged = w.useUnlogged && w.driverType == bench.DriverPostgres
 	w.ydbColumn = w.driverType == bench.DriverYDB && w.ydbStoreMode == "column"
 	w.isPicodata = w.driverType == bench.DriverPicodata
@@ -103,10 +102,35 @@ func define(d *bench.Def) error {
 		return err
 	}
 
+	if selection.mode != "legacy" {
+		w.m = w.initMetrics(&d.Metrics)
+		w.params = w.buildParams()
+		w.refreshMetrics = declareRefreshMetrics(&d.Metrics)
+
+		return w.executeMode(d, dialectChoice, selectMode(selection))
+	}
+
 	if err := w.prepareExecution(d, selection); err != nil {
 		return err
 	}
 
+	return w.executeLegacyGraph(d, dialectChoice, selection, settings)
+}
+
+func (w *workload) executeLegacyGraph(
+	d *bench.Def, dialectChoice *mpp.Selection, selection streamSelection, settings bench.RunSettings,
+) error {
+	g := d.Execution.Graph("tpch")
+
+	var previous, setup []bench.NodeRef
+
+	step := func(name string, action bench.Action, options ...bench.StepOption) bench.NodeRef {
+		node := g.Node(name, dialectChoice.Step(action), options...).After(previous...)
+		previous = []bench.NodeRef{node}
+		setup = append(setup, node)
+
+		return node
+	}
 	for _, name := range []string{"drop_schema", "create_schema"} {
 		section := sqlSection{w, name}
 		step(name, section.Run)
@@ -129,23 +153,39 @@ func define(d *bench.Def) error {
 	section = sqlSection{w, "analyze"}
 	step(section.name, section.Run)
 
-	w.executeQueries(d, dialectChoice, selection, settings)
+	legacySetup := slices.Clone(setup)
 
-	return d.Execution.Err()
-}
+	var (
+		qualification bench.NodeRef
+		legacy        []bench.NodeRef
+	)
 
-func (w *workload) executeQueries(
-	d *bench.Def, dialect *mpp.Selection, selection streamSelection, settings bench.RunSettings,
-) {
 	switch {
 	case !selection.enabled:
-		d.Execution.Step("validate_answers", dialect.Step(w.validate))
-		d.Execution.Step("workload", dialect.Step(w.runQueries), settings.Policy())
+		qualification = step("validate_answers", w.validate)
+		legacy = append(legacy, qualification, step("workload", w.runQueries, settings.Policy()))
 	case selection.refresh:
-		w.executeRefreshStreams(d, dialect, selection)
+		legacy = w.declareRefreshStreams(g, dialectChoice, selection, previous)
 	default:
-		d.Execution.WorkerStep("workload", w.streamInitializer(dialect), bench.OncePerWorker(selection.count))
+		legacy = append(legacy, g.WorkerNode("workload", w.streamInitializer(dialectChoice),
+			bench.OncePerWorker(selection.count), bench.RetainSession()).After(previous...))
 	}
+
+	g.Mode("legacy", "Preserve existing run and stream flags", append(legacySetup, legacy...)...)
+
+	if !selection.enabled {
+		g.Mode("qualification", "Qualification on unmodified data; no performance score",
+			append(slices.Clone(legacySetup), qualification)...)
+	}
+
+	options := selectMode(selection)
+	if !options.streamsExplicit {
+		options.streams = max(1, minimumStreams(w.scaleFactor))
+	}
+
+	w.declarePerformanceModes(d, g, dialectChoice, options, legacySetup)
+
+	return g.Run("legacy")
 }
 
 func (w *workload) prepareExecution(d *bench.Def, selection streamSelection) error {
@@ -213,7 +253,10 @@ func (s sqlSection) Run(ctx context.Context, b *bench.Bench) error {
 }
 
 func (w *workload) load(ctx context.Context, b *bench.Bench) error {
-	for _, table := range tpchTables {
+	total := float64(len(tpchTables))
+	for index, table := range tpchTables {
+		b.Progress(ctx, bench.ProgressUpdate{Activity: table, Unit: "tables", Current: float64(index), Total: &total})
+
 		source, err := tpchgen.NewBatchSource(table, w.scaleFactor)
 		if err != nil {
 			return err
@@ -285,6 +328,15 @@ func (w *workload) prepareParams(base map[string]map[string]any) map[string]map[
 // recording per-query timing/error metrics. Rows are discarded (throughput pass).
 func (w *workload) runQueries(ctx context.Context, b *bench.Bench) error {
 	lg := b.Log
+	total := 0.0
+
+	for _, name := range queryNames {
+		if _, ok := w.sql.Query(name, "body"); ok {
+			total++
+		}
+	}
+
+	finished := 0.0
 
 	for _, name := range queryNames {
 		body, ok := w.sql.Query(name, "body")
@@ -294,6 +346,8 @@ func (w *workload) runQueries(ctx context.Context, b *bench.Bench) error {
 			continue
 		}
 
+		b.Progress(ctx, bench.ProgressUpdate{Activity: name, Unit: "queries", Current: finished, Total: &total})
+
 		start := time.Now()
 
 		if w.queryOptions != "" {
@@ -302,6 +356,8 @@ func (w *workload) runQueries(ctx context.Context, b *bench.Bench) error {
 
 		_, err := b.RawRows(ctx, body, w.params[name])
 		elapsed := time.Since(start).Milliseconds()
+		finished++
+		b.Progress(ctx, bench.ProgressUpdate{Activity: name, Unit: "queries", Current: finished, Total: &total})
 		w.recordAttempt(ctx, name, float64(elapsed), err != nil)
 
 		if err != nil {
