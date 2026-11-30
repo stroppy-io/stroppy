@@ -324,3 +324,27 @@ asset is supported; the asset points at `s3a://warehouse/tpcds/<table>/data`.
 See `test/compose.s3-engines.yml` for a local RustFS/Trino/Impala stack.
 Run `test/impala_conf/prepare.sh` first: it extracts the `hadoop-aws` and AWS
 SDK v2 jars the Hive metastore image does not ship.
+
+## Read-only query benchmark
+
+`--query-benchmark` measures query latency and rate against preloaded tables
+without dropping, creating, or loading anything. It registers `validate_answers`
+(SF=1 only), `query_warmup` when `--query-warmup` is set, `query_power` on
+stream 0, and `query_throughput` on streams 1..N. `--streams` defaults to 4 in
+this mode; `--query-repetitions` repeats each stream, and `--cache-state cold|warm`
+records the engine cache state in the report. `--dataset-id` links the numbers to
+a manifest produced by `tpcds/s3`. The report contains per-query median/p95/max
+latency and phase statement rates, not a TPC-DS score.
+
+```bash
+./build/stroppy run tpcds -d trino \
+  -D url='http://trino@localhost:8080?catalog=iceberg&schema=tpcds' \
+  --query-benchmark --streams 4 --query-repetitions 2 --cache-state warm \
+  --dataset-id sf1 --report-file /tmp/trino-query.json
+
+# Skip the SF=1 answer validation when only timings are wanted.
+./build/stroppy run tpcds -d impala \
+  -D url='impala://localhost:21050?auth=NOSASL' \
+  --query-benchmark --query-warmup --steps query_warmup,query_power,query_throughput \
+  --streams 4 --cache-state warm --report-file /tmp/impala-query.json
+```

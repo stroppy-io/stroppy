@@ -18,6 +18,7 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 - The `simple-s3` workload loads generated rows as Parquet into S3-compatible storage, publishes an Iceberg snapshot through a REST catalog, and verifies the stored rows.
 - The `tpcds/s3` workload loads all 24 TPC-DS tables as typed Parquet into an S3-hosted Iceberg REST catalog, ready for Trino or Impala to query.
 - The `trino` and `impala` drivers run TPC-DS query workloads over S3-backed Iceberg/Parquet catalogs, with engine-specific query assets.
+- TPC-DS can measure read-only power and throughput runs on preloaded tables with `--query-benchmark`, reporting per-query latency, statement rates, cache state, and dataset identity without a TPC-DS score.
 
 ### Changed
 

@@ -22,9 +22,12 @@ var (
 	// blocker, one an asset could fix; the queries cannot be.
 	errCockroachUnsupported = errors.New("[tpcds] CockroachDB does not implement ROLLUP/CUBE/GROUPING SETS " +
 		"(crdb#46280), which 11 of the 103 queries use, so TPC-DS is not supported there")
-	errMariaDBDriver               = errors.New("sql-dialect mariadb requires the mysql driver")
-	errScaleFactorMustBePositive   = errors.New("SCALE_FACTOR must be positive")
-	errQueryOnlyBenchmark          = errors.New("tpcds: benchmark mode requires a load-capable driver")
+	errMariaDBDriver             = errors.New("sql-dialect mariadb requires the mysql driver")
+	errScaleFactorMustBePositive = errors.New("SCALE_FACTOR must be positive")
+	errQueryOnlyBenchmark        = errors.New("tpcds: benchmark mode requires a load-capable driver")
+	errQueryBenchmarkConflict    = errors.New("tpcds: --benchmark and --query-benchmark are mutually exclusive")
+	errQueryBenchmarkOptions     = errors.New("tpcds: query benchmark needs built-in query assets, " +
+		"generated streams, and no explicit --query-stream")
 	errS3Driver                    = errors.New("[tpcds] the s3 driver only writes files; load with tpcds/s3 and run queries with trino or impala")
 	errUnknownDialect              = errors.New("dsqgen: unknown dialect")
 	errIncompleteQuerySet          = errors.New("tpcds: generated query set is incomplete")
@@ -57,6 +60,13 @@ type workload struct {
 	metrics        map[string]*queryMetrics
 	benchmark      *benchmarkState
 	maintenanceSQL *bench.SQL
+
+	queryBenchmark   bool
+	queryPerf        *queryPerfState
+	queryRepetitions int
+	queryCacheState  string
+	queryWarmup      bool
+	queryDatasetID   string
 }
 
 type namedQuery struct {
@@ -85,9 +95,23 @@ func define(d *bench.Def) error {
 	w := &workload{}
 	benchmark, _ := d.Param.Bool("benchmark", false,
 		"Run load, power, two throughput tests and data maintenance; report QphDS@SF.")
+	queryBenchmark, _ := d.Param.Bool("query-benchmark", false,
+		"Measure power and throughput queries on preloaded data; report query latency and rates only.")
+	if benchmark && queryBenchmark {
+		return errQueryBenchmarkConflict
+	}
+	w.queryBenchmark = queryBenchmark
+	w.queryRepetitions, _ = d.Param.Int("query-repetitions", 1,
+		"Repeat each power or throughput stream this many times.", bench.Min(1))
+	w.queryCacheState, _ = d.Param.String("cache-state", "unspecified",
+		"Recorded engine cache state: cold, warm, or unspecified.", bench.OneOf("cold", "warm", "unspecified"))
+	w.queryWarmup, _ = d.Param.Bool("query-warmup", false,
+		"Run the power query stream once before measurement and discard its timings.")
+	w.queryDatasetID, _ = d.Param.String("dataset-id", "",
+		"Opaque dataset identifier recorded with the query benchmark report.")
 	refreshSet, refreshInfo := d.Param.Int64("refresh-set", 1,
 		"First maintenance set; required when continuing existing data.", bench.Min(int64(1)))
-	streamDefault := benchmarkStreamDefault(benchmark)
+	streamDefault := benchmarkStreamDefault(benchmark || queryBenchmark)
 
 	d.Report.Contribute("tpcds.validation", 1, w.validationContribution)
 	w.scaleFactor, _ = d.Param.Float64("scale-factor", 1, "TPC-DS scale factor.")
@@ -199,6 +223,10 @@ func define(d *bench.Def) error {
 	}
 
 	w.metrics = declareQueryMetrics(&d.Metrics, w.querySQL.Names(""))
+	if w.queryBenchmark {
+		return w.executeQueryBenchmark(d, dialectChoice.Step)
+	}
+
 	if benchmark {
 		if err := w.configureBenchmark(d, settings, refreshSet, refreshInfo.Explicit()); err != nil {
 			return err
