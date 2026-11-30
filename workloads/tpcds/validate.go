@@ -117,19 +117,21 @@ func cellsMatch(got, want string) bool {
 	return abs/math.Max(math.Abs(wN), 1) <= toleranceRel
 }
 
-// rowKey is the sort key for a row: numbers rounded to 2dp so near-equal rows group.
+// rowKey is the sort key for a row. Numeric cells normalize to a canonical
+// shortest form so trailing zeros do not split equal rows, and a NUL separator
+// ensures different column combinations cannot collide.
 func rowKey(cells []string) string {
 	parts := make([]string, len(cells))
 	for i, c := range cells {
 		if isNumeric(c) {
 			f, _ := strconv.ParseFloat(c, 64)
-			parts[i] = strconv.FormatFloat(f, 'f', 2, 64)
+			parts[i] = strconv.FormatFloat(f, 'g', -1, 64)
 		} else {
 			parts[i] = c
 		}
 	}
 
-	return strings.Join(parts, "")
+	return strings.Join(parts, "\x00")
 }
 
 func sortedRows(raw [][]any) [][]string {

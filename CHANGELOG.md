@@ -15,11 +15,23 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 - Paced TPC-C runs report terminal throughput ceilings, actual keying and think waits, per-warehouse rates, and deferred Delivery timing; strict noop runs explicitly identify simulated results. ([#298](https://github.com/stroppy-io/stroppy/pull/298))
 - TPC-C offers an explicit strict terminal model for both variants, separating ten terminals per warehouse from execution workers and recording deferred Delivery outcomes with unaudited qualification diagnostics. ([#296](https://github.com/stroppy-io/stroppy/pull/296))
 - Go workloads can retrieve committed stored-procedure results with `Bench.RoutineRows` without changing existing `Routine` calls. ([#296](https://github.com/stroppy-io/stroppy/pull/296))
+- The `simple-s3` workload loads generated rows as Parquet into S3-compatible storage, publishes an Iceberg snapshot through a REST catalog, and verifies the stored rows.
+- The `tpcds/s3` workload loads all 24 TPC-DS tables as typed Parquet into an S3-hosted Iceberg REST catalog, ready for Trino or Impala to query.
+- The `trino` and `impala` drivers run TPC-DS query workloads over S3-backed Iceberg/Parquet catalogs, with engine-specific query assets.
 
 ### Changed
 
 - Metric recording uses worker-local aggregation to reduce client overhead while preserving local reports and OTLP output. ([#297](https://github.com/stroppy-io/stroppy/pull/297))
 - Updated OpenTelemetry to 1.47.0 without restoring its per-observation SDK recording overhead. ([#297](https://github.com/stroppy-io/stroppy/pull/297))
+
+### Fixed
+
+- TPC-DS query 12 returns null instead of failing with division by zero when a generated revenue group is empty.
+- TPC-DS grouping queries 36, 70, and 86 run on Trino and Impala by ordering over selected output aliases instead of grouping expressions.
+- TPC-DS queries that divide integer quantities use wider decimal casts so Trino and Impala keep the specification's fractional answers.
+- `tpcds/s3` no longer contacts the catalog while a workload is described, so `stroppy probe` works offline.
+- Trino and Impala runs execute only the workload; table setup and loading stay with `tpcds/s3`, and S3 credentials come from the AWS default chain instead of workload parameters.
+- TPC-DS answer validation sorts rows by full-precision values, so two different rows can no longer share a rounded sort key and be compared against the wrong answer row.
 
 ## [6.4.3] - 2026-11-24
 

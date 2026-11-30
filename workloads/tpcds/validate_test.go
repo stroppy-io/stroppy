@@ -115,3 +115,13 @@ func TestAllSkippedValidationIsSkipped(t *testing.T) {
 		t.Fatalf("status = %q, want skipped", report.Status)
 	}
 }
+
+func TestRowKeySeparatesColumnsAndNormalizesNumbers(t *testing.T) {
+	if rowKey([]string{"1", "23"}) == rowKey([]string{"12", "3"}) {
+		t.Fatal("row keys collide across a shifted column boundary")
+	}
+
+	if rowKey([]string{"100", "1.0"}) != rowKey([]string{"100", "1.00"}) {
+		t.Fatal("numeric trailing zeros change the row key")
+	}
+}

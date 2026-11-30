@@ -36,6 +36,9 @@ const (
 	DriverTypeCRDB     DriverType = 8
 	DriverTypeYugabyte DriverType = 9
 	DriverTypeTiDB     DriverType = 10
+	DriverTypeS3       DriverType = 11
+	DriverTypeTrino    DriverType = 12
+	DriverTypeImpala   DriverType = 13
 )
 
 var driverTypeNames = map[DriverType]string{
@@ -50,6 +53,9 @@ var driverTypeNames = map[DriverType]string{
 	DriverTypeCRDB:        "crdb",
 	DriverTypeYugabyte:    "yugabyte",
 	DriverTypeTiDB:        "tidb",
+	DriverTypeS3:          "s3",
+	DriverTypeTrino:       "trino",
+	DriverTypeImpala:      "impala",
 }
 
 func (d DriverType) String() string {
@@ -74,6 +80,9 @@ func DriverTypeValues() []DriverType {
 		DriverTypeCRDB,
 		DriverTypeYugabyte,
 		DriverTypeTiDB,
+		DriverTypeS3,
+		DriverTypeTrino,
+		DriverTypeImpala,
 	}
 }
 

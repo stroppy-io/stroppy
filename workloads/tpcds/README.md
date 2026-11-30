@@ -139,7 +139,7 @@ the TPC-DS 4.0.0 specification, including its PDF SHA-256. Qualification is not
 an RNG seed: the kit's `dsqgen -QUALIFY` selects ascending query order but does
 not apply Appendix B values. Random query streams remain independently seeded.
 
-`make gen-tpcds-qualification` renders `pg.sql`, `mysql.sql`, and `mariadb.sql` from that manifest
+`make gen-tpcds-qualification` renders `pg.sql`, `mysql.sql`, `mariadb.sql`, `trino.sql`, and `impala.sql` from that manifest
 through the shared dialect transforms, retaining grouped-average rewrites and
 numeric/date portability fixes. Contract tests require the embedded files to
 match this output. Picodata and YDB retain their existing SQL ports with the
@@ -296,3 +296,31 @@ typed config are preferred.
 
 The standalone query-stream generator remains available through
 `make gen-tpcds-streams`.
+
+## Object-store engines
+
+When the default driver is `trino` or `impala`, the workload uses
+`trino.sql`/`impala.sql` and expects tables to already exist. Load them first
+with the `tpcds/s3` workload, which writes typed Parquet through the S3 driver
+and commits Iceberg snapshots:
+
+Credentials are read from the AWS default chain (`AWS_ACCESS_KEY_ID`,
+`AWS_SECRET_ACCESS_KEY`, or a profile), not from workload flags:
+
+```bash
+AWS_ACCESS_KEY_ID=stroppy AWS_SECRET_ACCESS_KEY=stroppy-local-only \
+./build/stroppy run tpcds/s3 --catalog-uri http://localhost:8181 \
+  --warehouse s3://warehouse --s3-endpoint http://localhost:19000 \
+  --scale-factor 0.01
+
+./build/stroppy run tpcds -d trino \
+  -D url='http://trino@localhost:8080?catalog=iceberg&schema=tpcds' \
+  --scale-factor 0.01 --steps workload
+```
+
+Impala registers the same Parquet folders as external tables in its Hive
+metastore, so `--steps create_schema,workload` with a `schema.impala.sql`
+asset is supported; the asset points at `s3a://warehouse/tpcds/<table>/data`.
+See `test/compose.s3-engines.yml` for a local RustFS/Trino/Impala stack.
+Run `test/impala_conf/prepare.sh` first: it extracts the `hadoop-aws` and AWS
+SDK v2 jars the Hive metastore image does not ship.

@@ -51,6 +51,8 @@ func TestDialectFileDefaults(t *testing.T) {
 		{bench.DriverMySQL, "schema.mysql.sql", "mysql.sql"},
 		{bench.DriverPicodata, "schema.pico.sql", "pico.sql"},
 		{bench.DriverYDB, "schema.ydb.sql", "ydb.sql"},
+		{bench.DriverTrino, "schema.pg.sql", "trino.sql"},
+		{bench.DriverImpala, "schema.impala.sql", "impala.sql"},
 	}
 	for _, tt := range tests {
 		schema, queries := dialectFiles(tt.driver, false, "", "")

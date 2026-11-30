@@ -124,6 +124,15 @@ func (s Schema) ColumnNames() []string {
 	return out
 }
 
+func (s Schema) ColumnKinds() []Kind {
+	out := make([]Kind, len(s.defs))
+	for i, d := range s.defs {
+		out[i] = d.kind
+	}
+
+	return out
+}
+
 // Column is a name-bound handle into a [Schema]. A workload binds handles once
 // at plan time and passes them to Row setters; the handle is a small immutable
 // value safe to copy.

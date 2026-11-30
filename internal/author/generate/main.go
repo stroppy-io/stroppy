@@ -34,7 +34,7 @@ func main() {
 		panic(err)
 	}
 
-	for _, name := range []string{"simple", "baseline", "execute_sql", "tpcb", "tpcc", "tpch", "tpcds"} {
+	for _, name := range []string{"simple", "simple_s3", "baseline", "execute_sql", "tpcb", "tpcc", "tpch", "tpcds"} {
 		directory := filepath.Join(root, "workloads", name)
 		if err := os.WriteFile(filepath.Join(directory, "LICENSE"), license, fileMode); err != nil {
 			panic(err)

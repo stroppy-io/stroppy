@@ -24,11 +24,13 @@ var (
 		"(crdb#46280), which 11 of the 103 queries use, so TPC-DS is not supported there")
 	errMariaDBDriver               = errors.New("sql-dialect mariadb requires the mysql driver")
 	errScaleFactorMustBePositive   = errors.New("SCALE_FACTOR must be positive")
+	errQueryOnlyBenchmark          = errors.New("tpcds: benchmark mode requires a load-capable driver")
+	errS3Driver                    = errors.New("[tpcds] the s3 driver only writes files; load with tpcds/s3 and run queries with trino or impala")
 	errUnknownDialect              = errors.New("dsqgen: unknown dialect")
 	errIncompleteQuerySet          = errors.New("tpcds: generated query set is incomplete")
 	errGeneratedStreamsUnsupported = errors.New("[tpcds] this driver runs the baked query set (power test) only; " +
 		"STREAMS>1 and QUERY_STREAM need the in-process generator, which renders a complete " +
-		"99-query set for postgres, mysql, yugabyte and tidb only")
+		"99-query set for postgres, mysql, yugabyte, tidb, trino and impala only")
 )
 
 type workload struct {
@@ -71,7 +73,11 @@ func init() { bench.Register(Test) }
 // CockroachDB cannot: it does not implement ROLLUP, CUBE or GROUPING SETS (its issue
 // #46280), and eleven of the 103 query bodies use one of them. Nothing an asset can do
 // changes that, so the workload refuses at define time instead of failing mid-run.
-func tpcdsSupported(dt bench.DriverTypeName) bool { return dt != bench.DriverCRDB }
+// S3 is insert-only and cannot execute the schema or query steps; tpcds/s3 generates
+// the data and a query engine reads it.
+func tpcdsSupported(dt bench.DriverTypeName) bool {
+	return dt != bench.DriverCRDB && dt != bench.DriverS3
+}
 
 //nolint:gocognit,cyclop,funlen // query choices precede schema-changing actions.
 func define(d *bench.Def) error {
@@ -112,7 +118,15 @@ func define(d *bench.Def) error {
 	w.driver = db.Kind()
 
 	if !tpcdsSupported(w.driver) {
+		if w.driver == bench.DriverS3 {
+			return errS3Driver
+		}
+
 		return errCockroachUnsupported
+	}
+
+	if benchmark && queryOnlyDriver(w.driver) {
+		return errQueryOnlyBenchmark
 	}
 
 	w.ydbColumn = w.driver == bench.DriverYDB && w.ydbStoreMode == "column"
@@ -202,7 +216,9 @@ func define(d *bench.Def) error {
 	step("drop_schema", w.drop)
 	step("create_schema", w.create)
 
-	w.executeLoad(d, dialectChoice.Step)
+	if !queryOnlyDriver(w.driver) {
+		w.executeLoad(d, dialectChoice.Step)
+	}
 
 	if benchmark {
 		w.executeBenchmark(d, dialectChoice.Step)
@@ -309,7 +325,8 @@ func (w *workload) validate(ctx context.Context, b *bench.Bench) error {
 // Picodata and YDB need their baked rewrites for constructs in generated streams.
 func generatedStreamsSupported(dt bench.DriverTypeName) bool {
 	switch dt {
-	case bench.DriverPostgres, bench.DriverMySQL, bench.DriverYugabyte, bench.DriverTiDB:
+	case bench.DriverPostgres, bench.DriverMySQL, bench.DriverYugabyte, bench.DriverTiDB,
+		bench.DriverTrino, bench.DriverImpala:
 		return true
 	default:
 		return false
@@ -396,6 +413,10 @@ func dsqgenDialect(dt bench.DriverTypeName) string {
 	switch dt {
 	case bench.DriverMySQL, bench.DriverTiDB:
 		return "mysql"
+	case bench.DriverTrino:
+		return "trino"
+	case bench.DriverImpala:
+		return "impala"
 	default:
 		return "postgres"
 	}
@@ -472,9 +493,15 @@ func (w *workload) runSection(ctx context.Context, b *bench.Bench, sql *bench.SQ
 }
 
 func (w *workload) dropSchema(ctx context.Context, b *bench.Bench) func() error {
+	// Trino's tables live in the Iceberg catalog; no SQL drop is issued.
+	if w.driver == bench.DriverTrino {
+		return func() error { return nil }
+	}
+
 	return func() error {
-		// ydb/picodata have no CASCADE; drop from the schema file's drop_schema section.
-		if w.driver == bench.DriverYDB || w.driver == bench.DriverPicodata {
+		// Impala external tables, ydb and picodata have no CASCADE; drop from the
+		// schema file's drop_schema section.
+		if w.driver == bench.DriverImpala || w.driver == bench.DriverYDB || w.driver == bench.DriverPicodata {
 			return w.runSection(ctx, b, w.schemaSQL, "drop_schema")
 		}
 		// pg/mysql: reverse load order, CASCADE (mysql accepts/ignores the keyword).
@@ -493,6 +520,11 @@ func (w *workload) dropSchema(ctx context.Context, b *bench.Bench) func() error 
 }
 
 func (w *workload) createSchema(ctx context.Context, b *bench.Bench) func() error {
+	// Trino tables are created by tpcds/s3 in the REST catalog.
+	if w.driver == bench.DriverTrino {
+		return func() error { return nil }
+	}
+
 	return func() error {
 		section := "create_schema"
 		if w.ydbColumn {
@@ -535,7 +567,7 @@ func (w *workload) analyze(ctx context.Context, b *bench.Bench) func() error {
 					return fmt.Errorf("analyze %s: %w", table, err)
 				}
 			}
-		case bench.DriverPicodata, bench.DriverYDB, bench.DriverNoop, bench.DriverCSV, bench.DriverRecording:
+		case bench.DriverPicodata, bench.DriverYDB, bench.DriverNoop, bench.DriverCSV, bench.DriverS3, bench.DriverRecording:
 			// no ANALYZE; planner runs on index stats from create_indexes.
 		}
 

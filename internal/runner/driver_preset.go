@@ -113,6 +113,18 @@ var driverPresets = map[string]DriverPreset{
 		DefaultInsertMethod: insertPlainBulk,
 		PoolKind:            "sql",
 	},
+	// Query-only engines over object storage: inserts are unsupported, so the
+	// default insert method stays empty instead of promising a path that fails.
+	"trino": {
+		DriverType: "trino",
+		URL:        "http://trino@localhost:8080?catalog=iceberg&schema=tpcds",
+		PoolKind:   "sql",
+	},
+	"impala": {
+		DriverType: "impala",
+		URL:        "impala://localhost:21050?auth=NOSASL",
+		PoolKind:   "sql",
+	},
 }
 
 // driverPresetAliases maps the longer spellings of a driver name onto the preset
