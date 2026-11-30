@@ -401,7 +401,8 @@ type loadStage string
 
 const (
 	loadStageInsert  loadStage = "insert"
-	loadStageCatalog loadStage = "catalog"
+	loadStageAppend  loadStage = "append"
+	loadStageCatalog loadStage = "commit"
 )
 
 // tableLoadError marks the phase that failed so retries never purge objects a
@@ -431,11 +432,16 @@ func (w *s3Workload) loadTable(ctx context.Context, b *bench.Bench, entry *s3Tab
 		}
 
 		stageErr := &tableLoadError{}
-		if !errors.As(err, &stageErr) || stageErr.stage != loadStageInsert {
+		if !errors.As(err, &stageErr) {
 			return err
 		}
 
-		if attempt+1 < attempts && s3.IsTransient(stageErr.err) {
+		if stageErr.stage == loadStageCatalog {
+			// The commit may have succeeded; its files must not be purged.
+			return err
+		}
+
+		if stageErr.stage == loadStageInsert && attempt+1 < attempts && s3.IsTransient(stageErr.err) {
 			continue
 		}
 
@@ -491,7 +497,7 @@ func (w *s3Workload) tryLoadTable(
 
 	txn := entry.tbl.NewTransaction()
 	if err := txn.AddFiles(ctx, result.Paths, nil, false); err != nil {
-		return &tableLoadError{stage: loadStageCatalog, err: fmt.Errorf("add %s files: %w", entry.schema.name, err)}
+		return &tableLoadError{stage: loadStageAppend, err: fmt.Errorf("add %s files: %w", entry.schema.name, err)}
 	}
 
 	entry.tbl, err = txn.Commit(ctx)

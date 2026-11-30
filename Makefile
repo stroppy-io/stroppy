@@ -62,6 +62,7 @@ linter_fix: # Start linter with possible fixes (NEVER run casually — rewrites 
 
 tests: # Run tests with coverage; pass TEST_FLAGS=-short for the CI-sized suite
 	go test -race $(TEST_FLAGS) ./... -coverprofile=coverage.out
+	cd test/s3proxy && go test -race $(TEST_FLAGS) ./...
 
 .PHONY: modulecompat
 modulecompat: # Run full external-module and author-tooling release checks
