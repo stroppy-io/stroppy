@@ -232,40 +232,30 @@ func (w *workload) validationContribution(snapshot bench.ReportContext) (bench.R
 
 func compareQuery(query string, got [][]string, want answerBlock) compareResult {
 	wantRows := sortedWant(want.Rows)
-	unmatched := append([][]string(nil), wantRows...)
+
+	// Match within tolerance instead of by a rounded sort key: two rows that
+	// differ only in numeric formatting must pair regardless of order. A greedy
+	// first match can strand a later row when an early row matches several
+	// references, so use augmenting paths to find a complete pairing.
+	compat := queryRowPairs(wantRows, got)
+	matchWant, matchedGot := queryMatchRows(compat, len(wantRows))
 
 	var deltas []string
 
-	for _, g := range got {
-		match := -1
-
-		// Match within tolerance instead of by a rounded sort key: two rows
-		// that differ only in numeric formatting must pair regardless of order.
-		for i, w := range unmatched {
-			if len(cellDeltas(i, g, w)) == 0 {
-				match = i
-
-				break
-			}
-		}
-
-		if match >= 0 {
-			unmatched = append(unmatched[:match], unmatched[match+1:]...)
-
+	for gi := range got {
+		if matchedGot[gi] || len(deltas) >= maxDeltas {
 			continue
 		}
 
-		if len(deltas) < maxDeltas {
-			deltas = append(deltas, fmt.Sprintf("extra, got=%v", g))
-		}
+		deltas = append(deltas, fmt.Sprintf("extra, got=%v", got[gi]))
 	}
 
-	for _, w := range unmatched {
-		if len(deltas) >= maxDeltas {
-			break
+	for wi := range wantRows {
+		if matchWant[wi] >= 0 || len(deltas) >= maxDeltas {
+			continue
 		}
 
-		deltas = append(deltas, fmt.Sprintf("missing, want=%v", w))
+		deltas = append(deltas, fmt.Sprintf("missing, want=%v", wantRows[wi]))
 	}
 
 	status := "ok"
@@ -274,6 +264,54 @@ func compareQuery(query string, got [][]string, want answerBlock) compareResult 
 	}
 
 	return compareResult{query: query, status: status, gotRows: len(got), wantRows: len(wantRows), deltas: deltas}
+}
+
+func queryRowPairs(want, got [][]string) [][]int {
+	compat := make([][]int, len(got))
+
+	for gi := range got {
+		for wi := range want {
+			if len(cellDeltas(0, got[gi], want[wi])) == 0 {
+				compat[gi] = append(compat[gi], wi)
+			}
+		}
+	}
+
+	return compat
+}
+
+func queryMatchRows(compat [][]int, wantCount int) (matchWant []int, matchedGot []bool) {
+	matchWant = make([]int, wantCount)
+	for i := range matchWant {
+		matchWant[i] = -1
+	}
+
+	matchedGot = make([]bool, len(compat))
+
+	for gi := range compat {
+		seen := make([]bool, wantCount)
+		matchedGot[gi] = queryAugment(compat, gi, matchWant, seen)
+	}
+
+	return matchWant, matchedGot
+}
+
+func queryAugment(compat [][]int, gi int, matchWant []int, seen []bool) bool {
+	for _, wi := range compat[gi] {
+		if seen[wi] {
+			continue
+		}
+
+		seen[wi] = true
+
+		if matchWant[wi] < 0 || queryAugment(compat, matchWant[wi], matchWant, seen) {
+			matchWant[wi] = gi
+
+			return true
+		}
+	}
+
+	return false
 }
 
 // cellDeltas compares the cells of one matched row and returns the first

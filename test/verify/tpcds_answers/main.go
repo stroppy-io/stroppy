@@ -303,42 +303,96 @@ func normalize(value any) string {
 // reference row whose cells are equal within tolerance, regardless of sort
 // order. Sorting text would let rows that differ only in numeric formatting
 // land in different positions.
+//
+// A greedy first match can strand a later row when an early row matches
+// several references, so the pairing is found with augmenting paths.
 func compare(want, got [][]string, maxDeltas int) []string {
-	unmatched := append([][]string(nil), want...)
+	compat := rowPairs(want, got)
+	matchWant, matchedGot := matchRows(compat, len(want))
+
+	if len(got) == len(want) && allMatched(matchedGot) {
+		return nil
+	}
 
 	var deltas []string
 
-	for _, g := range got {
-		match := -1
-
-		for i, w := range unmatched {
-			if compareCells(0, w, g) == "" {
-				match = i
-
-				break
-			}
-		}
-
-		if match >= 0 {
-			unmatched = append(unmatched[:match], unmatched[match+1:]...)
-
+	for gi := range got {
+		if matchedGot[gi] || len(deltas) >= maxDeltas {
 			continue
 		}
 
-		if len(deltas) < maxDeltas {
-			deltas = append(deltas, fmt.Sprintf("extra %v", g))
-		}
+		deltas = append(deltas, fmt.Sprintf("extra %v", got[gi]))
 	}
 
-	for _, w := range unmatched {
-		if len(deltas) >= maxDeltas {
-			break
+	for wi := range matchWant {
+		if matchWant[wi] >= 0 || len(deltas) >= maxDeltas {
+			continue
 		}
 
-		deltas = append(deltas, fmt.Sprintf("missing %v", w))
+		deltas = append(deltas, fmt.Sprintf("missing %v", want[wi]))
 	}
 
 	return deltas
+}
+
+// rowPairs lists the reference rows each actual row can match.
+func rowPairs(want, got [][]string) [][]int {
+	compat := make([][]int, len(got))
+
+	for gi := range got {
+		for wi := range want {
+			if compareCells(0, want[wi], got[gi]) == "" {
+				compat[gi] = append(compat[gi], wi)
+			}
+		}
+	}
+
+	return compat
+}
+
+// matchRows finds a maximum bipartite matching between actual and reference rows.
+func matchRows(compat [][]int, wantCount int) (matchWant []int, matchedGot []bool) {
+	matchWant = make([]int, wantCount)
+	for i := range matchWant {
+		matchWant[i] = -1
+	}
+
+	matchedGot = make([]bool, len(compat))
+
+	for gi := range compat {
+		seen := make([]bool, wantCount)
+		matchedGot[gi] = augmentRow(compat, gi, matchWant, seen)
+	}
+
+	return matchWant, matchedGot
+}
+
+func augmentRow(compat [][]int, gi int, matchWant []int, seen []bool) bool {
+	for _, wi := range compat[gi] {
+		if seen[wi] {
+			continue
+		}
+
+		seen[wi] = true
+
+		if matchWant[wi] < 0 || augmentRow(compat, matchWant[wi], matchWant, seen) {
+			matchWant[wi] = gi
+
+			return true
+		}
+	}
+
+	return false
+}
+
+func allMatched(matched []bool) bool {
+	for _, value := range matched {
+		if !value {
+			return false
+		}
+	}
+
+	return true
 }
 
 func compareCells(i int, w, g []string) string {

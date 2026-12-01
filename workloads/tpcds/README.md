@@ -331,7 +331,9 @@ retries a table from a fresh source after a transient S3 error. A reset purges
 only the table's data prefix and validates the catalog, warehouse, namespace,
 and endpoint first. It deletes that prefix only when the catalog still owns the
 table; if the catalog has no table there, a non-empty prefix is refused so a
-shared warehouse is never purged. Selecting `load_data` without `create_tables`
+shared warehouse is never purged. If a reset drops the catalog table but its
+purge then fails, remove the remaining prefix with an S3 client before retrying:
+the next run cannot prove that the prefix belongs to it. Selecting `load_data` without `create_tables`
 opens existing tables instead of resetting them, and a failed insert or append
 clears just that attempt's upload; an ambiguous catalog commit leaves its files
 intact.

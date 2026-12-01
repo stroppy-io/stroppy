@@ -14,7 +14,7 @@ services:
       - -c
       - |
         cat > /etc/seaweedfs/s3.json <<EOF
-        {"identities":[{"name":"stroppy","credentials":[{"accessKey":"$AWS_ACCESS_KEY_ID","secretKey":"$AWS_SECRET_ACCESS_KEY"}],"actions":["Admin","Read","List","Tagging","Write"]}]}
+        {"identities":[{"name":"stroppy","credentials":[{"accessKey":"$$AWS_ACCESS_KEY_ID","secretKey":"$$AWS_SECRET_ACCESS_KEY"}],"actions":["Admin","Read","List","Tagging","Write"]}]}
         EOF
 
   seaweed:
@@ -49,7 +49,7 @@ services:
           if aws --endpoint-url http://seaweed:9000 s3api list-buckets >/dev/null 2>&1; then
             break
           fi
-          if [ "$i" -eq 30 ]; then
+          if [ "$$i" -eq 30 ]; then
             echo "seaweed S3 did not become ready" >&2
             exit 1
           fi

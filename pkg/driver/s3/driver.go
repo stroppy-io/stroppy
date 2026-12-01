@@ -469,7 +469,9 @@ func (s *parquetSink) addRows(batch *gen.Batch, start, end int, convert RowConve
 }
 
 func (s *parquetSink) openFile() error {
-	path := fmt.Sprintf("%s-%05d-%05d.parquet", s.prefix, s.chunkIndex, s.fileIndex)
+	// Keep files under the attempt prefix so cleanup removes them with one
+	// prefix delete rather than matching sibling filenames.
+	path := fmt.Sprintf("%s/%05d-%05d.parquet", strings.TrimRight(s.prefix, "/"), s.chunkIndex, s.fileIndex)
 
 	file, err := s.fs.Create(path)
 	if err != nil {

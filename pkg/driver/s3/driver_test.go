@@ -51,7 +51,7 @@ func TestParquetRoundTrip(t *testing.T) {
 		})
 	cursor, err := source.Prepare(0, source.Units(), 2)
 	require.NoError(t, err)
-	prefix := filepath.Join(t.TempDir(), "rows")
+	prefix := t.TempDir()
 	paths, result, err := writeParquetFiles(t.Context(), iceio.LocalFS{}, prefix, 0,
 		ArrowSchema(schema), cursor, nil, 7)
 	require.NoError(t, err)
@@ -149,7 +149,7 @@ func TestWriteParquetFilesHonorFileRows(t *testing.T) {
 	cursor, err := source.Prepare(0, source.Units(), 3)
 	require.NoError(t, err)
 
-	prefix := filepath.Join(t.TempDir(), "split")
+	prefix := t.TempDir()
 	schema := ArrowSchema(source.Schema())
 	paths, result, err := writeParquetFiles(t.Context(), iceio.LocalFS{}, prefix, 0, schema, cursor, nil, 3)
 	require.NoError(t, err)

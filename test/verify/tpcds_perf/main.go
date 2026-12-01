@@ -56,6 +56,9 @@ type queryReport struct {
 
 type queryPhase struct {
 	Name                string     `json:"name"`
+	Status              string     `json:"status"`
+	Complete            bool       `json:"complete"`
+	FailedRuns          int        `json:"failed_runs,omitempty"`
 	Seconds             float64    `json:"seconds"`
 	StatementsPerSecond float64    `json:"statements_per_second"`
 	Statements          int        `json:"statements"`
@@ -92,6 +95,8 @@ type row struct {
 	S3Unavailable bool
 	S3Error       string
 	S3Partial     bool
+
+	IncompletePhases []string
 }
 
 const (
@@ -188,6 +193,10 @@ func summarize(name, path string, report *queryReport) row {
 
 		expected++
 
+		if !phase.Complete {
+			value.IncompletePhases = append(value.IncompletePhases, phase.Name)
+		}
+
 		if phase.S3Error != "" {
 			value.S3Error = phase.S3Error
 		}
@@ -252,6 +261,10 @@ func renderAggregate(rows []row, format string) {
 				value.Name, dataset, value.Report.ScaleFactor, value.Report.Streams,
 				value.Report.Repetitions, value.Report.CacheState, value.PowerSeconds,
 				value.ThroughputPS, read, failures)
+		}
+
+		if len(value.IncompletePhases) > 0 {
+			fmt.Fprintf(os.Stdout, "  incomplete phase(s): %s\n", strings.Join(value.IncompletePhases, ", "))
 		}
 
 		if value.S3Unavailable && value.S3Error != "" {

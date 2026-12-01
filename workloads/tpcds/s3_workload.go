@@ -488,7 +488,11 @@ func (w *s3Workload) resetTable(ctx context.Context, identifier table.Identifier
 		// Impala reads the table as a Hive external directory, so uncommitted
 		// or previous-run Parquet files must not survive a reset.
 		if purgeErr := purgeDataPrefix(ctx, w.properties(), location); purgeErr != nil {
-			return fmt.Errorf("reset %s data: %w", name, purgeErr)
+			// The catalog table is already dropped, so a later run cannot prove
+			// ownership of the remaining data. The operator must remove it
+			// explicitly before retrying.
+			return fmt.Errorf("reset %s data: %w (catalog table %s.%s was dropped; remove %s manually before retrying)",
+				name, purgeErr, w.namespace, name, location)
 		}
 
 		return nil
@@ -504,8 +508,9 @@ func (w *s3Workload) resetTable(ctx context.Context, identifier table.Identifier
 	}
 
 	if !empty {
-		return fmt.Errorf("%w: %s data exists but the catalog has no table %s.%s owning it",
-			errS3Configuration, name, w.namespace, name)
+		return fmt.Errorf("%w: %s data exists but the catalog has no table %s.%s owning it; "+
+			"after a partial reset, remove %s with an S3 client before retrying",
+			errS3Configuration, name, w.namespace, name, location)
 	}
 
 	return nil

@@ -42,6 +42,16 @@ func TestCompareQueryMatchesRowsWithinTolerance(t *testing.T) {
 	}
 }
 
+func TestCompareQueryFindsCompleteBipartiteMatching(t *testing.T) {
+	got := [][]string{{"1", "1.009"}, {"1.009", "1"}}
+	want := answerBlock{Rows: [][]string{{"1", "1"}, {"1", "1.018"}}}
+
+	result := compareQuery("q", got, want)
+	if result.status != "ok" {
+		t.Fatalf("status = %q, deltas = %v", result.status, result.deltas)
+	}
+}
+
 func TestCompareQueryRejectsUnmatchedRows(t *testing.T) {
 	got := [][]string{{"1.003", "A"}}
 	want := answerBlock{Rows: [][]string{{"1.001", "A"}, {"1.002", "B"}}}

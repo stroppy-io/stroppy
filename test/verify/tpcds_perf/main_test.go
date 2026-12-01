@@ -21,9 +21,11 @@ const sampleReport = `{
         "repetitions": 2,
         "cache_state": "warm",
         "phases": [
-          {"name": "power", "seconds": 10.5, "statements_per_second": 10, "statements": 103,
+          {"name": "power", "status": "completed", "complete": true, "seconds": 10.5,
+           "statements_per_second": 10, "statements": 103,
            "s3": {"requests": 3, "bytes_in": 10, "bytes_out": 20, "errors": 0}},
-          {"name": "throughput", "seconds": 5.0, "statements_per_second": 80, "statements": 412,
+          {"name": "throughput", "status": "completed", "complete": true, "seconds": 5.0,
+           "statements_per_second": 80, "statements": 412,
            "s3": {"requests": 7, "bytes_in": 100, "bytes_out": 200, "errors": 1}}
         ],
         "queries": [{"name": "query_1", "runs": 10, "median_ms": 1.2, "p95_ms": 2.3, "max_ms": 4.5}]
@@ -58,6 +60,18 @@ func TestReadQueryReport(t *testing.T) {
 
 	if value.S3Requests != 10 || value.S3ReadBytes != 220 || value.S3WriteBytes != 110 || value.S3Errors != 1 {
 		t.Fatalf("S3 summary = %+v", value)
+	}
+}
+
+func TestSummarizeMarksIncompletePhases(t *testing.T) {
+	report := queryReport{Phases: []queryPhase{
+		{Name: "power", Complete: true},
+		{Name: "throughput", Complete: false},
+	}}
+
+	value := summarize("trino", "run.json", &report)
+	if len(value.IncompletePhases) != 1 || value.IncompletePhases[0] != "throughput" {
+		t.Fatalf("incomplete phases = %v", value.IncompletePhases)
 	}
 }
 
