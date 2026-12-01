@@ -48,8 +48,9 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 - TPC-DS queries that divide integer quantities or average decimal sales use wider decimal inputs and cross-products, so Trino and Impala keep the specification's fractional answers and growth ranking. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
 - `tpcds/s3` no longer contacts the catalog while a workload is described, so `stroppy probe` works offline. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
 - Trino and Impala query runs never execute `drop_schema`, Impala can register missing external tables with `create_schema`, and S3 credentials come from the AWS default chain instead of workload parameters. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
-- TPC-DS answer validation matches rows as tolerance-aware multisets, so differently formatted but equal rows no longer report false mismatches. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
+- TPC-DS answer validation matches rows as complete tolerance-aware multisets, and saved-report comparisons mark phases that did not finish every repetition. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
 - The Impala driver defaults to NOSASL authentication when the URL omits `auth`, and query timeouts and cancellation now reach the active Hive operation. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
+- The local S3 proxy reuses upstream connections, so larger TPC-DS query runs no longer exhaust ephemeral ports. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
 - Read-only query benchmark latency excludes failed statements, and a phase reports `complete: false` unless every selected stream and repetition finished. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
 
 ## [6.4.3] - 2026-11-24

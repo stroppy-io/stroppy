@@ -151,6 +151,18 @@ func (c *countingWriter) Flush() {
 
 func newProxy(target *url.URL, counters *counters) http.Handler {
 	proxy := httputil.NewSingleHostReverseProxy(target)
+
+	// Trino issues many concurrent range reads. The default transport keeps
+	// only two idle upstream connections, so high request rates burn through
+	// ephemeral ports and start failing with "cannot assign requested address".
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		transport := base.Clone()
+		transport.MaxIdleConns = 1024
+		transport.MaxIdleConnsPerHost = 512
+
+		proxy.Transport = transport
+	}
+
 	proxy.ErrorHandler = func(writer http.ResponseWriter, _ *http.Request, err error) {
 		log.Printf("s3proxy upstream error: %v", err)
 		http.Error(writer, "s3proxy upstream error", http.StatusBadGateway)
