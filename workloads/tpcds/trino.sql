@@ -2252,8 +2252,8 @@ with v1 as(
  select i_category, i_brand,
         s_store_name, s_company_name,
         d_year, d_moy,
-        sum(ss_sales_price) sum_sales,
-        avg(sum(ss_sales_price)) over
+        cast(sum(ss_sales_price) as decimal(38,10)) sum_sales,
+        avg(cast(sum(ss_sales_price) as decimal(38,10))) over
           (partition by i_category, i_brand,
                      s_store_name, s_company_name, d_year)
           avg_monthly_sales,
@@ -2622,8 +2622,8 @@ limit 100
 --= query_53
 select  * from
 (select i_manufact_id,
-sum(ss_sales_price) sum_sales,
-avg(sum(ss_sales_price)) over (partition by i_manufact_id) avg_quarterly_sales
+cast(sum(ss_sales_price) as decimal(38,10)) sum_sales,
+avg(cast(sum(ss_sales_price) as decimal(38,10))) over (partition by i_manufact_id) avg_quarterly_sales
 from item, store_sales, date_dim, store
 where ss_item_sk = i_item_sk and
 ss_sold_date_sk = d_date_sk and
@@ -2791,8 +2791,8 @@ with v1 as(
  select i_category, i_brand,
         cc_name,
         d_year, d_moy,
-        sum(cs_sales_price) sum_sales,
-        avg(sum(cs_sales_price)) over
+        cast(sum(cs_sales_price) as decimal(38,10)) sum_sales,
+        avg(cast(sum(cs_sales_price) as decimal(38,10))) over
           (partition by i_category, i_brand,
                      cc_name, d_year)
           avg_monthly_sales,
@@ -3103,8 +3103,8 @@ limit 100
 --= query_63
 select  *
 from (select i_manager_id
-             ,sum(ss_sales_price) sum_sales
-             ,avg(sum(ss_sales_price)) over (partition by i_manager_id) avg_monthly_sales
+             ,cast(sum(ss_sales_price) as decimal(38,10)) sum_sales
+             ,avg(cast(sum(ss_sales_price) as decimal(38,10))) over (partition by i_manager_id) avg_monthly_sales
       from item
           ,store_sales
           ,date_dim

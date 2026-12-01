@@ -272,7 +272,10 @@ func addDecimalDividends(query, sql string) string {
 	return sql
 }
 
-var avgMonthlyRe = regexp.MustCompile(`(?is)avg\(sum\(ss_sales_price\)\)\s+over\s+\(partition by [^)]*\)`)
+var (
+	avgMonthlyRe   = regexp.MustCompile(`(?is)avg\(sum\(ss_sales_price\)\)\s+over\s+\(partition by [^)]*\)`)
+	avgMonthlyCsRe = regexp.MustCompile(`(?is)avg\(sum\(cs_sales_price\)\)\s+over\s+\(partition by [^)]*\)`)
+)
 
 // boostRatioPrecision widens decimal division that decides row membership or
 // rank. Fixed-scale division truncates at the engine's result scale, so a value
@@ -293,7 +296,7 @@ func boostRatioPrecision(query, sql string) string {
 		sql = strings.ReplaceAll(sql,
 			"sum(ss_net_profit)/sum(ss_ext_sales_price)",
 			"cast(sum(ss_net_profit) as decimal(38,10))/cast(sum(ss_ext_sales_price) as decimal(38,10))")
-	case "query89":
+	case "query89", "query47", "query53", "query63":
 		sql = strings.ReplaceAll(sql,
 			"sum(ss_sales_price) sum_sales",
 			"cast(sum(ss_sales_price) as decimal(38,10)) sum_sales")
@@ -302,6 +305,14 @@ func boostRatioPrecision(query, sql string) string {
 		sql = avgMonthlyRe.ReplaceAllStringFunc(sql, func(m string) string {
 			return strings.Replace(m, "sum(ss_sales_price)",
 				"cast(sum(ss_sales_price) as decimal(38,10))", 1)
+		})
+	case "query57":
+		sql = strings.ReplaceAll(sql,
+			"sum(cs_sales_price) sum_sales",
+			"cast(sum(cs_sales_price) as decimal(38,10)) sum_sales")
+		sql = avgMonthlyCsRe.ReplaceAllStringFunc(sql, func(m string) string {
+			return strings.Replace(m, "sum(cs_sales_price)",
+				"cast(sum(cs_sales_price) as decimal(38,10))", 1)
 		})
 	}
 

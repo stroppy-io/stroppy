@@ -144,6 +144,12 @@ func (w *workload) executeQueryBenchmark(d *bench.Def, wrap func(bench.Action) b
 	d.Report.Contribute("tpcds.query_benchmark", 1, w.queryBenchmarkContribution)
 	d.Report.Render("tpcds.query_benchmark", renderQueryBenchmark)
 
+	if w.driver == bench.DriverImpala {
+		// A S3 reset replaces the files behind the Hive external tables; refresh
+		// their metadata before validation and timed queries use them.
+		d.Execution.Step("refresh_schema", w.refreshSchema)
+	}
+
 	if answerValidationSupported(w.driver) {
 		d.Execution.Step("validate_answers", wrap(w.validate))
 	}

@@ -2,25 +2,28 @@ services:
   seaweed-config:
     # Generate the server credentials from the same variables the catalog and
     # Trino use, so a credential override applies to every fixture service.
-    image: alpine:3.20
+    image: python:3.12-alpine
     networks: [engine]
     volumes:
       - seaweed-conf:/etc/seaweedfs
     environment:
       AWS_ACCESS_KEY_ID: ${STROPPY_S3_ACCESS_KEY:-stroppy}
       AWS_SECRET_ACCESS_KEY: ${STROPPY_S3_SECRET_KEY:-stroppy-local-only}
-    entrypoint: /bin/sh
+    entrypoint: /usr/local/bin/python3
     command:
       - -c
       - |
-        escape() {
-          printf '%s' "$$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr '\n' ' '
+        import json, os
+        identity = {
+            "name": "stroppy",
+            "credentials": [{
+                "accessKey": os.environ["AWS_ACCESS_KEY_ID"],
+                "secretKey": os.environ["AWS_SECRET_ACCESS_KEY"],
+            }],
+            "actions": ["Admin", "Read", "List", "Tagging", "Write"],
         }
-        key=$(escape "$$AWS_ACCESS_KEY_ID")
-        secret=$(escape "$$AWS_SECRET_ACCESS_KEY")
-        cat > /etc/seaweedfs/s3.json <<EOF
-        {"identities":[{"name":"stroppy","credentials":[{"accessKey":"$$key","secretKey":"$$secret"}],"actions":["Admin","Read","List","Tagging","Write"]}]}
-        EOF
+        with open("/etc/seaweedfs/s3.json", "w") as file:
+            json.dump({"identities": [identity]}, file)
 
   seaweed:
     image: chrislusf/seaweedfs:3.93

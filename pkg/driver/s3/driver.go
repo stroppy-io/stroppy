@@ -521,13 +521,13 @@ func (s *parquetSink) closeFile() error {
 	s.path = ""
 	s.rowsInFile = 0
 
-	if err != nil {
-		// Arrow marks the writer closed and skips the backing writer when the
-		// trailer flush fails, so close the object writer directly here.
-		if counter != nil {
-			err = errors.Join(err, counter.Close())
-		}
+	if counter != nil {
+		// Arrow may have already closed the backing writer, or may have skipped
+		// it after an early column flush failed. Its guard makes this exact once.
+		err = errors.Join(err, counter.Close())
+	}
 
+	if err != nil {
 		return err
 	}
 
