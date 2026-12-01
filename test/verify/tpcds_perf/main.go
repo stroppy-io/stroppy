@@ -265,26 +265,7 @@ func renderAggregate(rows []row, format string) {
 				value.ThroughputPS, read, failures)
 		}
 
-		var note string
-
-		if len(value.IncompletePhases) > 0 {
-			note = "incomplete phase(s): " + strings.Join(value.IncompletePhases, ", ")
-		}
-
-		if value.S3Unavailable && value.S3Error != "" {
-			if note != "" {
-				note += "; "
-			}
-
-			note += "S3 unavailable: " + value.S3Error
-		} else if value.S3Partial && value.S3Error != "" {
-			if note != "" {
-				note += "; "
-			}
-
-			note += "S3 partial: " + value.S3Error
-		}
-
+		note := aggregateNote(value)
 		if note == "" {
 			continue
 		}
@@ -302,6 +283,23 @@ func renderAggregate(rows []row, format string) {
 			fmt.Fprintf(os.Stdout, "- %s\n", note)
 		}
 	}
+}
+
+func aggregateNote(value *row) string {
+	var notes []string
+
+	if len(value.IncompletePhases) > 0 {
+		notes = append(notes, "incomplete phase(s): "+strings.Join(value.IncompletePhases, ", "))
+	}
+
+	switch {
+	case value.S3Unavailable && value.S3Error != "":
+		notes = append(notes, "S3 unavailable: "+value.S3Error)
+	case value.S3Partial && value.S3Error != "":
+		notes = append(notes, "S3 partial: "+value.S3Error)
+	}
+
+	return strings.Join(notes, "; ")
 }
 
 func renderPerQuery(rows []row, format string) {
