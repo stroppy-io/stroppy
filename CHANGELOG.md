@@ -10,6 +10,8 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 
 ## [Unreleased]
 
+## [6.6.0] - 2026-12-01
+
 ### Added
 
 - The `simple-s3` workload loads generated rows as Parquet into S3-compatible storage, publishes an Iceberg snapshot through a REST catalog, and verifies the stored rows. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
