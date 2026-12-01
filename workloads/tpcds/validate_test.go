@@ -93,6 +93,8 @@ func TestCompatibleDriversDeclareAnswerValidation(t *testing.T) {
 	}
 
 	if validationIsolation(bench.DriverYDB) != bench.IsoConn ||
+		validationIsolation(bench.DriverTrino) != bench.IsoConn ||
+		validationIsolation(bench.DriverImpala) != bench.IsoConn ||
 		validationIsolation(bench.DriverTiDB) != bench.IsoReadCommitted {
 		t.Fatal("validation execution policy does not match backend")
 	}

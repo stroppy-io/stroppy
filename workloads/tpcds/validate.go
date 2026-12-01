@@ -340,12 +340,14 @@ func answerValidationSupported(dt bench.DriverTypeName) bool {
 }
 
 func validationIsolation(dt bench.DriverTypeName) bench.TxIsolationName {
-	if dt == bench.DriverYDB {
-		// YQL query bodies are complete requests; a pinned connection avoids imposing SQL isolation on them.
+	switch dt {
+	case bench.DriverYDB, bench.DriverTrino, bench.DriverImpala:
+		// YQL requests are complete and the query engines have no managed
+		// transactions; a connection-only transaction is enough.
 		return bench.IsoConn
+	default:
+		return bench.IsoReadCommitted
 	}
-
-	return bench.IsoReadCommitted
 }
 
 // Per-query transactions pin planner/session settings without letting one query
