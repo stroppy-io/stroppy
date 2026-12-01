@@ -337,10 +337,11 @@ and endpoint first. It deletes that prefix only when the catalog still owns the
 table; if the catalog has no table there, a non-empty prefix is refused so a
 shared warehouse is never purged. If a reset drops the catalog table but its
 purge then fails, remove the remaining prefix with an S3 client before retrying:
-the next run cannot prove that the prefix belongs to it. Selecting `load_data` without `create_tables`
-opens existing tables instead of resetting them, and a failed insert or append
-clears just that attempt's upload; an ambiguous catalog commit leaves its files
-intact.
+the next run cannot prove that the prefix belongs to it. Selecting `load_data`
+without `create_tables` requires an explicit `--reset=false` to append to the
+existing tables; otherwise the run is refused rather than silently duplicating
+the generated set. A failed insert or append clears just that attempt's upload;
+an ambiguous catalog commit leaves its files intact.
 
 The fixture fronts RustFS with `s3proxy`, a transparent reverse proxy that
 records request counts, bytes, status codes, and latency. The S3 API is at

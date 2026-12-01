@@ -43,6 +43,7 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 - Impala rejects bound query parameters with a driver-specific error and accepts literal SQL only. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
 - TPC-DS query 41 factors its manufacturer correlation out of the `OR`, so Impala accepts the query. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
 - TPC-DS refreshes Impala external-table metadata after `create_schema`, so a S3 reload's new files are visible to queries. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
+- `tpcds/s3` refuses `load_data` without `create_tables` unless `--reset=false` explicitly requests append, preventing duplicate generated rows. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
 
 ## [6.5.0] - 2026-11-27
 

@@ -108,11 +108,22 @@ func defineS3(d *bench.Def) (err error) {
 		"Rows per Parquet file; larger files reduce lakehouse scan overhead.", bench.Min(1))
 	w.loadRetries, _ = d.Param.Int("load-retries", 2,
 		"Retry a table load from a fresh source after a transient S3 error.", bench.Min(0), bench.Max(100))
-	w.reset, _ = d.Param.Bool("reset", true, "Drop and purge existing tables in the namespace before creating them.")
+
+	var resetInfo bench.ParamInfo
+
+	w.reset, resetInfo = d.Param.Bool(
+		"reset", true, "Drop and purge existing tables in the namespace before creating them.")
 
 	// The load step opens tables when create_tables is filtered out. Reusing
-	// that path must not drop and purge the dataset the operator wants to load
-	// into, so reset only applies to a selected create_tables step.
+	// that path must not reset the dataset implicitly, and appending a full
+	// generated set to an existing table duplicates every row. Require an
+	// explicit append intent instead of silently doing either.
+	if d.Execution.Enabled("load_data") && !d.Execution.Enabled("create_tables") &&
+		(!resetInfo.Explicit() || w.reset) {
+		return fmt.Errorf("%w: load_data without create_tables requires --reset=false to append",
+			errS3Configuration)
+	}
+
 	if !d.Execution.Enabled("create_tables") {
 		w.reset = false
 	}
