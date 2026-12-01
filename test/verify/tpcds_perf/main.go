@@ -238,6 +238,8 @@ func renderAggregate(rows []row, format string) {
 			"engine", "dataset", "SF", "streams", "reps", "cache", "power_s", "statements/s", "S3_read_B", "S3_err")
 	}
 
+	var notes []string
+
 	for i := range rows {
 		value := &rows[i]
 
@@ -263,14 +265,41 @@ func renderAggregate(rows []row, format string) {
 				value.ThroughputPS, read, failures)
 		}
 
+		var note string
+
 		if len(value.IncompletePhases) > 0 {
-			fmt.Fprintf(os.Stdout, "  incomplete phase(s): %s\n", strings.Join(value.IncompletePhases, ", "))
+			note = "incomplete phase(s): " + strings.Join(value.IncompletePhases, ", ")
 		}
 
 		if value.S3Unavailable && value.S3Error != "" {
-			fmt.Fprintf(os.Stdout, "  S3 unavailable: %s\n", value.S3Error)
+			if note != "" {
+				note += "; "
+			}
+
+			note += "S3 unavailable: " + value.S3Error
 		} else if value.S3Partial && value.S3Error != "" {
-			fmt.Fprintf(os.Stdout, "  S3 partial: %s\n", value.S3Error)
+			if note != "" {
+				note += "; "
+			}
+
+			note += "S3 partial: " + value.S3Error
+		}
+
+		if note == "" {
+			continue
+		}
+
+		if format == "markdown" {
+			// A note between table rows would create a malformed extra row.
+			notes = append(notes, value.Name+" ("+dataset+"): "+note)
+		} else {
+			fmt.Fprintf(os.Stdout, "  %s\n", note)
+		}
+	}
+
+	if format == "markdown" {
+		for _, note := range notes {
+			fmt.Fprintf(os.Stdout, "- %s\n", note)
 		}
 	}
 }
