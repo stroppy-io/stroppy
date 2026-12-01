@@ -134,7 +134,15 @@ func TestEmbeddedAssetContract(t *testing.T) {
 	}
 	for name, sections := range schemas {
 		t.Run(name, func(t *testing.T) {
-			workloadtest.SQL(t, files, name, sections, nil)
+			var named []workloadtest.Query
+			if name == "schema.impala.sql" {
+				named = []workloadtest.Query{
+					{Section: "drop_schema", Name: "drop_store_sales"},
+					{Section: "create_schema", Name: "store_sales"},
+				}
+			}
+
+			workloadtest.SQL(t, files, name, sections, named)
 		})
 	}
 

@@ -23,7 +23,10 @@ import (
 	_ "github.com/trinodb/trino-go-client/trino" // registers the database/sql driver
 )
 
-var errUnsupported = errors.New("trino driver: inserts are not supported")
+var (
+	errUnsupported        = errors.New("trino driver: inserts are not supported")
+	errManagedTransaction = errors.New("trino driver: managed transactions are not supported")
+)
 
 func init() {
 	driver.RegisterDriver(config.DriverTypeTrino, func(ctx context.Context, opts driver.Options) (driver.Driver, error) {
@@ -87,6 +90,12 @@ func (d *Driver) Insert(context.Context, *driver.InsertRequest) (*stats.Query, e
 func validateTrinoURL(raw string) error {
 	parsed, err := url.Parse(raw)
 	if err != nil {
+		// url.Error repeats the raw URL, which can contain credentials.
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
+		}
+
 		return fmt.Errorf("parse trino url: %w", err)
 	}
 
@@ -112,8 +121,13 @@ func (d *Driver) RunQuery(
 	return sqldriver.RunQuery(ctx, d.db, sqldriver.NewRows, dialect{}, d.lg, trimStatement(sqlStr), args, d.timeout)
 }
 
-func (d *Driver) Begin(context.Context, config.TxIsolationLevel) (driver.Tx, error) {
-	return &tx{driver: d}, nil
+func (d *Driver) Begin(_ context.Context, level config.TxIsolationLevel) (driver.Tx, error) {
+	switch level {
+	case config.TxIsolationLevelConnectionOnly, config.TxIsolationLevelNone:
+		return &tx{driver: d, iso: level}, nil
+	default:
+		return nil, fmt.Errorf("%w: use conn or none", errManagedTransaction)
+	}
 }
 
 func (*Driver) ClassifyError(error) driver.ErrorFacts { return driver.ErrorFacts{} }
@@ -124,6 +138,7 @@ func (d *Driver) Teardown(context.Context) error { return d.db.Close() }
 // Rollback have nothing to do and queries use the shared pool.
 type tx struct {
 	driver *Driver
+	iso    config.TxIsolationLevel
 }
 
 func (t *tx) RunQuery(ctx context.Context, sqlStr string, args map[string]any) (*driver.QueryResult, error) {
@@ -134,7 +149,7 @@ func (*tx) Commit(context.Context) error { return nil }
 
 func (*tx) Rollback(context.Context) error { return nil }
 
-func (*tx) Isolation() config.TxIsolationLevel { return config.TxIsolationLevelUnspecified }
+func (t *tx) Isolation() config.TxIsolationLevel { return t.iso }
 
 // dialect binds positional '?' placeholders, matching the Trino HTTP protocol.
 type dialect struct{}

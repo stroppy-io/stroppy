@@ -10,27 +10,14 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 
 ## [Unreleased]
 
-## [6.5.0] - 2026-11-27
-
 ### Added
 
-- Go workloads can compose named execution graphs with concurrent phases, readiness dependencies, joined auxiliary work, and scoped cleanup without changing existing immediate steps. ([#300](https://github.com/stroppy-io/stroppy/pull/300))
-- TPC-H offers explicit power, throughput, query-only, qualification, and complete two-run modes with load-derived seeds, refresh-set advancement, retained query output, and validity-gated formula results. ([#300](https://github.com/stroppy-io/stroppy/pull/300))
-- Runs show live step, query, and load activity alongside a best-effort completion percentage, with native progress in telemetry and saved reports. ([#299](https://github.com/stroppy-io/stroppy/pull/299))
-- Paced TPC-C runs report terminal throughput ceilings, actual keying and think waits, per-warehouse rates, and deferred Delivery timing; strict noop runs explicitly identify simulated results. ([#298](https://github.com/stroppy-io/stroppy/pull/298))
-- TPC-C offers an explicit strict terminal model for both variants, separating ten terminals per warehouse from execution workers and recording deferred Delivery outcomes with unaudited qualification diagnostics. ([#296](https://github.com/stroppy-io/stroppy/pull/296))
-- Go workloads can retrieve committed stored-procedure results with `Bench.RoutineRows` without changing existing `Routine` calls. ([#296](https://github.com/stroppy-io/stroppy/pull/296))
 - The `simple-s3` workload loads generated rows as Parquet into S3-compatible storage, publishes an Iceberg snapshot through a REST catalog, and verifies the stored rows. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
 - The `tpcds/s3` workload loads all 24 TPC-DS tables as typed Parquet into an S3-hosted Iceberg REST catalog, ready for Trino or Impala to query. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
 - The `trino` and `impala` drivers run TPC-DS query workloads over S3-backed Iceberg/Parquet catalogs, with engine-specific query assets. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
 - TPC-DS can measure read-only power and throughput runs on preloaded tables with `--query-benchmark`, reporting per-query latency, statement rates, cache state, and dataset identity without a TPC-DS score. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
 - The local S3 engine fixture routes store traffic through a logging proxy, and the query benchmark can attach per-phase request, byte, and latency counters with `--s3-metrics-url`. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
 - Saved read-only TPC-DS query reports can be compared by engine with `test/verify/tpcds_perf` or `make tpcds-compare`. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
-
-### Changed
-
-- Metric recording uses worker-local aggregation to reduce client overhead while preserving local reports and OTLP output. ([#297](https://github.com/stroppy-io/stroppy/pull/297))
-- Updated OpenTelemetry to 1.47.0 without restoring its per-observation SDK recording overhead. ([#297](https://github.com/stroppy-io/stroppy/pull/297))
 
 ### Changed
 
@@ -52,6 +39,26 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 - The Impala driver defaults to NOSASL authentication when the URL omits `auth`, and query timeouts and cancellation now reach the active Hive operation. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
 - The local S3 proxy reuses upstream connections, so larger TPC-DS query runs no longer exhaust ephemeral ports. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
 - Read-only query benchmark latency excludes failed statements, and a phase reports `complete: false` unless every selected stream and repetition finished. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
+- Trino rejects managed transaction isolation levels; workloads must use the `conn` or `none` isolation mode. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
+- Impala rejects bound query parameters with a driver-specific error and accepts literal SQL only. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
+- TPC-DS query 41 factors its manufacturer correlation out of the `OR`, so Impala accepts the query. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
+- TPC-DS refreshes Impala external-table metadata after `create_schema`, so a S3 reload's new files are visible to queries. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
+
+## [6.5.0] - 2026-11-27
+
+### Added
+
+- Go workloads can compose named execution graphs with concurrent phases, readiness dependencies, joined auxiliary work, and scoped cleanup without changing existing immediate steps. ([#300](https://github.com/stroppy-io/stroppy/pull/300))
+- TPC-H offers explicit power, throughput, query-only, qualification, and complete two-run modes with load-derived seeds, refresh-set advancement, retained query output, and validity-gated formula results. ([#300](https://github.com/stroppy-io/stroppy/pull/300))
+- Runs show live step, query, and load activity alongside a best-effort completion percentage, with native progress in telemetry and saved reports. ([#299](https://github.com/stroppy-io/stroppy/pull/299))
+- Paced TPC-C runs report terminal throughput ceilings, actual keying and think waits, per-warehouse rates, and deferred Delivery timing; strict noop runs explicitly identify simulated results. ([#298](https://github.com/stroppy-io/stroppy/pull/298))
+- TPC-C offers an explicit strict terminal model for both variants, separating ten terminals per warehouse from execution workers and recording deferred Delivery outcomes with unaudited qualification diagnostics. ([#296](https://github.com/stroppy-io/stroppy/pull/296))
+- Go workloads can retrieve committed stored-procedure results with `Bench.RoutineRows` without changing existing `Routine` calls. ([#296](https://github.com/stroppy-io/stroppy/pull/296))
+
+### Changed
+
+- Metric recording uses worker-local aggregation to reduce client overhead while preserving local reports and OTLP output. ([#297](https://github.com/stroppy-io/stroppy/pull/297))
+- Updated OpenTelemetry to 1.47.0 without restoring its per-observation SDK recording overhead. ([#297](https://github.com/stroppy-io/stroppy/pull/297))
 
 ## [6.4.3] - 2026-11-24
 

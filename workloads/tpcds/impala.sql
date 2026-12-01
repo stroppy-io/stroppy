@@ -117,7 +117,7 @@ with year_total as (
        ,c_login customer_login
        ,c_email_address customer_email_address
        ,d_year dyear
-       ,sum(((ss_ext_list_price-ss_ext_wholesale_cost-ss_ext_discount_amt)+ss_ext_sales_price)/2) year_total
+       ,sum(cast(((ss_ext_list_price-ss_ext_wholesale_cost-ss_ext_discount_amt)+ss_ext_sales_price) as decimal(38,10))/2) year_total
        ,'s' sale_type
  from customer
      ,store_sales
@@ -141,7 +141,7 @@ with year_total as (
        ,c_login customer_login
        ,c_email_address customer_email_address
        ,d_year dyear
-       ,sum((((cs_ext_list_price-cs_ext_wholesale_cost-cs_ext_discount_amt)+cs_ext_sales_price)/2) ) year_total
+       ,sum(cast(((cs_ext_list_price-cs_ext_wholesale_cost-cs_ext_discount_amt)+cs_ext_sales_price) as decimal(38,10))/2) year_total
        ,'c' sale_type
  from customer
      ,catalog_sales
@@ -165,7 +165,7 @@ union all
        ,c_login customer_login
        ,c_email_address customer_email_address
        ,d_year dyear
-       ,sum((((ws_ext_list_price-ws_ext_wholesale_cost-ws_ext_discount_amt)+ws_ext_sales_price)/2) ) year_total
+       ,sum(cast(((ws_ext_list_price-ws_ext_wholesale_cost-ws_ext_discount_amt)+ws_ext_sales_price) as decimal(38,10))/2) year_total
        ,'w' sale_type
  from customer
      ,web_sales
@@ -1201,7 +1201,7 @@ select  *
  where (case when inv_before > 0
              then cast(inv_after as decimal(38,10)) / inv_before
              else null
-             end) between cast(2.0 as decimal(38,10))/cast(3.0 as decimal(38,10)) and 3.0/2.0
+             end) between cast(2 as decimal(38,10))/3 and 3.0/2.0
  order by w_warehouse_name
          ,i_item_id
  limit 100
@@ -1712,10 +1712,8 @@ with ss as
     and ws1.ca_county = ws3.ca_county
     and ws3.d_qoy = 3
     and ws3.d_year =2000
-    and case when ws1.web_sales > 0 then ws2.web_sales/ws1.web_sales else null end
-       > case when ss1.store_sales > 0 then ss2.store_sales/ss1.store_sales else null end
-    and case when ws2.web_sales > 0 then ws3.web_sales/ws2.web_sales else null end
-       > case when ss2.store_sales > 0 then ss3.store_sales/ss2.store_sales else null end
+    and case when ws1.web_sales > 0 and ss1.store_sales > 0 then ws2.web_sales * ss1.store_sales else null end > case when ss1.store_sales > 0 and ws1.web_sales > 0 then ss2.store_sales * ws1.web_sales else null end
+    and case when ws2.web_sales > 0 and ss2.store_sales > 0 then ws3.web_sales * ss2.store_sales else null end > case when ss2.store_sales > 0 and ws2.web_sales > 0 then ss3.store_sales * ws2.web_sales else null end
  order by ss1.ca_county
 ;
 
@@ -2074,7 +2072,7 @@ select  distinct(i_product_name)
  where i_manufact_id between 738 and 738+40
    and (select count(*) as item_cnt
         from item
-        where (i_manufact = i1.i_manufact and
+        where i_manufact = i1.i_manufact and (
         ((i_category = 'Women' and
         (i_color = 'powder' or i_color = 'khaki') and
         (i_units = 'Ounce' or i_units = 'Oz') and
@@ -2094,8 +2092,7 @@ select  distinct(i_product_name)
         (i_color = 'light' or i_color = 'cornflower') and
         (i_units = 'Box' or i_units = 'Pound') and
         (i_size = 'medium' or i_size = 'extra large')
-        ))) or
-       (i_manufact = i1.i_manufact and
+        )) or
         ((i_category = 'Women' and
         (i_color = 'midnight' or i_color = 'snow') and
         (i_units = 'Pallet' or i_units = 'Gross') and
@@ -2883,12 +2880,12 @@ with ss_items as
  group by i_item_id)
   select  ss_items.item_id
        ,ss_item_rev
-       ,ss_item_rev/((ss_item_rev+cs_item_rev+ws_item_rev)/3) * 100 ss_dev
+       ,cast(ss_item_rev as decimal(38,10))/(cast((ss_item_rev+cs_item_rev+ws_item_rev) as decimal(38,10))/3) * 100 ss_dev
        ,cs_item_rev
-       ,cs_item_rev/((ss_item_rev+cs_item_rev+ws_item_rev)/3) * 100 cs_dev
+       ,cast(cs_item_rev as decimal(38,10))/(cast((ss_item_rev+cs_item_rev+ws_item_rev) as decimal(38,10))/3) * 100 cs_dev
        ,ws_item_rev
-       ,ws_item_rev/((ss_item_rev+cs_item_rev+ws_item_rev)/3) * 100 ws_dev
-       ,(ss_item_rev+cs_item_rev+ws_item_rev)/3 average
+       ,cast(ws_item_rev as decimal(38,10))/(cast((ss_item_rev+cs_item_rev+ws_item_rev) as decimal(38,10))/3) * 100 ws_dev
+       ,cast((ss_item_rev+cs_item_rev+ws_item_rev) as decimal(38,10))/3 average
  from ss_items,cs_items,ws_items
  where ss_items.item_id=cs_items.item_id
    and ss_items.item_id=ws_items.item_id
@@ -4315,7 +4312,7 @@ with sr_items as
        ,cast(cr_item_qty as decimal(38,10))/(sr_item_qty+cr_item_qty+wr_item_qty)/3.0 * 100 cr_dev
        ,wr_item_qty
        ,cast(wr_item_qty as decimal(38,10))/(sr_item_qty+cr_item_qty+wr_item_qty)/3.0 * 100 wr_dev
-       ,(sr_item_qty+cr_item_qty+wr_item_qty)/3.0 average
+       ,cast((sr_item_qty+cr_item_qty+wr_item_qty) as decimal(38,10))/3.0 average
  from sr_items
      ,cr_items
      ,wr_items

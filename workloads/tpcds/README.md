@@ -320,8 +320,12 @@ AWS_ACCESS_KEY_ID=stroppy AWS_SECRET_ACCESS_KEY=stroppy-local-only \
 ```
 
 Impala registers the same Parquet folders as external tables in its Hive
-metastore, so `--steps create_schema,workload` with a `schema.impala.sql`
-asset is supported; the asset points at `s3a://warehouse/tpcds/<table>/data`.
+metastore, so `--steps create_schema,refresh_schema,workload` with a
+`schema.impala.sql` asset is supported; the asset points at
+`s3a://warehouse/tpcds/<table>/data`.
+An ordinary run also runs `refresh_schema` before the workload so a S3 reload's
+new file list is visible; select `--steps refresh_schema,workload` for a
+read-only run against the current metadata.
 See `test/compose.s3-engines.yml` for a local RustFS/Trino/Impala stack.
 Run `test/impala_conf/prepare.sh` first: it extracts the `hadoop-aws` and AWS
 SDK v2 jars the Hive metastore image does not ship.

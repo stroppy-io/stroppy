@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"flag"
 	"fmt"
 	"math"
@@ -22,6 +23,12 @@ import (
 	_ "github.com/beltran/gohive/v2"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	_ "github.com/trinodb/trino-go-client/trino"
+)
+
+var (
+	errPGRequired     = errors.New("-pg is required")
+	errTargetRequired = errors.New("at least one of -trino or -impala is required")
+	errMaxDeltas      = errors.New("-max-deltas must be positive")
 )
 
 const (
@@ -42,6 +49,19 @@ type engine struct {
 
 func main() { os.Exit(run()) }
 
+func validateArgs(pgDSN, trinoDSN, impalaDSN string, maxDeltas int) error {
+	switch {
+	case pgDSN == "":
+		return errPGRequired
+	case trinoDSN == "" && impalaDSN == "":
+		return errTargetRequired
+	case maxDeltas < 1:
+		return errMaxDeltas
+	}
+
+	return nil
+}
+
 func run() int {
 	pgDSN := flag.String("pg", "", "PostgreSQL reference DSN")
 	trinoDSN := flag.String("trino", "", "Trino DSN (empty skips Trino)")
@@ -50,14 +70,8 @@ func run() int {
 
 	flag.Parse()
 
-	if *pgDSN == "" {
-		fmt.Fprintln(os.Stderr, "-pg is required")
-
-		return exitUsage
-	}
-
-	if *maxDeltas < 1 {
-		fmt.Fprintln(os.Stderr, "-max-deltas must be positive")
+	if err := validateArgs(*pgDSN, *trinoDSN, *impalaDSN, *maxDeltas); err != nil {
+		fmt.Fprintln(os.Stderr, err)
 
 		return exitUsage
 	}

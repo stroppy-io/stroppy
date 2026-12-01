@@ -96,11 +96,39 @@ group by rollup(s_state,s_county)
 	if !strings.Contains(got, "case when lochierarchy = 0 then s_state end") {
 		t.Fatalf("order tie-break not rewritten through the output alias: %s", got)
 	}
-	if strings.Contains(got, "case when grouping(s_state)+grouping(s_county) = 0") {
-		finalOrder := got[strings.LastIndex(got, "order by"):]
-		if strings.Contains(finalOrder, "grouping(") {
-			t.Fatalf("grouping() remains in top-level ORDER BY: %s", finalOrder)
-		}
+	finalOrder := got[strings.LastIndex(got, "order by"):]
+	if strings.Contains(finalOrder, "grouping(") {
+		t.Fatalf("grouping() remains in top-level ORDER BY: %s", finalOrder)
+	}
+}
+
+func TestImpalaTransformFactorsQuery41Correlation(t *testing.T) {
+	sql := "where (i_manufact = i1.i_manufact and\n        ((a = 'x' or b = 'y') or\n        (c = 'z'))) or\n" +
+		"       (i_manufact = i1.i_manufact and\n        ((d = 'w')))"
+
+	got := impalaTransform("query41", sql)
+	if strings.Count(got, "i_manufact = i1.i_manufact") != 1 {
+		t.Fatalf("query41 correlation was not factored out: %s", got)
+	}
+	if !strings.Contains(got, "where i_manufact = i1.i_manufact and (") {
+		t.Fatalf("query41 correlation prefix missing: %s", got)
+	}
+}
+
+func TestEngineTransformWidensSmallDivisions(t *testing.T) {
+	q21 := engineTransform("query21", "between 2.0/3.0 and 3.0/2.0")
+	if !strings.Contains(q21, "cast(2 as decimal(38,10))/3") {
+		t.Fatalf("query21 lower bound was not widened: %s", q21)
+	}
+
+	q58 := engineTransform("query58", "ss_item_rev/((ss_item_rev+cs_item_rev+ws_item_rev)/3)")
+	if !strings.Contains(q58, "cast(ss_item_rev as decimal(38,10))") {
+		t.Fatalf("query58 dividend was not widened: %s", q58)
+	}
+
+	q83 := engineTransform("query83", "(sr_item_qty+cr_item_qty+wr_item_qty)/3.0 average")
+	if !strings.Contains(q83, "cast((sr_item_qty+cr_item_qty+wr_item_qty) as decimal(38,10))/3.0 average") {
+		t.Fatalf("query83 average was not widened: %s", q83)
 	}
 }
 

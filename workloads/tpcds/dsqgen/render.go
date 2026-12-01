@@ -173,9 +173,10 @@ func engineTransform(query, sql string) string {
 	sql = numericCastRe.ReplaceAllString(sql, "as decimal(18,2)")
 	sql = addDecimalDividends(query, sql)
 	sql = boostRatioPrecision(query, sql)
+	sql = widenDivisionInputs(query, sql)
 
 	switch query {
-	case "query4", "query11", "query74":
+	case "query4", "query11", "query31", "query74":
 		sql = rewriteGrowthComparisons(sql)
 	}
 
@@ -185,14 +186,13 @@ func engineTransform(query, sql string) string {
 	return aliasDerivedTables(sql)
 }
 
-// growthClauseRe matches one TPC-DS year-over-year growth ratio, and
-// growthPairRe matches the two-ratio comparison that decides a customer's
-// growth rank. Engine decimal division rounds each ratio to the result scale,
-// so 100.49 over 100.00 ties with 100.00 over 100.00. Cross-multiplying the
-// sealed decimal totals preserves the exact order without a division.
+// growthClauseRe matches one TPC-DS growth ratio and growthPairRe matches the
+// two-ratio comparison that decides rank. Engine decimal division rounds each
+// ratio to the result scale, so 100.49 over 100.00 ties with 100.00 over
+// 100.00. Cross-multiplying the sealed totals preserves the exact order.
 var (
-	growthClauseRe = regexp.MustCompile(`(?is)case\s+when\s+([a-z0-9_.]+)\.year_total\s*>\s*0\s+then\s+` +
-		`([a-z0-9_.]+)\.year_total\s*/\s*([a-z0-9_.]+)\.year_total\s+else\s+(null|0\.0)\s+end`)
+	growthClauseRe = regexp.MustCompile(`(?is)case\s+when\s+([a-z0-9_.]+)\.([a-z0-9_]+)\s*>\s*0\s+then\s+` +
+		`([a-z0-9_.]+)\.([a-z0-9_]+)\s*/\s*([a-z0-9_.]+)\.([a-z0-9_]+)\s+else\s+(null|0\.0)\s+end`)
 	growthPairRe = regexp.MustCompile(`(?is)` + growthClauseRe.String() + `\s*>\s*` + growthClauseRe.String())
 )
 
@@ -203,16 +203,14 @@ func rewriteGrowthComparisons(sql string) string {
 			return pair
 		}
 
-		product := func(numerator, denominator, otherDenominator, fallback string) string {
-			return "case when " + denominator + ".year_total > 0 and " + otherDenominator +
-				".year_total > 0 then " + numerator + ".year_total * " + otherDenominator +
-				".year_total else " + fallback + " end"
+		denominator := func(c []string) string { return c[1] + "." + c[2] }
+		numerator := func(c []string) string { return c[3] + "." + c[4] }
+		product := func(c, other []string) string {
+			return "case when " + denominator(c) + " > 0 and " + denominator(other) +
+				" > 0 then " + numerator(c) + " * " + denominator(other) + " else " + c[7] + " end"
 		}
 
-		left := product(clauses[0][2], clauses[0][3], clauses[1][3], clauses[0][4])
-		right := product(clauses[1][2], clauses[1][3], clauses[0][3], clauses[1][4])
-
-		return left + " > " + right
+		return product(clauses[0], clauses[1]) + " > " + product(clauses[1], clauses[0])
 	})
 }
 
@@ -286,10 +284,9 @@ func boostRatioPrecision(query, sql string) string {
 		sql = strings.ReplaceAll(sql,
 			"cast(inv_after as decimal(18,2)) / inv_before",
 			"cast(inv_after as decimal(38,10)) / inv_before")
-		// The filter's constant boundary must keep more than one decimal digit:
-		// 2/3 in fixed-scale decimal rounds to 0.7 and drops valid rows.
-		sql = strings.ReplaceAll(sql, "2.0/3.0",
-			"cast(2.0 as decimal(38,10))/cast(3.0 as decimal(38,10))")
+		// The filter's constant boundary must keep the ratio's fractional scale:
+		// an integer denominator keeps 2/3 exact at the widened scale.
+		sql = strings.ReplaceAll(sql, "2.0/3.0", "cast(2 as decimal(38,10))/3")
 	case "query75":
 		sql = strings.ReplaceAll(sql, "DECIMAL(17,2)", "DECIMAL(38,10)")
 	case "query36":
@@ -306,6 +303,42 @@ func boostRatioPrecision(query, sql string) string {
 			return strings.Replace(m, "sum(ss_sales_price)",
 				"cast(sum(ss_sales_price) as decimal(38,10))", 1)
 		})
+	}
+
+	return sql
+}
+
+// widenDivisionInputs preserves fractional amounts an engine would otherwise
+// round at an intermediate division scale before an enclosing aggregate.
+func widenDivisionInputs(query, sql string) string {
+	switch query {
+	case "query4":
+		sql = strings.ReplaceAll(sql,
+			"sum(((ss_ext_list_price-ss_ext_wholesale_cost-ss_ext_discount_amt)+ss_ext_sales_price)/2)",
+			"sum(cast(((ss_ext_list_price-ss_ext_wholesale_cost-ss_ext_discount_amt)"+
+				"+ss_ext_sales_price) as decimal(38,10))/2)")
+		sql = strings.ReplaceAll(sql,
+			"sum((((cs_ext_list_price-cs_ext_wholesale_cost-cs_ext_discount_amt)+cs_ext_sales_price)/2) )",
+			"sum(cast(((cs_ext_list_price-cs_ext_wholesale_cost-cs_ext_discount_amt)"+
+				"+cs_ext_sales_price) as decimal(38,10))/2)")
+		sql = strings.ReplaceAll(sql,
+			"sum((((ws_ext_list_price-ws_ext_wholesale_cost-ws_ext_discount_amt)+ws_ext_sales_price)/2) )",
+			"sum(cast(((ws_ext_list_price-ws_ext_wholesale_cost-ws_ext_discount_amt)"+
+				"+ws_ext_sales_price) as decimal(38,10))/2)")
+	case "query58":
+		total := "cast((ss_item_rev+cs_item_rev+ws_item_rev) as decimal(38,10))"
+
+		for _, channel := range []string{"ss", "cs", "ws"} {
+			sql = strings.ReplaceAll(sql,
+				channel+"_item_rev/((ss_item_rev+cs_item_rev+ws_item_rev)/3)",
+				"cast("+channel+"_item_rev as decimal(38,10))/("+total+"/3)")
+		}
+
+		sql = strings.ReplaceAll(sql, "(ss_item_rev+cs_item_rev+ws_item_rev)/3 average", total+"/3 average")
+	case "query83":
+		sql = strings.ReplaceAll(sql,
+			"(sr_item_qty+cr_item_qty+wr_item_qty)/3.0 average",
+			"cast((sr_item_qty+cr_item_qty+wr_item_qty) as decimal(38,10))/3.0 average")
 	}
 
 	return sql
@@ -331,6 +364,16 @@ func impalaTransform(query, sql string) string {
 	sql = impalaReturnsIdent.ReplaceAllString(sql, "`returns`")
 	if query == "query90" {
 		sql = impalaAtIdent.ReplaceAllString(sql, "`at`")
+	}
+	if query == "query41" {
+		// Impala rejects a disjunction containing a correlated predicate, so
+		// move the shared manufacturer correlation outside the OR.
+		sql = strings.Replace(sql,
+			"where (i_manufact = i1.i_manufact and\n        ((",
+			"where i_manufact = i1.i_manufact and (\n        ((", 1)
+		sql = strings.Replace(sql,
+			"))) or\n       (i_manufact = i1.i_manufact and\n        ((",
+			")) or\n        ((", 1)
 	}
 	// Impala rejects a union of select blocks directly inside a correlated
 	// subquery and OR-linked exists expressions. Move both channel probes into

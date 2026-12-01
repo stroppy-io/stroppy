@@ -319,6 +319,7 @@ type chunkStats struct {
 type countingFileWriter struct {
 	writer iceio.FileWriter
 	bytes  int64
+	closed bool
 }
 
 func (c *countingFileWriter) Write(p []byte) (int, error) {
@@ -335,7 +336,15 @@ func (c *countingFileWriter) ReadFrom(reader io.Reader) (int64, error) {
 	return n, err
 }
 
-func (c *countingFileWriter) Close() error { return c.writer.Close() }
+func (c *countingFileWriter) Close() error {
+	if c.closed {
+		return nil
+	}
+
+	c.closed = true
+
+	return c.writer.Close()
+}
 
 // writeParquetFiles drains one worker cursor into Parquet files of at most
 // fileRows rows. A worker chunk can span several files because chunk sizes
@@ -500,22 +509,34 @@ func (s *parquetSink) closeFile() error {
 		return nil
 	}
 
+	path := s.path
+	counter := s.counter
+
 	started := time.Now()
 	err := s.writer.Close()
-
 	s.stats.write += time.Since(started)
-	s.stats.bytes += s.counter.bytes
+
+	s.writer = nil
+	s.counter = nil
+	s.path = ""
+	s.rowsInFile = 0
 
 	if err != nil {
+		// Arrow marks the writer closed and skips the backing writer when the
+		// trailer flush fails, so close the object writer directly here.
+		if counter != nil {
+			err = errors.Join(err, counter.Close())
+		}
+
 		return err
 	}
 
-	s.paths = append(s.paths, s.path)
+	if counter != nil {
+		s.stats.bytes += counter.bytes
+	}
+
+	s.paths = append(s.paths, path)
 	s.fileIndex++
-	s.path = ""
-	s.counter = nil
-	s.writer = nil
-	s.rowsInFile = 0
 
 	return nil
 }

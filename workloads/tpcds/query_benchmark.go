@@ -156,14 +156,14 @@ func (w *workload) executeQueryBenchmark(d *bench.Def, wrap func(bench.Action) b
 	w.s3CaptureStep(d, "query_power_s3_before", power)
 
 	power.status = string(d.Execution.WorkerStep("query_power",
-		w.queryInitializer("power", 1, wrap), bench.OncePerWorker(1)).Status)
+		w.queryInitializer("power", wrap), bench.OncePerWorker(1)).Status)
 	w.s3CaptureStep(d, "query_power_s3_after", power)
 
 	throughput := w.queryPerf.addPhase("throughput", w.streams)
 	w.s3CaptureStep(d, "query_throughput_s3_before", throughput)
 
 	throughput.status = string(d.Execution.WorkerStep("query_throughput",
-		w.queryInitializer("throughput", w.streams, wrap), bench.OncePerWorker(w.streams)).Status)
+		w.queryInitializer("throughput", wrap), bench.OncePerWorker(w.streams)).Status)
 	w.s3CaptureStep(d, "query_throughput_s3_after", throughput)
 
 	return d.Execution.Err()
@@ -183,11 +183,12 @@ func (w *workload) s3CaptureStep(d *bench.Def, name string, phase *queryPerfPhas
 	})
 }
 
-func (w *workload) queryInitializer(phase string, workers int, wrap func(bench.Action) bench.Action) bench.WorkerInit {
+func (w *workload) queryInitializer(phase string, wrap func(bench.Action) bench.Action) bench.WorkerInit {
 	return func(ctx context.Context, b *bench.Bench) (bench.Action, error) {
 		stream := 0
-		if workers > 1 {
-			// Stream 0 is the power run; throughput streams are distinct.
+		if phase == "throughput" {
+			// Stream 0 is the power run; throughput streams are distinct, even
+			// when the throughput phase has a single worker.
 			stream = b.Worker() + 1
 		}
 

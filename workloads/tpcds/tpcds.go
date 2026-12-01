@@ -269,6 +269,12 @@ func (w *workload) executeGraph(
 
 	step("create_schema", w.create)
 
+	if w.driver == bench.DriverImpala {
+		// External-table metadata is cached by file path; refresh it after a
+		// tpcds/s3 reload so queries do not open files the reset removed.
+		step("refresh_schema", w.refreshSchema)
+	}
+
 	if queryOnlyDriver(w.driver) {
 		// Keep the SF=1 answer gate available for preloaded datasets through
 		// the same step name the load path registers.
@@ -404,6 +410,16 @@ type schemaSection struct {
 
 func (s schemaSection) Run(ctx context.Context, b *bench.Bench) error {
 	return s.workload.runSection(ctx, b, s.workload.schemaSQL, s.name)
+}
+
+func (w *workload) refreshSchema(ctx context.Context, b *bench.Bench) error {
+	for _, table := range tpcdsTables {
+		if err := b.Exec(ctx, "REFRESH "+table, nil); err != nil {
+			return fmt.Errorf("refresh %s: %w", table, err)
+		}
+	}
+
+	return nil
 }
 
 func (w *workload) load(ctx context.Context, b *bench.Bench) error {

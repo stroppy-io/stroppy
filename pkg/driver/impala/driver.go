@@ -24,7 +24,10 @@ import (
 	"github.com/stroppy-io/stroppy/v6/pkg/driver/stats"
 )
 
-var errUnsupported = errors.New("impala driver: inserts are not supported")
+var (
+	errUnsupported = errors.New("impala driver: inserts are not supported")
+	errBoundArgs   = errors.New("impala driver: bound parameters are not supported; use literal SQL")
+)
 
 func init() {
 	driver.RegisterDriver(config.DriverTypeImpala, func(ctx context.Context, opts driver.Options) (driver.Driver, error) {
@@ -153,12 +156,11 @@ func (c *hiveConn) QueryContext(
 		return nil, stddriver.ErrSkip
 	}
 
-	values := make([]stddriver.Value, len(args))
-	for i := range args {
-		values[i] = args[i].Value
+	if len(args) > 0 {
+		return nil, errBoundArgs
 	}
 
-	return legacy.QueryContext(ctx, query, values)
+	return legacy.QueryContext(ctx, query, nil)
 }
 
 func trimStatement(sqlStr string) string {
