@@ -341,13 +341,27 @@ func rowPairs(want, got [][]string) [][]int {
 
 	for gi := range got {
 		for wi := range want {
-			if compareCells(0, want[wi], got[gi]) == "" {
+			if answerRowsCompatible(got[gi], want[wi]) {
 				compat[gi] = append(compat[gi], wi)
 			}
 		}
 	}
 
 	return compat
+}
+
+func answerRowsCompatible(got, want []string) bool {
+	if len(got) != len(want) {
+		return false
+	}
+
+	for c := range got {
+		if !cellsMatch(got[c], want[c]) {
+			return false
+		}
+	}
+
+	return true
 }
 
 // matchRows finds a maximum bipartite matching between actual and reference rows.
@@ -393,21 +407,6 @@ func allMatched(matched []bool) bool {
 	}
 
 	return true
-}
-
-func compareCells(i int, w, g []string) string {
-	for c := range max(len(w), len(g)) {
-		// Missing cells in one side read as an extra column, not a value mismatch.
-		if c >= len(w) || c >= len(g) {
-			return fmt.Sprintf("row %d: column count %d vs %d", i, len(g), len(w))
-		}
-
-		if !cellsMatch(g[c], w[c]) {
-			return fmt.Sprintf("row %d col %d: got %s want %s", i, c, g[c], w[c])
-		}
-	}
-
-	return ""
 }
 
 func cellsMatch(got, want string) bool {

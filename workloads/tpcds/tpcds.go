@@ -419,6 +419,8 @@ func (w *workload) load(ctx context.Context, b *bench.Bench) error {
 		if _, err = b.Insert(ctx, table, source, bench.LoadWorkers(max(w.loadWorkers, 1))); err != nil {
 			return fmt.Errorf("load %s: %w", table, err)
 		}
+
+		b.Progress(ctx, bench.ProgressUpdate{Activity: table, Unit: "tables", Current: float64(index + 1), Total: &total})
 	}
 
 	return nil

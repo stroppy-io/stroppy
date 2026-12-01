@@ -271,13 +271,28 @@ func queryRowPairs(want, got [][]string) [][]int {
 
 	for gi := range got {
 		for wi := range want {
-			if len(cellDeltas(0, got[gi], want[wi])) == 0 {
+			if rowsCompatible(got[gi], want[wi]) {
 				compat[gi] = append(compat[gi], wi)
 			}
 		}
 	}
 
 	return compat
+}
+
+// rowsCompatible checks one candidate edge without formatting diagnostics.
+func rowsCompatible(got, want []string) bool {
+	if len(got) != len(want) {
+		return false
+	}
+
+	for c := range got {
+		if !cellsMatch(got[c], want[c]) {
+			return false
+		}
+	}
+
+	return true
 }
 
 func queryMatchRows(compat [][]int, wantCount int) (matchWant []int, matchedGot []bool) {
@@ -312,28 +327,6 @@ func queryAugment(compat [][]int, gi int, matchWant []int, seen []bool) bool {
 	}
 
 	return false
-}
-
-// cellDeltas compares the cells of one matched row and returns the first
-// mismatch description (empty if all cells match).
-func cellDeltas(i int, g, w []string) []string {
-	colBudget := max(len(g), len(w))
-	for c := range colBudget {
-		gc, wc := "", ""
-		if c < len(g) {
-			gc = g[c]
-		}
-
-		if c < len(w) {
-			wc = w[c]
-		}
-
-		if !cellsMatch(gc, wc) {
-			return []string{fmt.Sprintf("row %d col %d: got=%s want=%s", i, c, gc, wc)}
-		}
-	}
-
-	return nil
 }
 
 func answerValidationSupported(dt bench.DriverTypeName) bool {
