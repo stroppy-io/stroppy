@@ -205,11 +205,11 @@ func (c *DriverConfig) sessionLimit() int {
 
 			return limit
 		}
-	case DriverMySQL, DriverTiDB:
+	case DriverMySQL, DriverTiDB, DriverTrino, DriverImpala:
 		if c.SQL != nil && c.SQL.MaxOpenConns != nil {
 			return int(*c.SQL.MaxOpenConns)
 		}
-	case DriverPicodata, DriverYDB, DriverNoop, DriverCSV, DriverRecording:
+	case DriverPicodata, DriverYDB, DriverNoop, DriverCSV, DriverRecording, DriverS3:
 		return 0
 	}
 

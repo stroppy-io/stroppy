@@ -121,6 +121,8 @@ func TestStrictDeliveryAcknowledgesBeforeExecution(t *testing.T) {
 
 					return nil
 				})
+				// One worker iteration drains the seeded queue; a wall-clock
+				// duration can expire before the worker starts on a busy host.
 				d.Execution.Step("traffic", w.terminalIteration, bench.OncePerWorker(1))
 				d.Execution.Step("close", func(context.Context, *bench.Bench) error { return m.close() })
 

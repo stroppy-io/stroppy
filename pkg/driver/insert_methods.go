@@ -74,9 +74,15 @@ var insertMethodsByDriver = map[config.DriverType][]InsertMethod{
 	config.DriverTypeCSV: {
 		InsertNative,
 	},
+	config.DriverTypeS3: {
+		InsertNative,
+	},
 	config.DriverTypeRecording: {
 		InsertPlainQuery, InsertPlainBulk, InsertColumnar, InsertNative,
 	},
+	// Query-only object-store engines: no insert path is offered.
+	config.DriverTypeTrino:  {},
+	config.DriverTypeImpala: {},
 }
 
 // InsertCapabilities returns the driver→insert-method matrix ordered by

@@ -139,7 +139,7 @@ the TPC-DS 4.0.0 specification, including its PDF SHA-256. Qualification is not
 an RNG seed: the kit's `dsqgen -QUALIFY` selects ascending query order but does
 not apply Appendix B values. Random query streams remain independently seeded.
 
-`make gen-tpcds-qualification` renders `pg.sql`, `mysql.sql`, and `mariadb.sql` from that manifest
+`make gen-tpcds-qualification` renders `pg.sql`, `mysql.sql`, `mariadb.sql`, `trino.sql`, and `impala.sql` from that manifest
 through the shared dialect transforms, retaining grouped-average rewrites and
 numeric/date portability fixes. Contract tests require the embedded files to
 match this output. Picodata and YDB retain their existing SQL ports with the
@@ -296,3 +296,100 @@ typed config are preferred.
 
 The standalone query-stream generator remains available through
 `make gen-tpcds-streams`.
+
+## Object-store engines
+
+When the default driver is `trino` or `impala`, the workload uses
+`trino.sql`/`impala.sql` and expects tables to already exist. An ordinary query
+run does not drop them; remove tables through the catalog or a `tpcds/s3` reset.
+Load them first with the `tpcds/s3` workload, which writes typed Parquet through
+the S3 driver and commits Iceberg snapshots:
+
+Credentials are read from the AWS default chain (`AWS_ACCESS_KEY_ID`,
+`AWS_SECRET_ACCESS_KEY`, or a profile), not from workload flags:
+
+```bash
+AWS_ACCESS_KEY_ID=stroppy AWS_SECRET_ACCESS_KEY=stroppy-local-only \
+./build/stroppy run tpcds/s3 --catalog-uri http://localhost:8181 \
+  --warehouse s3://warehouse --s3-endpoint http://localhost:19000 \
+  --scale-factor 0.01
+
+./build/stroppy run tpcds -d trino \
+  -D url='http://trino@localhost:8080?catalog=iceberg&schema=tpcds' \
+  --scale-factor 0.01 --steps workload
+```
+
+Impala registers the same Parquet folders as external tables in its Hive
+metastore, so `--steps create_schema,refresh_schema,workload` with a
+`schema.impala.sql` asset is supported; the asset points at
+`s3a://warehouse/tpcds/<table>/data`.
+An ordinary run also runs `refresh_schema` before the workload so a S3 reload's
+new file list is visible; select `--steps refresh_schema,workload` for a
+read-only run against the current metadata.
+See `test/compose.s3-engines.yml` for a local RustFS/Trino/Impala stack.
+Run `test/impala_conf/prepare.sh` first: it extracts the `hadoop-aws` and AWS
+SDK v2 jars the Hive metastore image does not ship.
+
+`--file-rows` controls rows per Parquet file (default 65536); `--load-retries`
+retries a table from a fresh source after a transient S3 error. A reset purges
+only the table's data prefix and validates the catalog, warehouse, namespace,
+and endpoint first. It deletes that prefix only when the catalog still owns the
+table; if the catalog has no table there, a non-empty prefix is refused so a
+shared warehouse is never purged. If a reset drops the catalog table but its
+purge then fails, remove the remaining prefix with an S3 client before retrying:
+the next run cannot prove that the prefix belongs to it. Selecting `load_data`
+without `create_tables` requires an explicit `--reset=false` to append to the
+existing tables; otherwise the run is refused rather than silently duplicating
+the generated set. A failed insert or append clears just that attempt's upload;
+an ambiguous catalog commit leaves its files intact.
+
+The fixture fronts RustFS with `s3proxy`, a transparent reverse proxy that
+records request counts, bytes, status codes, and latency. The S3 API is at
+`http://localhost:19000`; the proxy stats are at
+`http://localhost:19001/stats` (`POST /reset` clears them). Stroppy, the Iceberg
+catalog, Trino, and Impala all use the proxy.
+
+A second, comparable local backend is SeaweedFS 3.93:
+`test/compose.s3-seaweed.yml` uses `weed server` with signed S3 credentials
+generated from `STROPPY_S3_ACCESS_KEY` and `STROPPY_S3_SECRET_KEY`, the same
+proxy, and the same Trino catalog. It uses the same host ports, so run the two
+stacks sequentially. Its catalog disables
+the AWS SDK checksum trailers with `AWS_REQUEST_CHECKSUM_CALCULATION=when_required`;
+SeaweedFS rejects the trailer-framed metadata uploads otherwise.
+
+## Read-only query benchmark
+
+`--query-benchmark` measures query latency and rate against preloaded tables
+without dropping, creating, or loading anything. It registers `validate_answers`
+(SF=1 only), `query_warmup` when `--query-warmup` is set, `query_power` on
+stream 0, and `query_throughput` on streams 1..N. `--streams` defaults to 4 in
+this mode; `--query-repetitions` repeats each stream, and `--cache-state cold|warm`
+records the engine cache state in the report. `--dataset-id` links the numbers to
+a manifest produced by `tpcds/s3`. The report contains per-query median/p95/max
+latency and phase statement rates, not a TPC-DS score.
+
+```bash
+./build/stroppy run tpcds -d trino \
+  -D url='http://trino@localhost:8080?catalog=iceberg&schema=tpcds' \
+  --query-benchmark=true --streams 4 --query-repetitions 2 --cache-state warm \
+  --dataset-id sf1 --s3-metrics-url http://localhost:19001/stats \
+  --report-file /tmp/trino-query.json
+
+# Skip the SF=1 answer validation when only timings are wanted.
+./build/stroppy run tpcds -d impala \
+  -D url='impala://localhost:21050?auth=NOSASL' \
+  --query-benchmark=true --query-warmup=true --steps query_warmup,query_power,query_throughput \
+  --streams 4 --cache-state warm --report-file /tmp/impala-query.json
+```
+
+Compare saved reports without touching any database:
+
+```bash
+go run ./test/verify/tpcds_perf \
+  -report pg=/tmp/pg-query.json -report trino=/tmp/trino-query.json \
+  -report impala=/tmp/impala-query.json
+```
+
+Add `-per-query` for median/p95 latency per statement and `-format markdown`
+for a table suitable for reports. The same reports carry the S3 proxy counters
+when the fixture proxy is used.

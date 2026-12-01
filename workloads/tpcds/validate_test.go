@@ -32,6 +32,36 @@ func TestValidationReportUsesPublicStatuses(t *testing.T) {
 	}
 }
 
+func TestCompareQueryMatchesRowsWithinTolerance(t *testing.T) {
+	got := [][]string{{"1.003", "A"}, {"1.000", "B"}}
+	want := answerBlock{Rows: [][]string{{"1.001", "A"}, {"1.002", "B"}}}
+
+	result := compareQuery("q", got, want)
+	if result.status != "ok" {
+		t.Fatalf("status = %q, deltas = %v", result.status, result.deltas)
+	}
+}
+
+func TestCompareQueryFindsCompleteBipartiteMatching(t *testing.T) {
+	got := [][]string{{"1", "1.009"}, {"1.009", "1"}}
+	want := answerBlock{Rows: [][]string{{"1", "1"}, {"1", "1.018"}}}
+
+	result := compareQuery("q", got, want)
+	if result.status != "ok" {
+		t.Fatalf("status = %q, deltas = %v", result.status, result.deltas)
+	}
+}
+
+func TestCompareQueryRejectsUnmatchedRows(t *testing.T) {
+	got := [][]string{{"1.003", "A"}}
+	want := answerBlock{Rows: [][]string{{"1.001", "A"}, {"1.002", "B"}}}
+
+	result := compareQuery("q", got, want)
+	if result.status != "diff" {
+		t.Fatalf("status = %q, deltas = %v", result.status, result.deltas)
+	}
+}
+
 func TestCompatibleDriversDeclareAnswerValidation(t *testing.T) {
 	catalog, err := bench.NewCatalog(Test)
 	if err != nil {
@@ -63,6 +93,8 @@ func TestCompatibleDriversDeclareAnswerValidation(t *testing.T) {
 	}
 
 	if validationIsolation(bench.DriverYDB) != bench.IsoConn ||
+		validationIsolation(bench.DriverTrino) != bench.IsoConn ||
+		validationIsolation(bench.DriverImpala) != bench.IsoConn ||
 		validationIsolation(bench.DriverTiDB) != bench.IsoReadCommitted {
 		t.Fatal("validation execution policy does not match backend")
 	}
@@ -113,5 +145,27 @@ func TestAllSkippedValidationIsSkipped(t *testing.T) {
 	report := newValidationReport([]compareResult{{query: "q1", status: "skip", reason: "missing"}})
 	if report.Status != "skipped" {
 		t.Fatalf("status = %q, want skipped", report.Status)
+	}
+}
+
+func TestAnswerValidationSupportsObjectStoreEngines(t *testing.T) {
+	for _, dt := range []bench.DriverTypeName{bench.DriverTrino, bench.DriverImpala} {
+		if !answerValidationSupported(dt) {
+			t.Fatalf("answer validation not supported for %s", dt)
+		}
+	}
+
+	if answerValidationSupported(bench.DriverNoop) {
+		t.Fatal("answer validation must remain unsupported for noop")
+	}
+}
+
+func TestRowKeySeparatesColumnsAndNormalizesNumbers(t *testing.T) {
+	if rowKey([]string{"1", "23"}) == rowKey([]string{"12", "3"}) {
+		t.Fatal("row keys collide across a shifted column boundary")
+	}
+
+	if rowKey([]string{"100", "1.0"}) != rowKey([]string{"100", "1.00"}) {
+		t.Fatal("numeric trailing zeros change the row key")
 	}
 }

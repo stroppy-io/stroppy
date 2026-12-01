@@ -39,6 +39,12 @@ func dialectFiles(dt bench.DriverTypeName, gp bool, schemaOverride, queryOverrid
 	return schema, queries
 }
 
+// queryOnlyDriver reports whether the engine accepts queries but no inserts.
+// Their tables are created and loaded by tpcds/s3, not by the work load.
+func queryOnlyDriver(dt bench.DriverTypeName) bool {
+	return dt == bench.DriverTrino || dt == bench.DriverImpala
+}
+
 func driverFiles(dt bench.DriverTypeName) (schema, queries string) {
 	switch dt {
 	case bench.DriverMySQL, bench.DriverTiDB:
@@ -47,6 +53,12 @@ func driverFiles(dt bench.DriverTypeName) (schema, queries string) {
 		schema, queries = "schema.pico.sql", "pico.sql"
 	case bench.DriverYDB:
 		schema, queries = "schema.ydb.sql", "ydb.sql"
+	case bench.DriverTrino:
+		// Trino reads the Iceberg REST catalog created by tpcds/s3. The pg schema
+		// asset is only carried for preflight loading; schema steps are no-ops.
+		schema, queries = "schema.pg.sql", "trino.sql"
+	case bench.DriverImpala:
+		schema, queries = "schema.impala.sql", "impala.sql"
 	default:
 		schema, queries = "schema.pg.sql", "pg.sql"
 	}

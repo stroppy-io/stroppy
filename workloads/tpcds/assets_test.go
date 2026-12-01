@@ -57,6 +57,7 @@ func TestYDBQuery69UsesSemiAndAntiJoins(t *testing.T) {
 func TestQualificationAssetsMatchGenerator(t *testing.T) {
 	for name, dialect := range map[string]dsqgen.Dialect{
 		"pg.sql": dsqgen.Postgres, "mysql.sql": dsqgen.MySQL, "mariadb.sql": dsqgen.MariaDB,
+		"trino.sql": dsqgen.Trino, "impala.sql": dsqgen.Impala,
 	} {
 		result, err := dsqgen.Qualification(dialect)
 		if err != nil {
@@ -112,24 +113,36 @@ func TestEmbeddedAssetContract(t *testing.T) {
 		"mariadb.sql",
 		"pico.sql",
 		"ydb.sql",
+		"trino.sql",
+		"impala.sql",
 		"schema.pg.sql",
 		"schema.gp.sql",
 		"schema.mysql.sql",
 		"schema.pico.sql",
 		"schema.ydb.sql",
+		"schema.impala.sql",
 	}
 	workloadtest.Files(t, files, assets...)
 
 	schemas := map[string][]string{
-		"schema.pg.sql":    {"create_schema", "create_indexes"},
-		"schema.gp.sql":    {"create_schema"},
-		"schema.mysql.sql": {"create_schema", "create_indexes"},
-		"schema.pico.sql":  {"drop_schema", "create_schema", "create_indexes"},
-		"schema.ydb.sql":   {"drop_schema", "create_schema", "create_schema_column", "create_indexes"},
+		"schema.pg.sql":     {"create_schema", "create_indexes"},
+		"schema.gp.sql":     {"create_schema"},
+		"schema.mysql.sql":  {"create_schema", "create_indexes"},
+		"schema.pico.sql":   {"drop_schema", "create_schema", "create_indexes"},
+		"schema.ydb.sql":    {"drop_schema", "create_schema", "create_schema_column", "create_indexes"},
+		"schema.impala.sql": {"drop_schema", "create_schema"},
 	}
 	for name, sections := range schemas {
 		t.Run(name, func(t *testing.T) {
-			workloadtest.SQL(t, files, name, sections, nil)
+			var named []workloadtest.Query
+			if name == "schema.impala.sql" {
+				named = []workloadtest.Query{
+					{Section: "drop_schema", Name: "drop_store_sales"},
+					{Section: "create_schema", Name: "store_sales"},
+				}
+			}
+
+			workloadtest.SQL(t, files, name, sections, named)
 		})
 	}
 
@@ -145,7 +158,7 @@ func TestEmbeddedAssetContract(t *testing.T) {
 		86: true,
 	})
 
-	for _, name := range []string{"pg.sql", "mysql.sql", "mariadb.sql", "pico.sql", "ydb.sql"} {
+	for _, name := range []string{"pg.sql", "mysql.sql", "mariadb.sql", "pico.sql", "ydb.sql", "trino.sql", "impala.sql"} {
 		t.Run(name, func(t *testing.T) {
 			required := queries
 			if name == "pico.sql" {

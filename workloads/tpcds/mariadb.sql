@@ -702,8 +702,8 @@ select  i_item_id
       ,i_class
       ,i_current_price
       ,sum(ws_ext_sales_price) as itemrevenue
-      ,sum(ws_ext_sales_price)*100/sum(sum(ws_ext_sales_price)) over
-          (partition by i_class) as revenueratio
+      ,sum(ws_ext_sales_price)*100/nullif(sum(sum(ws_ext_sales_price)) over
+          (partition by i_class),0) as revenueratio
 from
     web_sales
         ,item
@@ -1155,8 +1155,8 @@ select  i_item_id
        ,i_class
        ,i_current_price
        ,sum(cs_ext_sales_price) as itemrevenue
-       ,sum(cs_ext_sales_price)*100/sum(sum(cs_ext_sales_price)) over
-           (partition by i_class) as revenueratio
+       ,sum(cs_ext_sales_price)*100/nullif(sum(sum(cs_ext_sales_price)) over
+           (partition by i_class),0) as revenueratio
  from    catalog_sales
      ,item
      ,date_dim
@@ -4932,8 +4932,8 @@ select i_item_id
       ,i_class
       ,i_current_price
       ,sum(ss_ext_sales_price) as itemrevenue
-      ,sum(ss_ext_sales_price)*100/sum(sum(ss_ext_sales_price)) over
-          (partition by i_class) as revenueratio
+      ,sum(ss_ext_sales_price)*100/nullif(sum(sum(ss_ext_sales_price)) over
+          (partition by i_class),0) as revenueratio
 from
     store_sales
         ,item

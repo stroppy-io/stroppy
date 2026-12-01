@@ -17,11 +17,12 @@ import (
 	"github.com/stroppy-io/stroppy/v6/pkg/report"
 )
 
-// The SF=1 answer comparator treats results as multisets. Rows are sorted by a
-// rounded key before a positional compare, so legitimate row-ordering
-// differences (NULLS FIRST vs LAST, tie order) never read as mismatches. Numeric cells
-// compare within a small tolerance; everything else compares exact. Best-effort: deltas
-// are logged, not thrown. Every supported SQL port uses the same qualification answers.
+// The SF=1 answer comparator treats results as multisets: every actual row
+// matches a distinct expected row within numeric tolerance, so row-ordering
+// differences (NULLS FIRST vs LAST, tie order) never read as mismatches. Numeric
+// cells compare within a small tolerance; everything else compares exact.
+// Best-effort: deltas are logged, not thrown. Every supported SQL port uses the
+// same qualification answers.
 
 type answerBlock struct {
 	Columns []string   `json:"columns"`
@@ -117,19 +118,21 @@ func cellsMatch(got, want string) bool {
 	return abs/math.Max(math.Abs(wN), 1) <= toleranceRel
 }
 
-// rowKey is the sort key for a row: numbers rounded to 2dp so near-equal rows group.
+// rowKey is the sort key for a row. Numeric cells normalize to a canonical
+// shortest form so trailing zeros do not split equal rows, and a NUL separator
+// ensures different column combinations cannot collide.
 func rowKey(cells []string) string {
 	parts := make([]string, len(cells))
 	for i, c := range cells {
 		if isNumeric(c) {
 			f, _ := strconv.ParseFloat(c, 64)
-			parts[i] = strconv.FormatFloat(f, 'f', 2, 64)
+			parts[i] = strconv.FormatFloat(f, 'g', -1, 64)
 		} else {
 			parts[i] = c
 		}
 	}
 
-	return strings.Join(parts, "")
+	return strings.Join(parts, "\x00")
 }
 
 func sortedRows(raw [][]any) [][]string {
@@ -230,31 +233,29 @@ func (w *workload) validationContribution(snapshot bench.ReportContext) (bench.R
 func compareQuery(query string, got [][]string, want answerBlock) compareResult {
 	wantRows := sortedWant(want.Rows)
 
+	// Match within tolerance instead of by a rounded sort key: two rows that
+	// differ only in numeric formatting must pair regardless of order. A greedy
+	// first match can strand a later row when an early row matches several
+	// references, so use augmenting paths to find a complete pairing.
+	compat := queryRowPairs(wantRows, got)
+	matchWant, matchedGot := queryMatchRows(compat, len(wantRows))
+
 	var deltas []string
 
-	budget := max(len(got), len(wantRows))
-	for i := range budget {
-		var g, w []string
-		if i < len(got) {
-			g = got[i]
+	for gi := range got {
+		if matchedGot[gi] || len(deltas) >= maxDeltas {
+			continue
 		}
 
-		if i < len(wantRows) {
-			w = wantRows[i]
+		deltas = append(deltas, fmt.Sprintf("extra, got=%v", got[gi]))
+	}
+
+	for wi := range wantRows {
+		if matchWant[wi] >= 0 || len(deltas) >= maxDeltas {
+			continue
 		}
 
-		switch {
-		case g == nil:
-			deltas = append(deltas, fmt.Sprintf("row %d: missing, want=%v", i, w))
-		case w == nil:
-			deltas = append(deltas, fmt.Sprintf("row %d: extra, got=%v", i, g))
-		default:
-			deltas = append(deltas, cellDeltas(i, g, w)...)
-		}
-
-		if len(deltas) >= maxDeltas {
-			break
-		}
+		deltas = append(deltas, fmt.Sprintf("missing, want=%v", wantRows[wi]))
 	}
 
 	status := "ok"
@@ -265,31 +266,73 @@ func compareQuery(query string, got [][]string, want answerBlock) compareResult 
 	return compareResult{query: query, status: status, gotRows: len(got), wantRows: len(wantRows), deltas: deltas}
 }
 
-// cellDeltas compares the cells of one matched row and returns the first
-// mismatch description (empty if all cells match).
-func cellDeltas(i int, g, w []string) []string {
-	colBudget := max(len(g), len(w))
-	for c := range colBudget {
-		gc, wc := "", ""
-		if c < len(g) {
-			gc = g[c]
-		}
+func queryRowPairs(want, got [][]string) [][]int {
+	compat := make([][]int, len(got))
 
-		if c < len(w) {
-			wc = w[c]
-		}
-
-		if !cellsMatch(gc, wc) {
-			return []string{fmt.Sprintf("row %d col %d: got=%s want=%s", i, c, gc, wc)}
+	for gi := range got {
+		for wi := range want {
+			if rowsCompatible(got[gi], want[wi]) {
+				compat[gi] = append(compat[gi], wi)
+			}
 		}
 	}
 
-	return nil
+	return compat
+}
+
+// rowsCompatible checks one candidate edge without formatting diagnostics.
+func rowsCompatible(got, want []string) bool {
+	if len(got) != len(want) {
+		return false
+	}
+
+	for c := range got {
+		if !cellsMatch(got[c], want[c]) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func queryMatchRows(compat [][]int, wantCount int) (matchWant []int, matchedGot []bool) {
+	matchWant = make([]int, wantCount)
+	for i := range matchWant {
+		matchWant[i] = -1
+	}
+
+	matchedGot = make([]bool, len(compat))
+
+	for gi := range compat {
+		seen := make([]bool, wantCount)
+		matchedGot[gi] = queryAugment(compat, gi, matchWant, seen)
+	}
+
+	return matchWant, matchedGot
+}
+
+func queryAugment(compat [][]int, gi int, matchWant []int, seen []bool) bool {
+	for _, wi := range compat[gi] {
+		if seen[wi] {
+			continue
+		}
+
+		seen[wi] = true
+
+		if matchWant[wi] < 0 || queryAugment(compat, matchWant[wi], matchWant, seen) {
+			matchWant[wi] = gi
+
+			return true
+		}
+	}
+
+	return false
 }
 
 func answerValidationSupported(dt bench.DriverTypeName) bool {
 	switch dt {
-	case bench.DriverPostgres, bench.DriverMySQL, bench.DriverTiDB, bench.DriverYugabyte, bench.DriverYDB:
+	case bench.DriverPostgres, bench.DriverMySQL, bench.DriverTiDB, bench.DriverYugabyte, bench.DriverYDB,
+		bench.DriverTrino, bench.DriverImpala:
 		return true
 	default:
 		return false
@@ -297,12 +340,14 @@ func answerValidationSupported(dt bench.DriverTypeName) bool {
 }
 
 func validationIsolation(dt bench.DriverTypeName) bench.TxIsolationName {
-	if dt == bench.DriverYDB {
-		// YQL query bodies are complete requests; a pinned connection avoids imposing SQL isolation on them.
+	switch dt {
+	case bench.DriverYDB, bench.DriverTrino, bench.DriverImpala:
+		// YQL requests are complete and the query engines have no managed
+		// transactions; a connection-only transaction is enough.
 		return bench.IsoConn
+	default:
+		return bench.IsoReadCommitted
 	}
-
-	return bench.IsoReadCommitted
 }
 
 // Per-query transactions pin planner/session settings without letting one query

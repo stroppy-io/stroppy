@@ -62,6 +62,7 @@ linter_fix: # Start linter with possible fixes (NEVER run casually — rewrites 
 
 tests: # Run tests with coverage; pass TEST_FLAGS=-short for the CI-sized suite
 	go test -race $(TEST_FLAGS) ./... -coverprofile=coverage.out
+	cd test/s3proxy && go test -race $(TEST_FLAGS) ./...
 
 .PHONY: modulecompat
 modulecompat: # Run full external-module and author-tooling release checks
@@ -133,16 +134,22 @@ gen-tpcds-json: # Regenerate workloads/tpcds/distributions.json from upstream .d
 	go run ./cmd/dstparse -in $(TPCDS_TOOLS_DIR) -out workloads/tpcds/distributions.json
 
 .PHONY: gen-tpcds-qualification
-gen-tpcds-qualification: # Regenerate baked PostgreSQL, MySQL, and MariaDB qualification queries
+gen-tpcds-qualification: # Regenerate baked PostgreSQL, MySQL, MariaDB, Trino, and Impala qualification queries
 	go run ./workloads/tpcds/dsqgen/cmd/dsqgen -qualify -dialect postgres -out workloads/tpcds
 	go run ./workloads/tpcds/dsqgen/cmd/dsqgen -qualify -dialect mysql -out workloads/tpcds
 	go run ./workloads/tpcds/dsqgen/cmd/dsqgen -qualify -dialect mariadb -out workloads/tpcds
+	go run ./workloads/tpcds/dsqgen/cmd/dsqgen -qualify -dialect trino -out workloads/tpcds
+	go run ./workloads/tpcds/dsqgen/cmd/dsqgen -qualify -dialect impala -out workloads/tpcds
 
 gen-tpcds-streams: # Generate TPC-DS query streams (DIALECT, SCALE, SEED, STREAMS, OUT)
 	go run ./workloads/tpcds/dsqgen/cmd/dsqgen \
 		-dialect $(or $(DIALECT),postgres) -scale $(or $(SCALE),1) \
 		-seed $(or $(SEED),19620718) -streams $(or $(STREAMS),1) \
 		-out $(or $(OUT),./tpcds-streams)
+
+.PHONY: tpcds-compare
+tpcds-compare: # Compare read-only TPC-DS query reports (REPORTS="-report pg=... -report trino=...")
+	go run ./test/verify/tpcds_perf $(REPORTS)
 
 gen-tpch-json: # Regenerate workloads/tpch/distributions.json and answers_sf1.json from upstream files
 	@if [ -z "$(TPCH_DISTS)" ]; then \

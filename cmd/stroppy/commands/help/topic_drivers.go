@@ -46,6 +46,14 @@ DRIVER PRESETS (-d / --driver)
              url=root:@tcp(localhost:4000)/test
              TiDB, over the mysql driver
 
+    trino    driverType=trino
+             url=http://trino@localhost:8080?catalog=iceberg&schema=tpcds
+             HTTP query engine; reads Iceberg tables over S3 (query-only)
+
+    impala   driverType=impala
+             url=impala://localhost:21050?auth=NOSASL
+             HiveServer2 query engine; reads Parquet/Iceberg tables on S3
+
   An engine that speaks another's protocol gets its own name because what differs
   is not the wire but the defaults: which SQL asset a workload selects, and which
   transaction isolation it can honor.
@@ -110,7 +118,8 @@ DRIVER OPTIONS (-D / --driver-opt)
 
     url                    string    Database connection URL
     driverType             string    postgres | mysql | picodata | ydb |
-                                     crdb | yugabyte | tidb | noop | csv
+                                     crdb | yugabyte | tidb | noop | csv |
+                                     s3 | trino | impala
     bulkSize               int       Rows per bulk INSERT (default: 2500)
     insertProgress.enabled bool      Enable load progress watcher
     insertProgress.interval duration Progress log/metric cadence (default: 10s)

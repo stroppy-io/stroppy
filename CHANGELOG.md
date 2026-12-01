@@ -10,6 +10,41 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 
 ## [Unreleased]
 
+### Added
+
+- The `simple-s3` workload loads generated rows as Parquet into S3-compatible storage, publishes an Iceberg snapshot through a REST catalog, and verifies the stored rows. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
+- The `tpcds/s3` workload loads all 24 TPC-DS tables as typed Parquet into an S3-hosted Iceberg REST catalog, ready for Trino or Impala to query. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
+- The `trino` and `impala` drivers run TPC-DS query workloads over S3-backed Iceberg/Parquet catalogs, with engine-specific query assets. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
+- TPC-DS can measure read-only power and throughput runs on preloaded tables with `--query-benchmark`, reporting per-query latency, statement rates, cache state, and dataset identity without a TPC-DS score. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
+- The local S3 engine fixture routes store traffic through a logging proxy, and the query benchmark can attach per-phase request, byte, and latency counters with `--s3-metrics-url`. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
+- Saved read-only TPC-DS query reports can be compared by engine with `test/verify/tpcds_perf` or `make tpcds-compare`. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
+
+### Changed
+
+- `tpcds/s3` writes larger Parquet files by default, reports generated/uploaded bytes and timing in the dataset report, and retries transient S3 failures from a fresh source. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
+
+### Fixed
+
+- Read-only TPC-DS query benchmarks run through the workload driver and read every result row, so Trino and Impala timings include full query execution and late errors. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
+- `tpcds/s3 --file-rows` sets rows per Parquet file; a failed insert or append clears only that attempt's upload, while committed and ambiguous snapshots and earlier files are left intact. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
+- `tpcds/s3` rejects non-S3 warehouse targets, including trailing `?` and `#`, before dropping or purging tables, and strips URL credentials from its dataset report. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
+- `tpcds/s3` reset purges previous Parquet data only when the catalog still owns the table, and refuses a non-empty unowned prefix so a shared warehouse is not deleted. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
+- TPC-DS encoded offline answers are checked on Trino and Impala as well as the built-in SQL drivers when the SF=1 dataset is already loaded. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
+- TPC-DS queries 12, 20, and 98 return null instead of failing with division by zero when a generated revenue group is empty. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
+- TPC-DS grouping queries 36, 70, and 86 run on Trino and Impala by ordering over selected output aliases instead of grouping expressions. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
+- TPC-DS queries that divide integer quantities or average decimal sales use wider decimal inputs and cross-products, so Trino and Impala keep the specification's fractional answers and growth ranking. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
+- `tpcds/s3` no longer contacts the catalog while a workload is described, so `stroppy probe` works offline. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
+- Trino and Impala query runs never execute `drop_schema`, Impala can register missing external tables with `create_schema`, and S3 credentials come from the AWS default chain instead of workload parameters. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
+- TPC-DS answer validation matches rows as complete tolerance-aware multisets, and saved-report comparisons mark phases that did not finish every repetition. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
+- The Impala driver defaults to NOSASL authentication when the URL omits `auth`, and query timeouts and cancellation now reach the active Hive operation. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
+- The local S3 proxy reuses upstream connections, so larger TPC-DS query runs no longer exhaust ephemeral ports. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
+- Read-only query benchmark latency excludes failed statements, and a phase reports `complete: false` unless every selected stream and repetition finished. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
+- Trino rejects managed transaction isolation levels; workloads must use the `conn` or `none` isolation mode. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
+- Impala rejects bound query parameters with a driver-specific error and accepts literal SQL only. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
+- TPC-DS query 41 factors its manufacturer correlation out of the `OR`, so Impala accepts the query. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
+- TPC-DS refreshes Impala external-table metadata after `create_schema`, so a S3 reload's new files are visible to queries. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
+- `tpcds/s3` refuses `load_data` without `create_tables` unless `--reset=false` explicitly requests append, preventing duplicate generated rows. ([#304](https://github.com/stroppy-io/stroppy/pull/304))
+
 ## [6.5.0] - 2026-11-27
 
 ### Added

@@ -15,16 +15,10 @@ func TestInsertMethodsCoverAllDriverTypes(t *testing.T) {
 	t.Parallel()
 
 	for _, driverType := range config.DriverTypeValues() {
-		methods, ok := insertMethodsByDriver[driverType]
-		if !ok {
+		if _, ok := insertMethodsByDriver[driverType]; !ok {
 			t.Errorf("driver type %s has no insert-method capability row", driverType)
-
-			continue
 		}
-
-		if len(methods) == 0 {
-			t.Errorf("driver type %s declares an empty insert-method list", driverType)
-		}
+		// An empty list is a valid capability: query-only engines accept no inserts.
 	}
 }
 
