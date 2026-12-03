@@ -182,7 +182,12 @@ func (r *cancelRows) ReadAll(limit int) [][]any {
 
 	return result
 }
-func (r *cancelRows) Err() error { return r.rows.Err() }
+
+func (r *cancelRows) Err() error {
+	defer r.release()
+
+	return r.rows.Err()
+}
 
 func (r *cancelRows) Next() bool {
 	if r.rows.Next() {
@@ -195,7 +200,7 @@ func (r *cancelRows) Next() bool {
 }
 
 func (r *cancelRows) Close() error {
-	r.release()
+	defer r.release()
 
 	return r.rows.Close()
 }
