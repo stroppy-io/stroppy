@@ -433,6 +433,13 @@ func (w *s3Workload) createTables(ctx context.Context, b *bench.Bench) error {
 		w.tables = append(w.tables, entry)
 	}
 
+	if w.reset {
+		err := w.catalog.DropTable(ctx, table.Identifier{w.namespace, "stroppy_tpcds_refresh"})
+		if err != nil && !errors.Is(err, catalog.ErrNoSuchTable) {
+			return fmt.Errorf("reset maintenance marker: %w", err)
+		}
+	}
+
 	b.Log.Info("TPC-DS Iceberg tables created", "namespace", w.namespace, "tables", len(w.tables))
 
 	return nil

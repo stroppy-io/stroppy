@@ -188,9 +188,13 @@ func TestEngineBenchmarkContinuationAccepted(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		_, err = catalog.Resolve("tpcds", bench.ParamInputs{CLI: map[string]string{
-			"benchmark": "true", "streams": "4", "refresh-set": "2",
-		}}, map[string]bench.DriverConfig{"": {Kind: driver}})
+		_, err = catalog.ResolveRun("tpcds", bench.RunOptions{
+			Params: bench.ParamInputs{CLI: map[string]string{
+				"benchmark": "true", "streams": "4", "refresh-set": "2",
+			}},
+			Drivers: map[string]bench.DriverConfig{"": {Kind: driver}},
+			Steps:   []string{"generate_maintenance", "prepare_maintenance", "maintenance_1", "maintenance_2"},
+		})
 		if err != nil {
 			t.Fatalf("%s continuation: %v", driver, err)
 		}

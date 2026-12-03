@@ -38,15 +38,19 @@ func TestTrimStatement(t *testing.T) {
 
 func TestReturnsRows(t *testing.T) {
 	cases := map[string]bool{
-		"select 1":                      true,
-		"SELECT\n 1":                    true,
-		"-- comment\nselect 1":          true,
-		"with x as (select 1) select 1": true,
-		"values (1)":                    true,
-		"show tables":                   true,
-		"INSERT INTO t VALUES (1)":      false,
-		"create table t (a int)":        false,
-		"":                              false,
+		"select 1":                                  true,
+		"SELECT\n 1":                                true,
+		"-- comment\nselect 1":                      true,
+		"/* diagnostic */ SELECT 1":                 true,
+		"/* a */ -- b\n /* c */SELECT 1":            true,
+		"/* diagnostic */ INSERT INTO t VALUES (1)": false,
+		"/* unfinished":                             false,
+		"with x as (select 1) select 1":             true,
+		"values (1)":                                true,
+		"show tables":                               true,
+		"INSERT INTO t VALUES (1)":                  false,
+		"create table t (a int)":                    false,
+		"":                                          false,
 	}
 
 	for sql, want := range cases {

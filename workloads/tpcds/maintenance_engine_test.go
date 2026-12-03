@@ -1,0 +1,206 @@
+package tpcds
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	iceio "github.com/apache/iceberg-go/io"
+	"github.com/stretchr/testify/require"
+
+	"github.com/stroppy-io/stroppy/v6/pkg/bench"
+	"github.com/stroppy-io/stroppy/v6/pkg/bench/testkit"
+	"github.com/stroppy-io/stroppy/v6/pkg/record"
+)
+
+func TestImpalaBenchmarkCapacityFailsBeforeSetup(t *testing.T) {
+	_, err := bench.RunTest(t.Context(), Test, bench.RunOptions{
+		Params: bench.ParamInputs{CLI: map[string]string{"benchmark": "true", "streams": "4"}},
+		Drivers: map[string]bench.DriverConfig{"": {
+			Kind: bench.DriverImpala, SQL: &bench.SQLConfig{MaxOpenConns: new(int32(2))},
+		}},
+	})
+	require.ErrorIs(t, err, bench.ErrSessionCapacity)
+}
+
+func TestEngineStagingUsesAWSCredentialChain(t *testing.T) {
+	t.Setenv("AWS_ACCESS_KEY_ID", "temporary-key")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "temporary-secret")
+	t.Setenv("AWS_SESSION_TOKEN", "temporary-token")
+	t.Setenv("AWS_REGION", "region-primary")
+	t.Setenv("AWS_DEFAULT_REGION", "region-fallback")
+	t.Setenv("STROPPY_S3_ENDPOINT", "http://localhost:19000")
+	require.Equal(t, map[string]string{iceio.S3EndpointURL: "http://localhost:19000"}, engineStagingProperties())
+}
+
+func TestEngineMaintenanceKeepsExistingMarker(t *testing.T) {
+	recorder := &record.Recorder{}
+	recorder.Reply(engineMaintenanceReadState, record.Response{Rows: [][]any{{"1", int64(2), int64(0)}}})
+
+	work := &workload{driver: bench.DriverTrino, scaleFactor: 1, benchmark: &benchmarkState{FirstSet: 1}}
+	test := bench.Test{Name: "marker", Define: func(d *bench.Def) error {
+		d.Execution.Step("prepare", work.initializeEngineMaintenance)
+
+		return d.Execution.Err()
+	}}
+	_, err := testkit.Record(t.Context(), test, recorder, bench.RunOptions{})
+	require.ErrorIs(t, err, errMaintenanceState)
+
+	for _, operation := range recorder.Operations() {
+		require.NotContains(t, operation.SQL, "DROP TABLE")
+	}
+}
+
+func TestEngineClaimRejectsAnotherOwner(t *testing.T) {
+	recorder := &record.Recorder{}
+	recorder.Reply(engineMaintenanceReadState, record.Response{Rows: [][]any{{"1", int64(5), int64(0)}}})
+	recorder.Reply(engineMaintenanceReadState, record.Response{Rows: [][]any{{"1", int64(5), int64(123)}}})
+
+	work := &workload{driver: bench.DriverTrino, scaleFactor: 1}
+	test := bench.Test{Name: "claim", Define: func(d *bench.Def) error {
+		d.Execution.Step("claim", func(ctx context.Context, b *bench.Bench) error {
+			return work.claimMaintenanceEngine(ctx, b, 5)
+		})
+
+		return d.Execution.Err()
+	}}
+	_, err := testkit.Record(t.Context(), test, recorder, bench.RunOptions{})
+	require.ErrorIs(t, err, errMaintenanceState)
+
+	claimed := false
+
+	for _, operation := range recorder.Operations() {
+		if strings.HasPrefix(operation.SQL, "UPDATE stroppy_tpcds_refresh") {
+			require.Contains(t, operation.SQL, "WHERE id=1 AND next_set=5 AND active_set=0")
+
+			claimed = true
+		}
+	}
+
+	require.True(t, claimed)
+	require.Zero(t, work.maintenanceClaim)
+}
+
+func TestEngineFailedDeleteReportsCommittedRows(t *testing.T) {
+	directory := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(directory, "1"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(directory, "1", "delete.dat"),
+		[]byte("2002-07-18|2002-07-25|\n"), 0o600))
+	work := &workload{
+		driver:    bench.DriverTrino,
+		benchmark: &benchmarkState{directory: directory, NextSet: 2},
+	}
+	statements, err := work.engineDeleteStatements("store_sales", []string{"2002-07-18", "2002-07-25"})
+	require.NoError(t, err)
+
+	recorder := &record.Recorder{}
+	for i, statement := range statements {
+		recorder.Reply(statement.countSQL, record.Response{Rows: [][]any{{int64(i + 7)}}})
+	}
+
+	failure := errors.New("sales delete failed")
+	recorder.Reply(statements[1].deleteSQL, record.Response{Err: failure})
+
+	test := bench.Test{Name: "partial-delete", Define: func(d *bench.Def) error {
+		d.Execution.Step("maintenance", func(ctx context.Context, b *bench.Bench) error {
+			return work.runMaintenanceFunctionEngine(ctx, b, 1, maintenanceFunction{name: "DF_SS", table: "store_sales"})
+		})
+
+		return d.Execution.Err()
+	}}
+	_, err = testkit.Record(t.Context(), test, recorder, bench.RunOptions{})
+	require.ErrorIs(t, err, failure)
+	require.Len(t, work.benchmark.Attempts, 1)
+	require.Equal(t, int64(7), work.benchmark.Attempts[0].Rows)
+	require.Equal(t, "failed", work.benchmark.Attempts[0].Status)
+	require.True(t, work.benchmark.Attempts[0].CommitOutcomeUnknown)
+	require.Zero(t, work.benchmark.NextSet)
+}
+
+func TestEngineScannerContinuesAcrossChunks(t *testing.T) {
+	recorder := &record.Recorder{}
+	test := bench.Test{Name: "chunks", Define: func(d *bench.Def) error {
+		d.Execution.Step("load", func(ctx context.Context, b *bench.Bench) error {
+			work := &workload{driver: bench.DriverTrino}
+
+			scanner := bufio.NewScanner(strings.NewReader("1|\n2|\n3|\n4|\n5|\n"))
+			for i, want := range []int64{2, 2, 1, 0} {
+				count, err := work.loadMaintenanceEngineScanner(ctx, b, fmt.Sprintf("chunk_%d", i),
+					"CREATE TABLE s (id BIGINT)", scanner, 2)
+				if err != nil {
+					return err
+				}
+
+				require.Equal(t, want, count)
+			}
+
+			return nil
+		})
+
+		return d.Execution.Err()
+	}}
+	_, err := testkit.Record(t.Context(), test, recorder, bench.RunOptions{})
+	require.NoError(t, err)
+
+	var sql []string
+
+	for _, operation := range recorder.Operations() {
+		if operation.SQL != "" {
+			sql = append(sql, operation.SQL)
+		}
+	}
+
+	require.Equal(t, []string{
+		"INSERT INTO chunk_0 VALUES (1), (2)",
+		"INSERT INTO chunk_1 VALUES (3), (4)", "INSERT INTO chunk_2 VALUES (5)",
+	}, sql)
+}
+
+func TestEngineStagingCleanupSurvivesCancellation(t *testing.T) {
+	recorder := &record.Recorder{}
+	original := errors.New("maintenance failed")
+	test := bench.Test{Name: "cleanup", Define: func(d *bench.Def) error {
+		d.Execution.Step("maintenance", func(ctx context.Context, b *bench.Bench) error {
+			canceled, cancel := context.WithCancel(ctx)
+			cancel()
+
+			return errors.Join(original, cleanupEngineStaging(canceled, b, []string{"this_run_stage"}, nil, nil))
+		})
+
+		return d.Execution.Err()
+	}}
+	_, err := testkit.Record(t.Context(), test, recorder, bench.RunOptions{})
+	require.ErrorIs(t, err, original)
+
+	var drops int
+
+	for _, operation := range recorder.Operations() {
+		if operation.SQL == "DROP TABLE IF EXISTS this_run_stage" {
+			drops++
+
+			require.Empty(t, operation.Error)
+		}
+	}
+
+	require.Equal(t, 1, drops)
+}
+
+func TestObjectStoreBenchmarkWithholdsUnmeasuredLoadScore(t *testing.T) {
+	for _, driver := range []bench.DriverTypeName{bench.DriverTrino, bench.DriverImpala} {
+		work, snapshot := benchmarkReportFixture()
+		work.driver = driver
+		contribution, err := work.benchmarkContribution(snapshot)
+		require.NoError(t, err)
+
+		value := contribution.Data.(benchmarkState)
+		require.False(t, value.SequenceValid)
+		require.Nil(t, value.Score)
+		require.Zero(t, value.TLD)
+		require.Contains(t, value.Reason, "no measured initial load")
+	}
+}

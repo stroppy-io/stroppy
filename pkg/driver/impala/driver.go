@@ -7,7 +7,6 @@ package impala
 import (
 	"context"
 	"database/sql"
-	stddriver "database/sql/driver"
 	"errors"
 	"fmt"
 	"net/url"
@@ -15,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/beltran/gohive/v2"
 	"go.uber.org/zap"
 
 	"github.com/stroppy-io/stroppy/v6/pkg/common/logger"
@@ -60,12 +58,7 @@ func NewDriver(ctx context.Context, opts driver.Options) (*Driver, error) {
 		return nil, err
 	}
 
-	connector, err := (&gohive.Driver{}).OpenConnector(dsn)
-	if err != nil {
-		return nil, fmt.Errorf("open impala: %w", err)
-	}
-
-	db := sql.OpenDB(hiveContextConnector{base: connector})
+	db := sql.OpenDB(hs2Connector{dsn: dsn})
 
 	if err := sqldriver.ApplySQLConfig(db, opts.Config.SQL); err != nil {
 		db.Close()
@@ -291,64 +284,6 @@ func hiveDSN(raw string) (string, error) {
 	return parsed.String(), nil
 }
 
-// hiveContextConnector adapts gohive's legacy QueryContext (which takes
-// []driver.Value) to database/sql's context-aware interface. Without it,
-// database/sql falls back to Query with a background context, so a statement
-// deadline is only checked before the call and never enforced during it.
-type hiveContextConnector struct{ base stddriver.Connector }
-
-func (c hiveContextConnector) Connect(ctx context.Context) (stddriver.Conn, error) {
-	conn, err := c.base.Connect(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	return &hiveConn{Conn: conn}, nil
-}
-
-func (c hiveContextConnector) Driver() stddriver.Driver { return c.base.Driver() }
-
-type hiveConn struct{ stddriver.Conn }
-
-func (c *hiveConn) QueryContext(
-	ctx context.Context, query string, args []stddriver.NamedValue,
-) (stddriver.Rows, error) {
-	legacy, ok := c.Conn.(interface {
-		QueryContext(ctx context.Context, query string, args []stddriver.Value) (stddriver.Rows, error)
-	})
-	if !ok {
-		return nil, stddriver.ErrSkip
-	}
-
-	if len(args) > 0 {
-		return nil, errBoundArgs
-	}
-
-	return legacy.QueryContext(ctx, query, nil)
-}
-
-func (c *hiveConn) ExecContext(
-	ctx context.Context, query string, args []stddriver.NamedValue,
-) (stddriver.Result, error) {
-	legacy, ok := c.Conn.(interface {
-		ExecContext(ctx context.Context, query string, args []stddriver.Value) (stddriver.Result, error)
-	})
-	if !ok {
-		return nil, stddriver.ErrSkip
-	}
-
-	values := make([]stddriver.Value, len(args))
-	for i, arg := range args {
-		values[i] = arg.Value
-	}
-
-	if len(values) > 0 {
-		return nil, errBoundArgs
-	}
-
-	return legacy.ExecContext(ctx, query, nil)
-}
-
 func trimStatement(sqlStr string) string {
 	// HS2 rejects the statement terminator that baked workload assets carry.
 	return strings.TrimSuffix(strings.TrimSpace(sqlStr), ";")
@@ -359,9 +294,8 @@ func (d *Driver) RunQuery(
 ) (*driver.QueryResult, error) {
 	sqlStr = trimStatement(sqlStr)
 
-	// gohive returns a nil cursor for statements without a result set; closing
-	// that cursor through database/sql panics. ExecContext keeps DML and DDL on
-	// the statement-only path.
+	// Statements without results still wait for terminal execution status,
+	// but do not need a database/sql row cursor.
 	if len(args) == 0 && !returnsRows(sqlStr) {
 		started := time.Now()
 
@@ -414,11 +348,26 @@ func hiveMessage(err error) error {
 
 func returnsRows(sqlStr string) bool {
 	sqlStr = strings.TrimSpace(sqlStr)
-	for strings.HasPrefix(sqlStr, "--") {
-		if index := strings.IndexByte(sqlStr, '\n'); index >= 0 {
+
+comments:
+	for {
+		switch {
+		case strings.HasPrefix(sqlStr, "--"):
+			index := strings.IndexByte(sqlStr, '\n')
+			if index < 0 {
+				return false
+			}
+
 			sqlStr = strings.TrimSpace(sqlStr[index+1:])
-		} else {
-			return false
+		case strings.HasPrefix(sqlStr, "/*"):
+			index := strings.Index(sqlStr[2:], "*/")
+			if index < 0 {
+				return false
+			}
+
+			sqlStr = strings.TrimSpace(sqlStr[index+4:])
+		default:
+			break comments
 		}
 	}
 

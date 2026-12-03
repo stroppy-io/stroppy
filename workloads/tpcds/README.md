@@ -363,7 +363,10 @@ SeaweedFS rejects the trailer-framed metadata uploads otherwise.
 `--benchmark=true` runs the v4.0 sequence over tables preloaded by `tpcds/s3`:
 power, throughput 1, maintenance 1, throughput 2, maintenance 2. Query engines
 have no transactions, so each engine statement commits on its own and the
-maintenance marker is refreshed after each set.
+maintenance marker is refreshed after each set. The initial `tpcds/s3` load is
+outside this invocation, so `sequence_valid` remains false and QphDS@SF is withheld.
+Compare per-phase timings at the same scale, stream count, cache state, and resource
+budget. For query-only comparisons with MPP, use `--query-benchmark` on both sides.
 
 Trino runs maintenance directly on the Iceberg v2 tables in the REST catalog.
 Staging tables get unique names inside the `tpcds` namespace and are dropped
@@ -405,12 +408,19 @@ CREATE DATABASE IF NOT EXISTS tpcds_iceberg LOCATION 's3a://warehouse/impala'" \
   --benchmark=true --streams 4 --scale-factor 1 --refresh-set 1
 ```
 
-`create_schema` and `refresh_schema` run before provisioning. Impala catalog
-propagation is asynchronous; the workload retries `REFRESH` and staging writes
-until they succeed. The `provision_iceberg` step drops the marker and rebuilds the managed tables, so
-a fresh engine benchmark starts from set 1. To continue an already maintained
-dataset, skip provisioning and pass the report's `next_set` as `--refresh-set`;
-select only the maintenance steps so the marker is not dropped.
+`create_schema` and `refresh_schema` run before provisioning. The driver waits for
+terminal HS2 statement status; uncertain writes are never automatically replayed.
+The workload retries catalog refreshes. The `provision_iceberg` step drops the
+marker and rebuilds the managed tables, so a fresh Impala benchmark requires set 1.
+A Trino marker is reset only when `tpcds/s3` resets its dataset. Selecting set 1 on
+existing maintained tables does not clear replay protection.
+
+To continue an already maintained dataset, skip provisioning and pass the report's
+`next_set` as `--refresh-set`; select only the maintenance steps. Refresh claims
+use an owner token and conditional update. A failed or ambiguous set leaves the
+marker blocked. Reports retain confirmed committed rows and flag unknown commit
+outcomes. Staging cleanup uses a bounded detached context and removes only this
+run's exact objects after its external tables are dropped.
 
 ## Read-only query benchmark
 

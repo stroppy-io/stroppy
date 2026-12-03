@@ -24,7 +24,9 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 
 - Impala DDL and DML statements no longer panic in the driver; statements without result sets use the execution path, and catalog propagation is retried for staging and marker tables. ([#306](https://github.com/stroppy-io/stroppy/pull/306))
 - Impala `SELECT` statements whose first keyword is followed by a newline now return rows instead of an empty result. ([#306](https://github.com/stroppy-io/stroppy/pull/306))
-- TPC-DS engine runs refresh the maintenance marker from a clean catalog entry on a fresh dataset, so a stale marker from a bucket reset no longer breaks SF10 maintenance. ([#306](https://github.com/stroppy-io/stroppy/pull/306))
+- TPC-DS maintenance preserves replay protection on existing datasets, verifies exclusive refresh claims, reports partially committed changes, and cleans temporary staging tables and objects after failures or cancellation. ([#306](https://github.com/stroppy-io/stroppy/pull/306))
+- Impala waits for terminal statement status before reporting success, including failures received after submission. ([#306](https://github.com/stroppy-io/stroppy/pull/306))
+- Object-store benchmarks withhold QphDS@SF because their initial data load occurs in a separate invocation; per-phase query and maintenance measurements remain available. ([#306](https://github.com/stroppy-io/stroppy/pull/306))
 
 ## [6.6.0] - 2026-12-01
 

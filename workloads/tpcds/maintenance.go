@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -20,11 +22,12 @@ import (
 )
 
 var (
-	errMaintenanceState = errors.New("tpcds: refresh state mismatch or incomplete prior set; reload or reconcile")
-	errMaintenanceSQL   = errors.New("tpcds: missing maintenance SQL")
-	errMaintenanceRange = errors.New("tpcds: malformed refresh delete range")
-	errStagingRows      = errors.New("tpcds: staging row count mismatch")
-	errStagingWrite     = errors.New("tpcds: staging filesystem cannot write")
+	errMaintenanceState         = errors.New("tpcds: refresh state mismatch or incomplete prior set; reload or reconcile")
+	errMaintenanceSQL           = errors.New("tpcds: missing maintenance SQL")
+	errMaintenanceRange         = errors.New("tpcds: malformed refresh delete range")
+	errStagingRows              = errors.New("tpcds: staging row count mismatch")
+	errStagingWrite             = errors.New("tpcds: staging filesystem cannot write")
+	errMaintenanceCommitUnknown = errors.New("tpcds: maintenance commit outcome unknown")
 )
 
 const maintenanceReadState = "SELECT scale_factor,next_set,active_set " +
@@ -79,12 +82,13 @@ var maintenanceFunctions = []maintenanceFunction{
 }
 
 type maintenanceAttempt struct {
-	Set      int64   `json:"set"`
-	Function string  `json:"function"`
-	Rows     int64   `json:"committed_rows"`
-	Seconds  float64 `json:"seconds"`
-	Status   string  `json:"status"`
-	Error    string  `json:"error,omitempty"`
+	Set                  int64   `json:"set"`
+	Function             string  `json:"function"`
+	Rows                 int64   `json:"committed_rows"`
+	Seconds              float64 `json:"seconds"`
+	Status               string  `json:"status"`
+	Error                string  `json:"error,omitempty"`
+	CommitOutcomeUnknown bool    `json:"commit_outcome_unknown,omitempty"`
 }
 
 func (w *workload) initializeMaintenance(ctx context.Context, b *bench.Bench) error {
@@ -136,36 +140,10 @@ func (w *workload) checkMaintenanceRow(row []any, set int64) error {
 	return nil
 }
 
-// resetEngineMaintenanceMarker drops a stale marker whose catalog files a
-// fresh dataset reset removed; CREATE IF NOT EXISTS alone would keep it.
-func (w *workload) resetEngineMaintenanceMarker(ctx context.Context, b *bench.Bench) error {
-	if w.benchmark.FirstSet != 1 {
-		return nil
-	}
-
-	if err := b.Exec(ctx, "DROP TABLE IF EXISTS stroppy_tpcds_refresh", nil); err != nil {
-		return fmt.Errorf("drop stale maintenance marker: %w", err)
-	}
-
-	if w.driver == bench.DriverImpala {
-		// DROP does not always evict catalogd cache; a stale entry makes
-		// CREATE IF NOT EXISTS a no-op and the next REFRESH fail.
-		if err := b.Exec(ctx, "INVALIDATE METADATA stroppy_tpcds_refresh", nil); err != nil {
-			return fmt.Errorf("invalidate stale maintenance marker: %w", err)
-		}
-	}
-
-	return nil
-}
-
-// CREATE IF NOT EXISTS can no-op against a stale catalogd entry even after
-// DROP; the fresh marker must be a real CREATE. Catalog propagation is
-// asynchronous, so the CREATE is retried while the old entry evicts.
+// Catalog propagation is asynchronous, so marker creation may need to wait
+// for a preceding dataset reset to reach catalogd.
 func (w *workload) createEngineMaintenanceMarker(ctx context.Context, b *bench.Bench) error {
 	ddl := w.engineMaintenanceDDL()
-	if w.benchmark.FirstSet == 1 && w.driver == bench.DriverImpala {
-		ddl = strings.Replace(ddl, "CREATE TABLE IF NOT EXISTS", "CREATE TABLE", 1)
-	}
 
 	deadline := time.Now().Add(10 * time.Second)
 
@@ -188,10 +166,6 @@ func (w *workload) createEngineMaintenanceMarker(ctx context.Context, b *bench.B
 }
 
 func (w *workload) initializeEngineMaintenance(ctx context.Context, b *bench.Bench) error {
-	if err := w.resetEngineMaintenanceMarker(ctx, b); err != nil {
-		return err
-	}
-
 	if err := w.createEngineMaintenanceMarker(ctx, b); err != nil {
 		return err
 	}
@@ -200,12 +174,12 @@ func (w *workload) initializeEngineMaintenance(ctx context.Context, b *bench.Ben
 		return fmt.Errorf("refresh maintenance marker: %w", err)
 	}
 
-	row, err := b.QueryRow(ctx, engineMaintenanceReadState, nil)
-	if err != nil && !errors.Is(err, bench.ErrNoRows) {
+	rows, err := b.RawRows(ctx, engineMaintenanceReadState, nil)
+	if err != nil {
 		return err
 	}
 
-	if errors.Is(err, bench.ErrNoRows) {
+	if len(rows) == 0 {
 		if w.benchmark.FirstSet != 1 {
 			return errMaintenanceState
 		}
@@ -224,7 +198,11 @@ func (w *workload) initializeEngineMaintenance(ctx context.Context, b *bench.Ben
 		return nil
 	}
 
-	return w.checkMaintenanceRow(row.Values(), w.benchmark.FirstSet)
+	if len(rows) != 1 {
+		return errMaintenanceState
+	}
+
+	return w.checkMaintenanceRow(rows[0], w.benchmark.FirstSet)
 }
 
 func (w *workload) claimMaintenanceEngine(ctx context.Context, b *bench.Bench, set int64) error {
@@ -232,21 +210,48 @@ func (w *workload) claimMaintenanceEngine(ctx context.Context, b *bench.Bench, s
 		return err
 	}
 
-	row, err := b.QueryRow(ctx, engineMaintenanceReadState, nil)
+	rows, err := b.RawRows(ctx, engineMaintenanceReadState, nil)
 	if err != nil {
 		return err
 	}
 
-	if err := w.checkMaintenanceRow(row.Values(), set); err != nil {
+	if len(rows) != 1 {
+		return errMaintenanceState
+	}
+
+	if err := w.checkMaintenanceRow(rows[0], set); err != nil {
 		return err
 	}
 
+	claim := time.Now().UnixNano()
 	if err := b.Exec(ctx, fmt.Sprintf(
-		"UPDATE stroppy_tpcds_refresh SET active_set = %d WHERE id=1", set), nil); err != nil {
+		"UPDATE stroppy_tpcds_refresh SET active_set = %d WHERE id=1 AND next_set=%d AND active_set=0",
+		claim, set), nil); err != nil {
 		return err
 	}
 
-	return w.refreshEngine(ctx, b, "stroppy_tpcds_refresh")
+	if err := w.refreshEngine(ctx, b, "stroppy_tpcds_refresh"); err != nil {
+		return err
+	}
+
+	rows, err = b.RawRows(ctx, engineMaintenanceReadState, nil)
+	if err != nil {
+		return err
+	}
+
+	if len(rows) != 1 {
+		return errMaintenanceState
+	}
+
+	values := rows[0]
+	if len(values) != 3 || fmt.Sprint(values[1]) != strconv.FormatInt(set, 10) ||
+		fmt.Sprint(values[2]) != strconv.FormatInt(claim, 10) {
+		return errMaintenanceState
+	}
+
+	w.maintenanceClaim = claim
+
+	return nil
 }
 
 // engineLoadBatch bounds one staging INSERT. Engine DML commits per statement,
@@ -409,7 +414,7 @@ func (w *workload) runEngineMaintenance(ctx context.Context, b *bench.Bench, fir
 
 		if err := b.Exec(ctx, fmt.Sprintf(
 			"UPDATE stroppy_tpcds_refresh SET next_set = %d, active_set = 0 "+
-				"WHERE id=1 AND active_set = %d", set+1, set), nil); err != nil {
+				"WHERE id=1 AND next_set=%d AND active_set = %d", set+1, set, w.maintenanceClaim), nil); err != nil {
 			w.benchmark.NextSet = 0
 
 			return err
@@ -448,10 +453,13 @@ func (w *workload) runMaintenanceFunctionEngine(
 	}
 
 	attempt.Seconds = time.Since(started).Seconds()
+
+	attempt.Rows = rows
 	if err == nil {
-		attempt.Rows, attempt.Status = rows, "completed"
+		attempt.Status = "completed"
 	} else {
 		attempt.Error = err.Error()
+		attempt.CommitOutcomeUnknown = errors.Is(err, errMaintenanceCommitUnknown)
 	}
 
 	w.benchmark.Attempts = append(w.benchmark.Attempts, attempt)
@@ -467,7 +475,7 @@ func (w *workload) runMaintenanceFunctionEngine(
 //nolint:gocognit // staging lifecycle and catalog waits are one linear sequence.
 func (w *workload) insertMaintenanceEngine(
 	ctx context.Context, b *bench.Bench, set int64, function maintenanceFunction,
-) (int64, error) {
+) (committed int64, retErr error) {
 	if w.driver == bench.DriverImpala {
 		return w.insertMaintenanceExternal(ctx, b, set, function)
 	}
@@ -479,9 +487,12 @@ func (w *workload) insertMaintenanceEngine(
 	unique := map[string]string{}
 
 	defer func() {
+		tables := make([]string, 0, len(unique))
 		for _, table := range unique {
-			_ = b.Exec(ctx, "DROP TABLE IF EXISTS "+table, nil)
+			tables = append(tables, table)
 		}
+
+		retErr = errors.Join(retErr, cleanupEngineStaging(ctx, b, tables, nil, nil))
 	}()
 
 	for _, source := range function.sources {
@@ -541,11 +552,11 @@ func (w *workload) insertMaintenanceEngine(
 	}
 
 	if err := b.Exec(ctx, "INSERT INTO "+function.table+" "+query, nil); err != nil {
-		return 0, err
+		return 0, errors.Join(errMaintenanceCommitUnknown, err)
 	}
 
 	if err := w.refreshEngine(ctx, b, function.table); err != nil {
-		return 0, err
+		return rows, err
 	}
 
 	return rows, nil
@@ -557,7 +568,7 @@ func (w *workload) insertMaintenanceEngine(
 //nolint:gocognit // per-chunk create, load, refresh and insert are one sequence.
 func (w *workload) insertSingleSourceEngine(
 	ctx context.Context, b *bench.Bench, set int64, function maintenanceFunction,
-) (int64, error) {
+) (total int64, retErr error) {
 	source := function.sources[0]
 
 	ddlTemplate, found := w.maintenanceSQL.Query("staging", source)
@@ -576,22 +587,22 @@ func (w *workload) insertSingleSourceEngine(
 
 	query, err = w.castImpalaDecimals(function.table, query)
 	if err != nil {
-		return 0, err
+		return total, err
 	}
 
 	pattern := regexp.MustCompile(`\b` + regexp.QuoteMeta(source) + `\b`)
 	path := filepath.Join(w.benchmark.directory, strconv.FormatInt(set, 10), source+".dat")
 
-	var (
-		tables []string
-		total  int64
-	)
+	file, err := os.Open(path)
+	if err != nil {
+		return total, err
+	}
+	defer func() { retErr = errors.Join(retErr, file.Close()) }()
 
-	defer func() {
-		for _, table := range tables {
-			_ = b.Exec(ctx, "DROP TABLE IF EXISTS "+table, nil)
-		}
-	}()
+	scanner := bufio.NewScanner(file)
+
+	var tables []string
+	defer func() { retErr = errors.Join(retErr, cleanupEngineStaging(ctx, b, tables, nil, nil)) }()
 
 	for offset := int64(0); ; offset += engineStageChunk {
 		table := fmt.Sprintf("%s_%d_%d", source, time.Now().UnixNano(), offset)
@@ -599,16 +610,16 @@ func (w *workload) insertSingleSourceEngine(
 
 		ddl := strings.Replace(ddlTemplate, "CREATE TABLE "+source, "CREATE TABLE "+table, 1)
 		if err := b.Exec(ctx, ddl, nil); err != nil {
-			return 0, err
+			return total, err
 		}
 
 		if err := w.refreshEngine(ctx, b, table); err != nil {
-			return 0, err
+			return total, err
 		}
 
-		loaded, err := w.loadMaintenanceEngineFile(ctx, b, table, path, ddl, offset, engineStageChunk)
+		loaded, err := w.loadMaintenanceEngineScanner(ctx, b, table, ddl, scanner, engineStageChunk)
 		if err != nil {
-			return 0, err
+			return total, err
 		}
 
 		if loaded == 0 {
@@ -618,26 +629,26 @@ func (w *workload) insertSingleSourceEngine(
 		}
 
 		if err := w.refreshEngine(ctx, b, table); err != nil {
-			return 0, err
+			return total, err
 		}
 
 		if err := w.waitEngineRows(ctx, b, table, loaded); err != nil {
-			return 0, err
+			return total, err
 		}
 
 		if err := b.Exec(ctx, "INSERT INTO "+function.table+" "+pattern.ReplaceAllString(query, table), nil); err != nil {
-			return 0, err
-		}
-
-		if err := b.Exec(ctx, "DROP TABLE IF EXISTS "+table, nil); err != nil {
-			return 0, err
+			return total, errors.Join(errMaintenanceCommitUnknown, err)
 		}
 
 		total += loaded
+
+		if err := b.Exec(ctx, "DROP TABLE IF EXISTS "+table, nil); err != nil {
+			return total, err
+		}
 	}
 
 	if err := w.refreshEngine(ctx, b, function.table); err != nil {
-		return 0, err
+		return total, err
 	}
 
 	return total, nil
@@ -651,7 +662,7 @@ func (w *workload) insertSingleSourceEngine(
 //nolint:gocognit // staging sources share one upload, refresh and insert sequence.
 func (w *workload) insertMaintenanceExternal(
 	ctx context.Context, b *bench.Bench, set int64, function maintenanceFunction,
-) (int64, error) {
+) (committed int64, retErr error) {
 	if w.stagingID == "" {
 		w.stagingID = strconv.FormatInt(time.Now().UnixNano(), 10)
 	}
@@ -673,11 +684,10 @@ func (w *workload) insertMaintenanceExternal(
 	pattern := map[string]*regexp.Regexp{}
 	properties := engineStagingProperties()
 	tables := make([]string, 0, len(function.sources))
+	paths := make([]string, 0, len(function.sources))
 
 	defer func() {
-		for _, table := range tables {
-			_ = b.Exec(ctx, "DROP TABLE IF EXISTS "+table, nil)
-		}
+		retErr = errors.Join(retErr, cleanupEngineStaging(ctx, b, tables, properties, paths))
 	}()
 
 	for _, source := range function.sources {
@@ -693,7 +703,11 @@ func (w *workload) insertMaintenanceExternal(
 			return 0, err
 		}
 
-		location, err := engineStagingLocation(ctx, properties, w.stagingID, source, data)
+		location, path, err := engineStagingLocation(ctx, properties, w.stagingID, source, data)
+		if path != "" {
+			paths = append(paths, path)
+		}
+
 		if err != nil {
 			return 0, err
 		}
@@ -723,11 +737,11 @@ func (w *workload) insertMaintenanceExternal(
 	}
 
 	if err := b.Exec(ctx, "INSERT INTO "+function.table+" "+query, nil); err != nil {
-		return 0, err
+		return 0, errors.Join(errMaintenanceCommitUnknown, err)
 	}
 
 	if err := w.refreshEngine(ctx, b, function.table); err != nil {
-		return 0, err
+		return rows, err
 	}
 
 	return rows, nil
@@ -767,17 +781,6 @@ func engineStagingText(path string) (dataOut []byte, rows int64, errOut error) {
 func engineStagingProperties() map[string]string {
 	properties := map[string]string{}
 
-	for env, key := range map[string]string{
-		"AWS_ACCESS_KEY_ID":     iceio.S3AccessKeyID,
-		"AWS_SECRET_ACCESS_KEY": iceio.S3SecretAccessKey,
-		"AWS_REGION":            iceio.S3Region,
-		"AWS_DEFAULT_REGION":    iceio.S3Region,
-	} {
-		if value := os.Getenv(env); value != "" {
-			properties[key] = value
-		}
-	}
-
 	if endpoint := os.Getenv("STROPPY_S3_ENDPOINT"); endpoint != "" {
 		properties[iceio.S3EndpointURL] = endpoint
 	}
@@ -787,7 +790,7 @@ func engineStagingProperties() map[string]string {
 
 func engineStagingLocation(
 	ctx context.Context, properties map[string]string, run, source string, data []byte,
-) (string, error) {
+) (locationOut, pathOut string, retErr error) {
 	root := strings.TrimRight(os.Getenv("STROPPY_S3_STAGING_ROOT"), "/")
 	if root == "" {
 		root = "s3://warehouse/stroppy-tpcds-staging"
@@ -795,21 +798,64 @@ func engineStagingLocation(
 
 	location := root + "/" + run + "/" + source
 
-	fs, err := iceio.LoadFS(ctx, properties, location)
+	storage, err := iceio.LoadFS(ctx, properties, location)
 	if err != nil {
-		return "", fmt.Errorf("create staging filesystem: %w", err)
+		return "", "", fmt.Errorf("create staging filesystem: %w", err)
 	}
 
-	writer, ok := fs.(iceio.WriteFileIO)
+	if closer, ok := storage.(io.Closer); ok {
+		defer func() { retErr = errors.Join(retErr, closer.Close()) }()
+	}
+
+	writer, ok := storage.(iceio.WriteFileIO)
 	if !ok {
-		return "", fmt.Errorf("%w: %s", errStagingWrite, location)
+		return "", "", fmt.Errorf("%w: %s", errStagingWrite, location)
 	}
 
-	if err := writer.WriteFile(location+"/"+source+".dat", data); err != nil {
-		return "", fmt.Errorf("upload staging %s: %w", source, err)
+	path := location + "/" + source + ".dat"
+	if err := writer.WriteFile(path, data); err != nil {
+		return "", path, fmt.Errorf("upload staging %s: %w", source, err)
 	}
 
-	return strings.Replace(location, "s3://", "s3a://", 1), nil
+	return strings.Replace(location, "s3://", "s3a://", 1), path, nil
+}
+
+func cleanupEngineStaging(
+	ctx context.Context, b *bench.Bench, tables []string, properties map[string]string, paths []string,
+) error {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), attemptCleanupTimeout)
+	defer cancel()
+
+	var cleanupErr error
+
+	for _, table := range tables {
+		if err := b.Exec(cleanupCtx, "DROP TABLE IF EXISTS "+table, nil); err != nil {
+			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("drop staging %s: %w", table, err))
+		}
+	}
+
+	if cleanupErr != nil {
+		return cleanupErr
+	}
+
+	for _, path := range paths {
+		storage, err := iceio.LoadFS(cleanupCtx, properties, path)
+		if err != nil {
+			cleanupErr = errors.Join(cleanupErr, err)
+
+			continue
+		}
+
+		if err := storage.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("remove staging %s: %w", path, err))
+		}
+
+		if closer, ok := storage.(io.Closer); ok {
+			cleanupErr = errors.Join(cleanupErr, closer.Close())
+		}
+	}
+
+	return cleanupErr
 }
 
 func engineExternalDDL(stagingDDL, source, table, location string) string {
@@ -1035,22 +1081,22 @@ func (w *workload) deleteMaintenanceEngine(
 	for scanner.Scan() {
 		parts := strings.Split(scanner.Text(), "|")
 		if len(parts) != 3 {
-			return 0, errMaintenanceRange
+			return total, errMaintenanceRange
 		}
 
 		statements, err := w.engineDeleteStatements(table, parts[:2])
 		if err != nil {
-			return 0, err
+			return total, err
 		}
 
 		for _, statement := range statements {
 			count, err := b.QueryValue[int64](ctx, statement.countSQL, nil)
 			if err != nil {
-				return 0, err
+				return total, err
 			}
 
 			if err := b.Exec(ctx, statement.deleteSQL, nil); err != nil {
-				return 0, err
+				return total, errors.Join(errMaintenanceCommitUnknown, err)
 			}
 
 			total += count
@@ -1058,16 +1104,16 @@ func (w *workload) deleteMaintenanceEngine(
 	}
 
 	if err := scanner.Err(); err != nil {
-		return 0, err
+		return total, err
 	}
 
 	if err := w.refreshEngine(ctx, b, table); err != nil {
-		return 0, err
+		return total, err
 	}
 
 	if table != "inventory" {
 		if err := w.refreshEngine(ctx, b, strings.Replace(table, "sales", "returns", 1)); err != nil {
-			return 0, err
+			return total, err
 		}
 	}
 
@@ -1129,9 +1175,8 @@ func (w *workload) engineDeleteStatements(table string, dates []string) ([]engin
 	}, nil
 }
 
-//nolint:cyclop,funlen,gocognit // row parsing mirrors the source flat-file format.
 func (w *workload) loadMaintenanceEngineFile(
-	ctx context.Context, b *bench.Bench, table, path, ddl string, offset, limit int64,
+	ctx context.Context, b *bench.Bench, table, path, ddl string, _, limit int64,
 ) (count int64, err error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -1139,8 +1184,14 @@ func (w *workload) loadMaintenanceEngineFile(
 	}
 	defer func() { err = errors.Join(err, file.Close()) }()
 
+	return w.loadMaintenanceEngineScanner(ctx, b, table, ddl, bufio.NewScanner(file), limit)
+}
+
+//nolint:gocognit // row parsing mirrors the source flat-file format.
+func (w *workload) loadMaintenanceEngineScanner(
+	ctx context.Context, b *bench.Bench, table, ddl string, scanner *bufio.Scanner, limit int64,
+) (count int64, err error) {
 	quoted := stagingQuotedColumns(ddl)
-	scanner := bufio.NewScanner(file)
 
 	var (
 		values     []string
@@ -1162,20 +1213,9 @@ func (w *workload) loadMaintenanceEngineFile(
 		return nil
 	}
 
-	line := int64(0)
-
-	for scanner.Scan() {
+	for (limit <= 0 || count < limit) && scanner.Scan() {
 		if err := ctx.Err(); err != nil {
 			return 0, err
-		}
-
-		line++
-		if line <= offset {
-			continue
-		}
-
-		if limit > 0 && line > offset+limit {
-			break
 		}
 
 		columns := strings.Split(strings.TrimSuffix(scanner.Text(), "|"), "|")

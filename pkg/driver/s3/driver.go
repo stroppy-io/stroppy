@@ -218,9 +218,9 @@ type InsertResult struct {
 	Bytes           int64
 	GenerateSeconds float64
 	WriteSeconds    float64
-	// Prefix names the attempt-specific subdirectory holding these files. It is
-	// set before any upload, so a caller can clean up partial files after a
-	// failed insert without touching files outside the attempt.
+	// Prefix identifies this attempt before any upload. Normally it names a
+	// subdirectory; FlatFiles uses it as a filename prefix instead. Use Paths
+	// for exact-object cleanup in either layout.
 	Prefix string
 }
 
@@ -514,8 +514,8 @@ func (s *parquetSink) addRows(batch *gen.Batch, start, end int, convert RowConve
 }
 
 func (s *parquetSink) openFile() error {
-	// Keep files under the attempt prefix so cleanup removes them with one
-	// prefix delete rather than matching sibling filenames.
+	// Isolate attempts by directory or filename so exact-path cleanup never
+	// removes another attempt's files.
 	path := fmt.Sprintf("%s/%05d-%05d.parquet", strings.TrimRight(s.prefix, "/"), s.chunkIndex, s.fileIndex)
 	if s.flat {
 		path = fmt.Sprintf("%s-%05d-%05d.parquet", s.prefix, s.chunkIndex, s.fileIndex)

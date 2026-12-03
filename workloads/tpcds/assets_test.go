@@ -174,11 +174,24 @@ func TestEmbeddedAssetContract(t *testing.T) {
 }
 
 func TestMaintenanceEngineAssetContract(t *testing.T) {
+	var required []workloadtest.Query
+
+	for _, function := range maintenanceFunctions {
+		if len(function.sources) == 0 {
+			continue
+		}
+
+		required = append(required, workloadtest.Query{Section: function.name, Name: "rows"})
+		for _, source := range function.sources {
+			required = append(required, workloadtest.Query{Section: "staging", Name: source})
+		}
+	}
+
 	for _, name := range []string{"maintenance.trino.sql", "maintenance.impala.sql"} {
 		t.Run(name, func(t *testing.T) {
 			workloadtest.SQL(t, files, name,
 				[]string{"staging", "LF_SS", "LF_SR", "LF_WS", "LF_WR", "LF_CS", "LF_CR", "LF_I"},
-				[]workloadtest.Query{{Section: "LF_SS", Name: "rows"}})
+				required)
 		})
 	}
 }

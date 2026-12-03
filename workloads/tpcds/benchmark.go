@@ -20,7 +20,7 @@ import (
 )
 
 var (
-	errBenchmarkOptions = errors.New("tpcds: benchmark needs pg/mysql, logged built-in schemas/queries, " +
+	errBenchmarkOptions = errors.New("tpcds: benchmark needs pg/mysql/trino/impala, logged built-in schemas/queries, " +
 		"an even streams count >=4, and default single-iteration executor settings")
 	errBenchmarkFresh    = errors.New("tpcds: a fresh benchmark load requires refresh-set 1")
 	errBenchmarkExisting = errors.New("tpcds: existing data requires explicit refresh-set " +
@@ -119,6 +119,8 @@ func (w *workload) configureBenchmark(
 			(!explicit || d.Execution.Enabled("drop_schema") || d.Execution.Enabled("create_schema")) {
 			return errBenchmarkExisting
 		}
+	} else if w.driver == bench.DriverImpala && d.Execution.Enabled("provision_iceberg") && set != 1 {
+		return errBenchmarkFresh
 	}
 
 	var err error
@@ -179,7 +181,7 @@ func (w *workload) declareBenchmark(
 		}
 
 		options := []bench.StepOption{bench.OncePerWorker(phase.workers)}
-		if !queryOnlyDriver(w.driver) {
+		if w.driver != bench.DriverTrino {
 			options = append(options, bench.RetainSession())
 		}
 
@@ -384,18 +386,17 @@ func benchmarkQueryOrder(queries []namedQuery, stream int) ([]namedQuery, error)
 }
 
 func benchmarkLoadSeconds(
-	snapshot bench.ReportContext, queryOnly bool, driver bench.DriverTypeName,
+	snapshot bench.ReportContext, queryOnly bool,
 ) (float64, bool) {
 	wanted := map[string]bool{
 		"create_schema": false, "load_data": false, "create_indexes": false,
 		"analyze": false, "prepare_maintenance": false,
 	}
+
 	if queryOnly {
-		wanted = map[string]bool{"create_schema": false, "prepare_maintenance": false}
-		if driver == bench.DriverImpala {
-			wanted["refresh_schema"] = false
-			wanted["provision_iceberg"] = false
-		}
+		// Preloaded object-store data has no measured generation/upload/catalog
+		// load window in this invocation, so setup cannot substitute for T_Load.
+		return 0, false
 	}
 
 	var seconds float64
@@ -419,7 +420,7 @@ func benchmarkLoadSeconds(
 func (w *workload) benchmarkContribution(snapshot bench.ReportContext) (bench.ReportContribution, error) {
 	value := *w.benchmark
 	value.TLD, value.TPT, value.TTT, value.TDM = 0, 0, 0, 0
-	loadSeconds, loaded := benchmarkLoadSeconds(snapshot, queryOnlyDriver(w.driver), w.driver)
+	loadSeconds, loaded := benchmarkLoadSeconds(snapshot, queryOnlyDriver(w.driver))
 	value.SequenceValid = loaded && snapshot.Status == report.StatusCompleted && len(value.Phases) == 5 &&
 		len(value.Attempts) == 11*w.streams && value.FirstSet == 1
 	value.TLD = .01 * float64(w.streams) * loadSeconds / 3600
@@ -455,6 +456,10 @@ func (w *workload) benchmarkContribution(snapshot bench.ReportContext) (bench.Re
 	if value.Score == nil {
 		value.SequenceValid = false
 		value.Reason = "Incomplete, failed or partial sequence; QphDS@SF is withheld."
+	}
+
+	if queryOnlyDriver(w.driver) {
+		value.Reason = "Preloaded object-store data has no measured initial load; QphDS@SF is withheld."
 	}
 
 	if snapshot.Status != report.StatusCompleted {
