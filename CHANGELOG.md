@@ -18,10 +18,13 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 ### Changed
 
 - `tpcds/s3` now writes Parquet files directly under each table's `data/` folder, so Impala external tables scan them without missing nested attempt directories.
+- TPC-DS Impala maintenance stages each refresh set as external pipe-delimited text tables on the object store, avoiding the Impala 4.5 INSERT VALUES memory leak that blacklists the backend at large scale.
 
 ### Fixed
 
 - Impala DDL and DML statements no longer panic in the driver; statements without result sets use the execution path, and catalog propagation is retried for staging and marker tables.
+- Impala `SELECT` statements whose first keyword is followed by a newline now return rows instead of an empty result.
+- TPC-DS engine runs refresh the maintenance marker from a clean catalog entry on a fresh dataset, so a stale marker from a bucket reset no longer breaks SF10 maintenance.
 
 ## [6.6.0] - 2026-12-01
 

@@ -63,6 +63,7 @@ type workload struct {
 	metrics        map[string]*queryMetrics
 	benchmark      *benchmarkState
 	maintenanceSQL *bench.SQL
+	stagingID      string
 
 	queryBenchmark   bool
 	queryPerf        *queryPerfState
@@ -389,7 +390,7 @@ func (w *workload) create(ctx context.Context, b *bench.Bench) error {
 		return err
 	}
 
-	if w.benchmark != nil {
+	if w.benchmark != nil && w.benchmark.FirstSet == 1 {
 		return b.Exec(ctx, "DROP TABLE IF EXISTS stroppy_tpcds_refresh", nil)
 	}
 

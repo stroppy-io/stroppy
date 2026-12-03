@@ -12,7 +12,11 @@ import (
 	"strings"
 	"time"
 
+	iceio "github.com/apache/iceberg-go/io"
+
 	"github.com/stroppy-io/stroppy/v6/pkg/bench"
+
+	_ "github.com/apache/iceberg-go/io/gocloud/s3"
 )
 
 var (
@@ -20,6 +24,7 @@ var (
 	errMaintenanceSQL   = errors.New("tpcds: missing maintenance SQL")
 	errMaintenanceRange = errors.New("tpcds: malformed refresh delete range")
 	errStagingRows      = errors.New("tpcds: staging row count mismatch")
+	errStagingWrite     = errors.New("tpcds: staging filesystem cannot write")
 )
 
 const maintenanceReadState = "SELECT scale_factor,next_set,active_set " +
@@ -131,9 +136,64 @@ func (w *workload) checkMaintenanceRow(row []any, set int64) error {
 	return nil
 }
 
+// resetEngineMaintenanceMarker drops a stale marker whose catalog files a
+// fresh dataset reset removed; CREATE IF NOT EXISTS alone would keep it.
+func (w *workload) resetEngineMaintenanceMarker(ctx context.Context, b *bench.Bench) error {
+	if w.benchmark.FirstSet != 1 {
+		return nil
+	}
+
+	if err := b.Exec(ctx, "DROP TABLE IF EXISTS stroppy_tpcds_refresh", nil); err != nil {
+		return fmt.Errorf("drop stale maintenance marker: %w", err)
+	}
+
+	if w.driver == bench.DriverImpala {
+		// DROP does not always evict catalogd cache; a stale entry makes
+		// CREATE IF NOT EXISTS a no-op and the next REFRESH fail.
+		if err := b.Exec(ctx, "INVALIDATE METADATA stroppy_tpcds_refresh", nil); err != nil {
+			return fmt.Errorf("invalidate stale maintenance marker: %w", err)
+		}
+	}
+
+	return nil
+}
+
+// CREATE IF NOT EXISTS can no-op against a stale catalogd entry even after
+// DROP; the fresh marker must be a real CREATE. Catalog propagation is
+// asynchronous, so the CREATE is retried while the old entry evicts.
+func (w *workload) createEngineMaintenanceMarker(ctx context.Context, b *bench.Bench) error {
+	ddl := w.engineMaintenanceDDL()
+	if w.benchmark.FirstSet == 1 && w.driver == bench.DriverImpala {
+		ddl = strings.Replace(ddl, "CREATE TABLE IF NOT EXISTS", "CREATE TABLE", 1)
+	}
+
+	deadline := time.Now().Add(10 * time.Second)
+
+	for {
+		err := b.Exec(ctx, ddl, nil)
+		if err == nil || time.Now().After(deadline) {
+			if err != nil {
+				return fmt.Errorf("create maintenance marker: %w", err)
+			}
+
+			return nil
+		}
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+}
+
 func (w *workload) initializeEngineMaintenance(ctx context.Context, b *bench.Bench) error {
-	if err := b.Exec(ctx, w.engineMaintenanceDDL(), nil); err != nil {
-		return fmt.Errorf("create maintenance marker: %w", err)
+	if err := w.resetEngineMaintenanceMarker(ctx, b); err != nil {
+		return err
+	}
+
+	if err := w.createEngineMaintenanceMarker(ctx, b); err != nil {
+		return err
 	}
 
 	if err := w.refreshEngine(ctx, b, "stroppy_tpcds_refresh"); err != nil {
@@ -193,8 +253,23 @@ func (w *workload) claimMaintenanceEngine(ctx context.Context, b *bench.Bench, s
 // so a small batch turns a refresh set into hundreds of catalog snapshots.
 const engineLoadBatch = 10000
 
+// engineStageChunk bounds one staging table. Above roughly half a million
+// rows Impala 4.5.3 stops accepting query fragments on this single backend,
+// so larger sources are transformed in chunks that keep the server healthy.
+const engineStageChunk int64 = 200000
+
 // engineSQLChars leaves room under Trino's default query.max-length of 1,000,000.
 const engineSQLChars = 900_000
+
+// engineInsertChars leaves room under Impala 4.5.3s 16 MiB statement limit
+// while keeping the number of staging INSERTs low.
+func (w *workload) engineInsertChars() int {
+	if w.driver == bench.DriverImpala {
+		return 14_000_000
+	}
+
+	return engineSQLChars
+}
 
 // engineCatalogWait bounds the catalog propagation delay after Impala DDL/DML.
 const engineCatalogWait = 5 * time.Minute
@@ -393,7 +468,21 @@ func (w *workload) runMaintenanceFunctionEngine(
 func (w *workload) insertMaintenanceEngine(
 	ctx context.Context, b *bench.Bench, set int64, function maintenanceFunction,
 ) (int64, error) {
+	if w.driver == bench.DriverImpala {
+		return w.insertMaintenanceExternal(ctx, b, set, function)
+	}
+
+	if len(function.sources) == 1 {
+		return w.insertSingleSourceEngine(ctx, b, set, function)
+	}
+
 	unique := map[string]string{}
+
+	defer func() {
+		for _, table := range unique {
+			_ = b.Exec(ctx, "DROP TABLE IF EXISTS "+table, nil)
+		}
+	}()
 
 	for _, source := range function.sources {
 		ddl, found := w.maintenanceSQL.Query("staging", source)
@@ -415,7 +504,7 @@ func (w *workload) insertMaintenanceEngine(
 
 		path := filepath.Join(w.benchmark.directory, strconv.FormatInt(set, 10), source+".dat")
 
-		loaded, err := w.loadMaintenanceEngineFile(ctx, b, table, path, ddl)
+		loaded, err := w.loadMaintenanceEngineFile(ctx, b, table, path, ddl, 0, -1)
 		if err != nil {
 			return 0, err
 		}
@@ -429,14 +518,8 @@ func (w *workload) insertMaintenanceEngine(
 		}
 	}
 
-	defer func() {
-		for _, table := range unique {
-			_ = b.Exec(ctx, "DROP TABLE IF EXISTS "+table, nil)
-		}
-	}()
-
-	query, found := w.maintenanceSQL.Query(function.name, "rows")
-	if !found {
+	query, queryFound := w.maintenanceSQL.Query(function.name, "rows")
+	if !queryFound {
 		return 0, fmt.Errorf("%w: %s", errMaintenanceSQL, function.name)
 	}
 
@@ -466,6 +549,276 @@ func (w *workload) insertMaintenanceEngine(
 	}
 
 	return rows, nil
+}
+
+// insertSingleSourceEngine transforms a large source one chunk at a time so
+// each staging table stays below the single-backend fragment limit.
+//
+//nolint:gocognit // per-chunk create, load, refresh and insert are one sequence.
+func (w *workload) insertSingleSourceEngine(
+	ctx context.Context, b *bench.Bench, set int64, function maintenanceFunction,
+) (int64, error) {
+	source := function.sources[0]
+
+	ddlTemplate, found := w.maintenanceSQL.Query("staging", source)
+	if !found {
+		return 0, fmt.Errorf("%w: staging %s", errMaintenanceSQL, source)
+	}
+
+	query, queryFound := w.maintenanceSQL.Query(function.name, "rows")
+	if !queryFound {
+		return 0, fmt.Errorf("%w: %s", errMaintenanceSQL, function.name)
+	}
+
+	query = strings.TrimSuffix(strings.TrimSpace(query), ";")
+
+	var err error
+
+	query, err = w.castImpalaDecimals(function.table, query)
+	if err != nil {
+		return 0, err
+	}
+
+	pattern := regexp.MustCompile(`\b` + regexp.QuoteMeta(source) + `\b`)
+	path := filepath.Join(w.benchmark.directory, strconv.FormatInt(set, 10), source+".dat")
+
+	var (
+		tables []string
+		total  int64
+	)
+
+	defer func() {
+		for _, table := range tables {
+			_ = b.Exec(ctx, "DROP TABLE IF EXISTS "+table, nil)
+		}
+	}()
+
+	for offset := int64(0); ; offset += engineStageChunk {
+		table := fmt.Sprintf("%s_%d_%d", source, time.Now().UnixNano(), offset)
+		tables = append(tables, table)
+
+		ddl := strings.Replace(ddlTemplate, "CREATE TABLE "+source, "CREATE TABLE "+table, 1)
+		if err := b.Exec(ctx, ddl, nil); err != nil {
+			return 0, err
+		}
+
+		if err := w.refreshEngine(ctx, b, table); err != nil {
+			return 0, err
+		}
+
+		loaded, err := w.loadMaintenanceEngineFile(ctx, b, table, path, ddl, offset, engineStageChunk)
+		if err != nil {
+			return 0, err
+		}
+
+		if loaded == 0 {
+			_ = b.Exec(ctx, "DROP TABLE IF EXISTS "+table, nil)
+
+			break
+		}
+
+		if err := w.refreshEngine(ctx, b, table); err != nil {
+			return 0, err
+		}
+
+		if err := w.waitEngineRows(ctx, b, table, loaded); err != nil {
+			return 0, err
+		}
+
+		if err := b.Exec(ctx, "INSERT INTO "+function.table+" "+pattern.ReplaceAllString(query, table), nil); err != nil {
+			return 0, err
+		}
+
+		if err := b.Exec(ctx, "DROP TABLE IF EXISTS "+table, nil); err != nil {
+			return 0, err
+		}
+
+		total += loaded
+	}
+
+	if err := w.refreshEngine(ctx, b, function.table); err != nil {
+		return 0, err
+	}
+
+	return total, nil
+}
+
+// insertMaintenanceExternal stages the generated flat files as external text
+// tables on S3 and transforms them into the managed target. Impala 4.5.3's
+// INSERT VALUES path leaks TExpr/union memory for large batches and blacklists
+// the only backend; a text scan keeps the same rows without those expressions.
+//
+//nolint:gocognit // staging sources share one upload, refresh and insert sequence.
+func (w *workload) insertMaintenanceExternal(
+	ctx context.Context, b *bench.Bench, set int64, function maintenanceFunction,
+) (int64, error) {
+	if w.stagingID == "" {
+		w.stagingID = strconv.FormatInt(time.Now().UnixNano(), 10)
+	}
+
+	query, queryFound := w.maintenanceSQL.Query(function.name, "rows")
+	if !queryFound {
+		return 0, fmt.Errorf("%w: %s", errMaintenanceSQL, function.name)
+	}
+
+	query = strings.TrimSuffix(strings.TrimSpace(query), ";")
+
+	var err error
+
+	query, err = w.castImpalaDecimals(function.table, query)
+	if err != nil {
+		return 0, err
+	}
+
+	pattern := map[string]*regexp.Regexp{}
+	properties := engineStagingProperties()
+	tables := make([]string, 0, len(function.sources))
+
+	defer func() {
+		for _, table := range tables {
+			_ = b.Exec(ctx, "DROP TABLE IF EXISTS "+table, nil)
+		}
+	}()
+
+	for _, source := range function.sources {
+		ddlTemplate, ddlFound := w.maintenanceSQL.Query("staging", source)
+		if !ddlFound {
+			return 0, fmt.Errorf("%w: staging %s", errMaintenanceSQL, source)
+		}
+
+		path := filepath.Join(w.benchmark.directory, strconv.FormatInt(set, 10), source+".dat")
+
+		data, loaded, err := engineStagingText(path)
+		if err != nil {
+			return 0, err
+		}
+
+		location, err := engineStagingLocation(ctx, properties, w.stagingID, source, data)
+		if err != nil {
+			return 0, err
+		}
+
+		table := fmt.Sprintf("%s_%s", source, w.stagingID)
+		tables = append(tables, table)
+		pattern[source] = regexp.MustCompile(`\b` + regexp.QuoteMeta(source) + `\b`)
+
+		if err := b.Exec(ctx, engineExternalDDL(ddlTemplate, source, table, location), nil); err != nil {
+			return 0, err
+		}
+
+		if err := w.refreshEngine(ctx, b, table); err != nil {
+			return 0, err
+		}
+
+		if err := w.waitEngineRows(ctx, b, table, loaded); err != nil {
+			return 0, err
+		}
+
+		query = pattern[source].ReplaceAllString(query, table)
+	}
+
+	rows, err := b.QueryValue[int64](ctx, "SELECT COUNT(*) FROM ("+query+") affected", nil)
+	if err != nil {
+		return 0, err
+	}
+
+	if err := b.Exec(ctx, "INSERT INTO "+function.table+" "+query, nil); err != nil {
+		return 0, err
+	}
+
+	if err := w.refreshEngine(ctx, b, function.table); err != nil {
+		return 0, err
+	}
+
+	return rows, nil
+}
+
+func engineStagingText(path string) (dataOut []byte, rows int64, errOut error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	if len(data) == 0 {
+		return nil, 0, nil
+	}
+
+	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+
+	var text strings.Builder
+	text.Grow(len(data))
+
+	for _, line := range lines {
+		cells := strings.Split(strings.TrimSuffix(line, "|"), "|")
+
+		for i := range cells {
+			if cells[i] == "" {
+				cells[i] = "\\N"
+			}
+		}
+
+		text.WriteString(strings.Join(cells, "|"))
+		text.WriteByte(10)
+	}
+
+	return []byte(text.String()), int64(len(lines)), nil
+}
+
+func engineStagingProperties() map[string]string {
+	properties := map[string]string{}
+
+	for env, key := range map[string]string{
+		"AWS_ACCESS_KEY_ID":     iceio.S3AccessKeyID,
+		"AWS_SECRET_ACCESS_KEY": iceio.S3SecretAccessKey,
+		"AWS_REGION":            iceio.S3Region,
+		"AWS_DEFAULT_REGION":    iceio.S3Region,
+	} {
+		if value := os.Getenv(env); value != "" {
+			properties[key] = value
+		}
+	}
+
+	if endpoint := os.Getenv("STROPPY_S3_ENDPOINT"); endpoint != "" {
+		properties[iceio.S3EndpointURL] = endpoint
+	}
+
+	return properties
+}
+
+func engineStagingLocation(
+	ctx context.Context, properties map[string]string, run, source string, data []byte,
+) (string, error) {
+	root := strings.TrimRight(os.Getenv("STROPPY_S3_STAGING_ROOT"), "/")
+	if root == "" {
+		root = "s3://warehouse/stroppy-tpcds-staging"
+	}
+
+	location := root + "/" + run + "/" + source
+
+	fs, err := iceio.LoadFS(ctx, properties, location)
+	if err != nil {
+		return "", fmt.Errorf("create staging filesystem: %w", err)
+	}
+
+	writer, ok := fs.(iceio.WriteFileIO)
+	if !ok {
+		return "", fmt.Errorf("%w: %s", errStagingWrite, location)
+	}
+
+	if err := writer.WriteFile(location+"/"+source+".dat", data); err != nil {
+		return "", fmt.Errorf("upload staging %s: %w", source, err)
+	}
+
+	return strings.Replace(location, "s3://", "s3a://", 1), nil
+}
+
+func engineExternalDDL(stagingDDL, source, table, location string) string {
+	ddl := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(stagingDDL), ";"))
+
+	ddl = strings.Replace(ddl, "CREATE TABLE "+source, "CREATE EXTERNAL TABLE "+table, 1)
+
+	return strings.Replace(ddl, "STORED AS PARQUET",
+		"ROW FORMAT DELIMITED FIELDS TERMINATED BY '|' STORED AS TEXTFILE LOCATION '"+location+"'", 1)
 }
 
 // castImpalaDecimals makes the TPC-DS maintenance select assignable to
@@ -776,9 +1129,9 @@ func (w *workload) engineDeleteStatements(table string, dates []string) ([]engin
 	}, nil
 }
 
-//nolint:gocognit // row parsing mirrors the source flat-file format.
+//nolint:cyclop,funlen,gocognit // row parsing mirrors the source flat-file format.
 func (w *workload) loadMaintenanceEngineFile(
-	ctx context.Context, b *bench.Bench, table, path, ddl string,
+	ctx context.Context, b *bench.Bench, table, path, ddl string, offset, limit int64,
 ) (count int64, err error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -809,9 +1162,20 @@ func (w *workload) loadMaintenanceEngineFile(
 		return nil
 	}
 
+	line := int64(0)
+
 	for scanner.Scan() {
 		if err := ctx.Err(); err != nil {
 			return 0, err
+		}
+
+		line++
+		if line <= offset {
+			continue
+		}
+
+		if limit > 0 && line > offset+limit {
+			break
 		}
 
 		columns := strings.Split(strings.TrimSuffix(scanner.Text(), "|"), "|")
@@ -834,7 +1198,7 @@ func (w *workload) loadMaintenanceEngineFile(
 		}
 
 		row := "(" + strings.Join(cells, ", ") + ")"
-		if batchChars > 0 && batchChars+len(row) > engineSQLChars {
+		if batchChars > 0 && batchChars+len(row) > w.engineInsertChars() {
 			if err := flush(); err != nil {
 				return 0, err
 			}
@@ -921,8 +1285,8 @@ func (w *workload) insertMaintenance(
 		}
 	}
 
-	query, found := w.maintenanceSQL.Query(function.name, "rows")
-	if !found {
+	query, queryFound := w.maintenanceSQL.Query(function.name, "rows")
+	if !queryFound {
 		return 0, fmt.Errorf("%w: %s", errMaintenanceSQL, function.name)
 	}
 

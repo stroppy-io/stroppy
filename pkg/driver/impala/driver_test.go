@@ -36,6 +36,24 @@ func TestTrimStatement(t *testing.T) {
 	require.Equal(t, "select 1", trimStatement("select 1"))
 }
 
+func TestReturnsRows(t *testing.T) {
+	cases := map[string]bool{
+		"select 1":                      true,
+		"SELECT\n 1":                    true,
+		"-- comment\nselect 1":          true,
+		"with x as (select 1) select 1": true,
+		"values (1)":                    true,
+		"show tables":                   true,
+		"INSERT INTO t VALUES (1)":      false,
+		"create table t (a int)":        false,
+		"":                              false,
+	}
+
+	for sql, want := range cases {
+		require.Equal(t, want, returnsRows(sql), sql)
+	}
+}
+
 func TestTxPassThrough(t *testing.T) {
 	d := &Driver{}
 	tx, err := d.Begin(context.Background(), config.TxIsolationLevelUnspecified)

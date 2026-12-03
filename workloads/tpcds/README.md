@@ -366,8 +366,8 @@ have no transactions, so each engine statement commits on its own and the
 maintenance marker is refreshed after each set.
 
 Trino runs maintenance directly on the Iceberg v2 tables in the REST catalog.
-Staging tables are created and truncated inside the `tpcds` namespace, and the
-insert targets use the catalog schema unchanged:
+Staging tables get unique names inside the `tpcds` namespace and are dropped
+after each maintenance function; the insert targets use the catalog schema unchanged:
 
 ```bash
 ./build/stroppy run tpcds -d trino \
@@ -380,6 +380,14 @@ them into managed Iceberg v2 tables in the `tpcds_iceberg` Hive database with th
 `provision_iceberg` step; maintenance deletes and updates then run there. Those
 managed targets use `DECIMAL(38,2)`, and decimal expressions are explicitly cast
 before insertion; the external tables keep the Parquet schema.
+
+Impala maintenance stages each refresh set as pipe-delimited external text
+tables over the object store, then inserts into the managed target. This avoids
+the Impala 4.5 INSERT VALUES memory leak that blacklists the backend on SF10.
+The upload uses the AWS credential environment; on the local fixture also set
+`STROPPY_S3_ENDPOINT=http://localhost:19000` (the S3 proxy).
+`STROPPY_S3_STAGING_ROOT` selects the bucket prefix; it defaults to
+`s3://warehouse/stroppy-tpcds-staging`.
 
 The session URL must select `tpcds_iceberg`, because the SQL assets use
 unqualified table names. The driver connects before the provisioning step, so

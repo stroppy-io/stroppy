@@ -422,8 +422,12 @@ func returnsRows(sqlStr string) bool {
 		}
 	}
 
-	word, _, _ := strings.Cut(strings.ToLower(sqlStr), " ")
-	switch word {
+	fields := strings.Fields(strings.ToLower(sqlStr))
+	if len(fields) == 0 {
+		return false
+	}
+
+	switch fields[0] {
 	case "select", "with", "values", "show", "describe", "explain", "set":
 		return true
 	default:

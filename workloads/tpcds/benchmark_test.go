@@ -306,3 +306,36 @@ func TestBenchmarkQueryWindow(t *testing.T) {
 		t.Fatalf("window %v %v", seconds, end)
 	}
 }
+
+func TestSchemaColumns(t *testing.T) {
+	ddl := "CREATE EXTERNAL TABLE IF NOT EXISTS t (a INT, b DECIMAL(7,2)) STORED AS PARQUET LOCATION 's3a://x'"
+
+	got, err := schemaColumns(ddl)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got != "a INT, b DECIMAL(7,2)" {
+		t.Fatalf("got %q", got)
+	}
+
+	if _, err := schemaColumns("CREATE EXTERNAL TABLE t (a INT) LOCATION 'x'"); err == nil {
+		t.Fatal("expected missing STORED AS error")
+	}
+}
+
+func TestStagingQuotedColumns(t *testing.T) {
+	ddl := "CREATE TABLE s (a INT, b STRING, c VARCHAR(10), d DECIMAL(7,2), e CHAR(3)) STORED AS PARQUET"
+	got := stagingQuotedColumns(ddl)
+
+	want := []bool{false, true, true, false, true}
+	if len(got) != len(want) {
+		t.Fatalf("got %v want %v", got, want)
+	}
+
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("column %d: got %v want %v", i, got[i], want[i])
+		}
+	}
+}

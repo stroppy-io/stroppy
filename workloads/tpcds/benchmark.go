@@ -128,6 +128,8 @@ func (w *workload) configureBenchmark(
 		return err
 	}
 
+	w.stagingID = strconv.FormatInt(time.Now().UnixNano(), 10)
+
 	w.benchmark = &benchmarkState{
 		ScaleFactor: w.scaleFactor, Sq: w.streams, FirstSet: set, TimeUnit: "hours",
 		Attempts: []maintenanceAttempt{}, Reason: benchmarkDisclaimer,

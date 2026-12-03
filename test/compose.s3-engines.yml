@@ -170,7 +170,7 @@ services:
         condition: service_started
     command: ["-redirect_stdout_stderr=false", "-logtostderr", "-v=1",
               "-mt_dop_auto_fallback=true",
-              "-default_query_options=mt_dop=1,default_file_format=parquet,default_transactional_type=insert_only",
+              "-default_query_options=default_file_format=parquet,default_transactional_type=insert_only",
               "-mem_limit=24gb"]
     environment:
       JAVA_TOOL_OPTIONS: "-Xmx4g"
