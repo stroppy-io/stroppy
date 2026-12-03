@@ -10,6 +10,19 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 
 ## [Unreleased]
 
+### Added
+
+- TPC-DS can run the complete power, throughput, and maintenance sequence on preloaded object-store tables; Trino maintenance uses the REST catalog directly and Impala maintenance provisions managed Iceberg v2 tables from the external Parquet copy.
+- TPC-DS object-store runs use engine maintenance SQL (`maintenance.trino.sql`, `maintenance.impala.sql`), with persistent staging tables and explicit decimal/null handling for Trino and Impala.
+
+### Changed
+
+- `tpcds/s3` now writes Parquet files directly under each table's `data/` folder, so Impala external tables scan them without missing nested attempt directories.
+
+### Fixed
+
+- Impala DDL and DML statements no longer panic in the driver; statements without result sets use the execution path, and catalog propagation is retried for staging and marker tables.
+
 ## [6.6.0] - 2026-12-01
 
 ### Added

@@ -147,6 +147,11 @@ services:
         condition: service_started
     command: ["-redirect_stdout_stderr=false", "-logtostderr", "-v=1",
               "-hms_event_polling_interval_s=1", "-invalidate_tables_timeout_s=999999"]
+    environment:
+      AWS_ACCESS_KEY_ID: ${STROPPY_S3_ACCESS_KEY:-stroppy}
+      AWS_SECRET_ACCESS_KEY: ${STROPPY_S3_SECRET_KEY:-stroppy-local-only}
+      AWS_REGION: us-east-1
+      HADOOP_CONF_DIR: /opt/impala/conf
     volumes:
       - impala-conf:/opt/impala/conf:ro
       - impala-warehouse:/user/hive/warehouse
@@ -165,9 +170,12 @@ services:
     command: ["-redirect_stdout_stderr=false", "-logtostderr", "-v=1",
               "-mt_dop_auto_fallback=true",
               "-default_query_options=mt_dop=1,default_file_format=parquet,default_transactional_type=insert_only",
-              "-mem_limit=6gb"]
+              "-mem_limit=24gb"]
     environment:
       JAVA_TOOL_OPTIONS: "-Xmx1g"
+      AWS_ACCESS_KEY_ID: ${STROPPY_S3_ACCESS_KEY:-stroppy}
+      AWS_SECRET_ACCESS_KEY: ${STROPPY_S3_SECRET_KEY:-stroppy-local-only}
+      AWS_REGION: us-east-1
     ports:
       - "127.0.0.1:21050:21050"
       - "127.0.0.1:25000:25000"

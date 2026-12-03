@@ -79,10 +79,24 @@ func benchmarkStreamDefault(enabled bool) int {
 }
 
 func benchmarkOptionsSupported(w *workload, settings bench.RunSettings) bool {
-	return (w.driver == bench.DriverPostgres || w.driver == bench.DriverMySQL) && !w.useUnlogged &&
+	supported := w.driver == bench.DriverPostgres || w.driver == bench.DriverMySQL ||
+		queryOnlyDriver(w.driver)
+
+	return supported && !w.useUnlogged &&
 		w.schemaFile == "" && w.sqlFile == "" && w.genStream < 0 && w.streams >= 4 && w.streams%2 == 0 &&
 		settings.Executor == "shared-iterations" && settings.Workers == 1 && settings.Iterations == 1 &&
 		!math.IsNaN(w.scaleFactor) && !math.IsInf(w.scaleFactor, 0) && w.scaleFactor <= 100000
+}
+
+func maintenanceSQLFile(dt bench.DriverTypeName) string {
+	switch dt {
+	case bench.DriverTrino:
+		return "maintenance.trino.sql"
+	case bench.DriverImpala:
+		return "maintenance.impala.sql"
+	default:
+		return "maintenance.sql"
+	}
 }
 
 func (w *workload) configureBenchmark(
@@ -96,18 +110,20 @@ func (w *workload) configureBenchmark(
 		return errBenchmarkOptions
 	}
 
-	if d.Execution.Enabled("load_data") && set != 1 {
-		return errBenchmarkFresh
-	}
+	if !queryOnlyDriver(w.driver) {
+		if d.Execution.Enabled("load_data") && set != 1 {
+			return errBenchmarkFresh
+		}
 
-	if !d.Execution.Enabled("load_data") &&
-		(!explicit || d.Execution.Enabled("drop_schema") || d.Execution.Enabled("create_schema")) {
-		return errBenchmarkExisting
+		if !d.Execution.Enabled("load_data") &&
+			(!explicit || d.Execution.Enabled("drop_schema") || d.Execution.Enabled("create_schema")) {
+			return errBenchmarkExisting
+		}
 	}
 
 	var err error
 
-	w.maintenanceSQL, err = d.Queries.Load(files, "maintenance.sql")
+	w.maintenanceSQL, err = d.Queries.Load(files, maintenanceSQLFile(w.driver))
 	if err != nil {
 		return err
 	}
@@ -202,7 +218,10 @@ func (w *workload) benchmarkInitializer(
 		}
 
 		session, err := b.Session(ctx)
-		if err != nil {
+		if errors.Is(err, bench.ErrSessionUnsupported) {
+			// Query engines have no dedicated session API; the pool serves the stream.
+			session = nil
+		} else if err != nil {
 			return nil, err
 		}
 
@@ -241,7 +260,14 @@ func (w *workload) runBenchmarkStream(
 		})
 
 		started := time.Now()
-		err := session.Exec(ctx, query.sql, nil)
+
+		var err error
+		if session != nil {
+			err = session.Exec(ctx, query.sql, nil)
+		} else {
+			err = b.Exec(ctx, query.sql, nil)
+		}
+
 		elapsed := time.Since(started)
 
 		b.Progress(ctx, bench.ProgressUpdate{

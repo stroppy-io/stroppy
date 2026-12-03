@@ -204,6 +204,10 @@ type InsertOptions struct {
 	Workers  int
 	FileRows int
 	Convert  RowConverter
+	// FlatFiles writes files directly under location instead of an attempt
+	// subdirectory. External Parquet readers that do not recurse into
+	// subdirectories (Impala) need the flat layout.
+	FlatFiles bool
 }
 
 // InsertResult reports the uploaded files and the split between generation and
@@ -248,6 +252,14 @@ func InsertTyped(
 	}
 
 	prefix := strings.TrimRight(location, "/") + "/" + uuid.NewString()
+	if options.FlatFiles {
+		prefix = strings.TrimRight(location, "/")
+	}
+
+	attempt := uuid.NewString()
+	if options.FlatFiles {
+		prefix += "/" + attempt
+	}
 
 	var (
 		paths   []string
@@ -279,7 +291,7 @@ func InsertTyped(
 			}
 
 			chunkPaths, chunkStats, err := writeParquetFiles(
-				workerCtx, writer, prefix, chunk.Index, schema, cursor, options.Convert, fileRows)
+				workerCtx, writer, prefix, chunk.Index, schema, cursor, options.Convert, fileRows, options.FlatFiles)
 			if err != nil {
 				return err
 			}
@@ -298,6 +310,8 @@ func InsertTyped(
 			return nil
 		})
 	if err != nil {
+		result.Paths = paths
+
 		return &result, err
 	}
 
@@ -358,9 +372,10 @@ func writeParquetFiles(
 	cursor gen.Cursor,
 	convert RowConverter,
 	fileRows int,
+	flat bool,
 ) (paths []string, output chunkStats, retErr error) {
 	sink := &parquetSink{
-		fs: fs, schema: schema, prefix: prefix, chunkIndex: chunkIndex, fileRows: fileRows,
+		fs: fs, schema: schema, prefix: prefix, chunkIndex: chunkIndex, fileRows: fileRows, flat: flat,
 		builder: array.NewRecordBuilder(memory.DefaultAllocator, schema),
 	}
 	defer sink.builder.Release()
@@ -408,6 +423,7 @@ type parquetSink struct {
 	chunkIndex int
 	fileIndex  int
 	fileRows   int
+	flat       bool
 
 	path       string
 	counter    *countingFileWriter
@@ -481,6 +497,9 @@ func (s *parquetSink) openFile() error {
 	// Keep files under the attempt prefix so cleanup removes them with one
 	// prefix delete rather than matching sibling filenames.
 	path := fmt.Sprintf("%s/%05d-%05d.parquet", strings.TrimRight(s.prefix, "/"), s.chunkIndex, s.fileIndex)
+	if s.flat {
+		path = fmt.Sprintf("%s-%05d-%05d.parquet", s.prefix, s.chunkIndex, s.fileIndex)
+	}
 
 	file, err := s.fs.Create(path)
 	if err != nil {

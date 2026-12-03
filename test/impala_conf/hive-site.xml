@@ -40,4 +40,32 @@
     <name>hive.stats.autogather</name>
     <value>false</value>
   </property>
+  <property>
+    <name>iceberg.catalog.tpcds_rest.type</name>
+    <value>rest</value>
+  </property>
+  <property>
+    <name>iceberg.catalog.tpcds_rest.uri</name>
+    <value>http://catalog:8181</value>
+  </property>
+  <property>
+    <name>iceberg.catalog.tpcds_rest.warehouse</name>
+    <value>s3://warehouse/</value>
+  </property>
+  <property>
+    <name>iceberg.catalog.tpcds_rest.io-impl</name>
+    <value>org.apache.iceberg.aws.s3.S3FileIO</value>
+  </property>
+  <property>
+    <name>iceberg.catalog.tpcds_rest.s3.endpoint</name>
+    <value>http://s3proxy:9000</value>
+  </property>
+  <property>
+    <name>iceberg.catalog.tpcds_rest.s3.path-style-access</name>
+    <value>true</value>
+  </property>
+  <property>
+    <name>iceberg.catalog.tpcds_rest.s3.region</name>
+    <value>us-east-1</value>
+  </property>
 </configuration>

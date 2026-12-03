@@ -180,28 +180,89 @@ func TestBenchmarkContribution(t *testing.T) {
 }
 
 func TestMaintenanceSQLContract(t *testing.T) {
-	data, err := files.ReadFile("maintenance.sql")
+	for _, name := range []string{"maintenance.sql", "maintenance.trino.sql", "maintenance.impala.sql"} {
+		t.Run(name, func(t *testing.T) {
+			data, err := files.ReadFile(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			sql := bench.ParseSQL(string(data))
+			temporary := name == "maintenance.sql"
+
+			for _, function := range maintenanceFunctions {
+				if len(function.sources) == 0 {
+					continue
+				}
+
+				if _, found := sql.Query(function.name, "rows"); !found {
+					t.Fatal(function.name)
+				}
+
+				for _, source := range function.sources {
+					ddl, found := sql.Query("staging", source)
+					if !found || !strings.Contains(ddl, "CREATE") || temporary != strings.Contains(ddl, "TEMPORARY") {
+						t.Fatal(source)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestCastImpalaDecimals(t *testing.T) {
+	data, err := files.ReadFile("schema.impala.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	sql := bench.ParseSQL(string(data))
+	work := &workload{driver: bench.DriverImpala, schemaSQL: bench.ParseSQL(string(data))}
+	query := "SELECT wret_order_id wr_order_number, " +
+		"wret_return_amt + wret_return_tax wr_return_amt_inc_tax FROM s_web_returns;"
 
-	for _, function := range maintenanceFunctions {
-		if len(function.sources) == 0 {
-			continue
-		}
+	got, err := work.castImpalaDecimals("web_returns", query)
+	if err != nil {
+		t.Fatal(err)
+	}
 
-		if _, found := sql.Query(function.name, "rows"); !found {
-			t.Fatal(function.name)
-		}
+	if !strings.Contains(got, "CAST(wret_return_amt + wret_return_tax AS DECIMAL(38,2)) wr_return_amt_inc_tax") {
+		t.Fatalf("decimal cast missing: %s", got)
+	}
 
-		for _, source := range function.sources {
-			ddl, found := sql.Query("staging", source)
-			if !found || !strings.Contains(ddl, "CREATE TEMPORARY TABLE "+source) {
-				t.Fatal(source)
-			}
-		}
+	if !strings.Contains(got, "wret_order_id wr_order_number") {
+		t.Fatalf("bigint alias changed: %s", got)
+	}
+
+	if !strings.Contains(got, "FROM s_web_returns") {
+		t.Fatalf("missing FROM separator: %s", got)
+	}
+}
+
+func TestMaintenanceEngineDeleteStatements(t *testing.T) {
+	work := &workload{driver: bench.DriverImpala}
+
+	statements, err := work.engineDeleteStatements("store_sales", []string{"2002-07-25", "2002-07-18"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(statements) != 2 {
+		t.Fatalf("statements: %d", len(statements))
+	}
+
+	if !strings.Contains(statements[1].deleteSQL, "CAST('2002-07-18' AS DATE)") {
+		t.Fatalf("impala date literal: %s", statements[1].deleteSQL)
+	}
+
+	work.driver = bench.DriverTrino
+
+	statements, err = work.engineDeleteStatements("store_sales", []string{"2002-07-25", "2002-07-18"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(statements[1].deleteSQL, "DATE '2002-07-18'") {
+		t.Fatalf("trino date literal: %s", statements[1].deleteSQL)
 	}
 }
 

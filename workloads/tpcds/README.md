@@ -322,7 +322,8 @@ AWS_ACCESS_KEY_ID=stroppy AWS_SECRET_ACCESS_KEY=stroppy-local-only \
 Impala registers the same Parquet folders as external tables in its Hive
 metastore, so `--steps create_schema,refresh_schema,workload` with a
 `schema.impala.sql` asset is supported; the asset points at
-`s3a://warehouse/tpcds/<table>/data`.
+`s3a://warehouse/tpcds/<table>/data`. Parquet files are written flat under
+`data/`, so the external tables see them without a recursive scan.
 An ordinary run also runs `refresh_schema` before the workload so a S3 reload's
 new file list is visible; select `--steps refresh_schema,workload` for a
 read-only run against the current metadata.
@@ -356,6 +357,41 @@ proxy, and the same Trino catalog. It uses the same host ports, so run the two
 stacks sequentially. Its catalog disables
 the AWS SDK checksum trailers with `AWS_REQUEST_CHECKSUM_CALCULATION=when_required`;
 SeaweedFS rejects the trailer-framed metadata uploads otherwise.
+
+## Full benchmark on object-store engines
+
+`--benchmark=true` runs the v4.0 sequence over tables preloaded by `tpcds/s3`:
+power, throughput 1, maintenance 1, throughput 2, maintenance 2. Query engines
+have no transactions, so each engine statement commits on its own and the
+maintenance marker is refreshed after each set.
+
+Trino runs maintenance directly on the Iceberg v2 tables in the REST catalog.
+Staging tables are created and truncated inside the `tpcds` namespace, and wide
+decimal expressions are cast to `DECIMAL(38,2)` before the inserted rows:
+
+```bash
+./build/stroppy run tpcds -d trino \
+  -D url='http://trino@localhost:8080?catalog=iceberg&schema=tpcds' \
+  --benchmark=true --streams 4 --scale-factor 1 --refresh-set 1
+```
+
+Impala's external Parquet tables are read-only, so the workload first copies
+them into managed Iceberg v2 tables in the `tpcds_iceberg` Hive database with the
+`provision_iceberg` step; maintenance deletes and updates then run there. The
+session URL must select `tpcds_iceberg`, because the SQL assets use unqualified
+table names:
+
+```bash
+./build/stroppy run tpcds -d impala \
+  -D url='impala://localhost:21050/tpcds_iceberg?auth=NOSASL' \
+  --benchmark=true --streams 4 --scale-factor 1 --refresh-set 1
+```
+
+`create_schema` and `refresh_schema` run before provisioning. Impala catalog
+propagation is asynchronous; the workload retries `REFRESH` and staging writes
+until they succeed. A fresh `tpcds/s3` reload clears the data but not a stale
+`stroppy_tpcds_refresh` marker, so drop that table before the first maintenance
+run on a reloaded dataset.
 
 ## Read-only query benchmark
 

@@ -176,15 +176,23 @@ const attemptCleanupTimeout = 30 * time.Second
 // purgeAttempt removes only this attempt's uploaded files. The data directory
 // can hold files from earlier runs, which Impala reads directly, so a failed
 // insert or append must not delete them.
-func purgeAttempt(ctx context.Context, props iceberg.Properties, prefix string) error {
-	if prefix == "" {
+func purgeAttempt(ctx context.Context, props iceberg.Properties, paths []string) error {
+	if len(paths) == 0 {
 		return nil
 	}
 
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), attemptCleanupTimeout)
 	defer cancel()
 
-	return purgeDataPrefix(cleanupCtx, props, prefix)
+	var err error
+
+	for _, path := range paths {
+		if removeErr := purgeDataPrefix(cleanupCtx, props, path); removeErr != nil {
+			err = errors.Join(err, removeErr)
+		}
+	}
+
+	return err
 }
 
 // prefixEmpty reports whether the location holds no objects. A reset may reuse
@@ -572,7 +580,7 @@ func (w *s3Workload) loadTable(ctx context.Context, b *bench.Bench, entry *s3Tab
 			}
 		}
 
-		prefix, err := w.tryLoadTable(ctx, b, entry, location)
+		paths, err := w.tryLoadTable(ctx, b, entry, location)
 		if err == nil {
 			return nil
 		}
@@ -587,7 +595,7 @@ func (w *s3Workload) loadTable(ctx context.Context, b *bench.Bench, entry *s3Tab
 			return err
 		}
 
-		if purgeErr := purgeAttempt(ctx, w.properties(), prefix); purgeErr != nil {
+		if purgeErr := purgeAttempt(ctx, w.properties(), paths); purgeErr != nil {
 			return errors.Join(err, purgeErr)
 		}
 
@@ -625,34 +633,36 @@ func (w *s3Workload) prepareRetry(
 
 func (w *s3Workload) tryLoadTable(
 	ctx context.Context, b *bench.Bench, entry *s3TableEntry, location string,
-) (prefix string, err error) {
+) (paths []string, err error) {
 	schema := entry.schema.arrowSchema()
 
 	source, err := tpcdsgen.NewBatchSource(entry.schema.name, w.scaleFactor)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
-	result, err := s3.InsertTyped(ctx, w.properties(), location, schema,
-		source, s3.InsertOptions{Workers: w.workers, FileRows: w.fileRows, Convert: s3.TextRowConverter(schema)})
+	result, err := s3.InsertTyped(ctx, w.properties(), location, schema, source,
+		s3.InsertOptions{
+			Workers: w.workers, FileRows: w.fileRows, Convert: s3.TextRowConverter(schema), FlatFiles: true,
+		})
 	if err != nil {
 		if result != nil {
-			prefix = result.Prefix
+			paths = result.Paths
 		}
 
-		return prefix, &tableLoadError{stage: loadStageInsert, err: fmt.Errorf("load %s: %w", entry.schema.name, err)}
+		return paths, &tableLoadError{stage: loadStageInsert, err: fmt.Errorf("load %s: %w", entry.schema.name, err)}
 	}
 
 	txn := entry.tbl.NewTransaction()
 	if err := txn.AddFiles(ctx, result.Paths, nil, false); err != nil {
-		return result.Prefix, &tableLoadError{
+		return result.Paths, &tableLoadError{
 			stage: loadStageAppend, err: fmt.Errorf("add %s files: %w", entry.schema.name, err),
 		}
 	}
 
 	entry.tbl, err = txn.Commit(ctx)
 	if err != nil {
-		return result.Prefix, &tableLoadError{
+		return result.Paths, &tableLoadError{
 			stage: loadStageCatalog, err: fmt.Errorf("commit %s: %w", entry.schema.name, err),
 		}
 	}
@@ -669,7 +679,7 @@ func (w *s3Workload) tryLoadTable(
 		"snapshot", entry.tbl.CurrentSnapshot().SnapshotID, "files", len(result.Paths),
 		"rows", result.Rows, "bytes", result.Bytes)
 
-	return "", nil
+	return nil, nil
 }
 
 func retryDelay(attempt int) time.Duration {

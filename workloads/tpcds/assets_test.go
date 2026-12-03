@@ -121,6 +121,9 @@ func TestEmbeddedAssetContract(t *testing.T) {
 		"schema.pico.sql",
 		"schema.ydb.sql",
 		"schema.impala.sql",
+		"maintenance.sql",
+		"maintenance.trino.sql",
+		"maintenance.impala.sql",
 	}
 	workloadtest.Files(t, files, assets...)
 
@@ -166,6 +169,16 @@ func TestEmbeddedAssetContract(t *testing.T) {
 			}
 
 			workloadtest.SQL(t, files, name, nil, required)
+		})
+	}
+}
+
+func TestMaintenanceEngineAssetContract(t *testing.T) {
+	for _, name := range []string{"maintenance.trino.sql", "maintenance.impala.sql"} {
+		t.Run(name, func(t *testing.T) {
+			workloadtest.SQL(t, files, name,
+				[]string{"staging", "LF_SS", "LF_SR", "LF_WS", "LF_WR", "LF_CS", "LF_CR", "LF_I"},
+				[]workloadtest.Query{{Section: "LF_SS", Name: "rows"}})
 		})
 	}
 }
