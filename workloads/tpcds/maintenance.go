@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -392,44 +393,47 @@ func (w *workload) runMaintenanceFunctionEngine(
 func (w *workload) insertMaintenanceEngine(
 	ctx context.Context, b *bench.Bench, set int64, function maintenanceFunction,
 ) (int64, error) {
+	unique := map[string]string{}
+
 	for _, source := range function.sources {
 		ddl, found := w.maintenanceSQL.Query("staging", source)
 		if !found {
 			return 0, fmt.Errorf("%w: staging %s", errMaintenanceSQL, source)
 		}
 
-		ddl = strings.Replace(ddl, "CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ", 1)
+		table := fmt.Sprintf("%s_%d", source, time.Now().UnixNano())
+		unique[source] = table
+		ddl = strings.Replace(ddl, "CREATE TABLE "+source, "CREATE TABLE "+table, 1)
+
 		if err := b.Exec(ctx, ddl, nil); err != nil {
 			return 0, err
 		}
 
-		if err := w.refreshEngine(ctx, b, source); err != nil {
-			return 0, err
-		}
-
-		if err := b.Exec(ctx, "TRUNCATE TABLE "+source, nil); err != nil {
-			return 0, err
-		}
-
-		if err := w.refreshEngine(ctx, b, source); err != nil {
+		if err := w.refreshEngine(ctx, b, table); err != nil {
 			return 0, err
 		}
 
 		path := filepath.Join(w.benchmark.directory, strconv.FormatInt(set, 10), source+".dat")
 
-		loaded, err := w.loadMaintenanceEngineFile(ctx, b, source, path, ddl)
+		loaded, err := w.loadMaintenanceEngineFile(ctx, b, table, path, ddl)
 		if err != nil {
 			return 0, err
 		}
 
-		if err := w.refreshEngine(ctx, b, source); err != nil {
+		if err := w.refreshEngine(ctx, b, table); err != nil {
 			return 0, err
 		}
 
-		if err := w.waitEngineRows(ctx, b, source, loaded); err != nil {
+		if err := w.waitEngineRows(ctx, b, table, loaded); err != nil {
 			return 0, err
 		}
 	}
+
+	defer func() {
+		for _, table := range unique {
+			_ = b.Exec(ctx, "DROP TABLE IF EXISTS "+table, nil)
+		}
+	}()
 
 	query, found := w.maintenanceSQL.Query(function.name, "rows")
 	if !found {
@@ -437,6 +441,11 @@ func (w *workload) insertMaintenanceEngine(
 	}
 
 	query = strings.TrimSuffix(strings.TrimSpace(query), ";")
+
+	for source, table := range unique {
+		pattern := regexp.MustCompile(`\b` + regexp.QuoteMeta(source) + `\b`)
+		query = pattern.ReplaceAllString(query, table)
+	}
 
 	query, err := w.castImpalaDecimals(function.table, query)
 	if err != nil {
@@ -454,12 +463,6 @@ func (w *workload) insertMaintenanceEngine(
 
 	if err := w.refreshEngine(ctx, b, function.table); err != nil {
 		return 0, err
-	}
-
-	for _, source := range function.sources {
-		if err := w.refreshEngine(ctx, b, source); err != nil {
-			return 0, err
-		}
 	}
 
 	return rows, nil
