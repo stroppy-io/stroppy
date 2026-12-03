@@ -12,19 +12,19 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 
 ### Added
 
-- TPC-DS can run the complete power, throughput, and maintenance sequence on preloaded object-store tables; Trino maintenance uses the REST catalog directly and Impala maintenance provisions managed Iceberg v2 tables from the external Parquet copy.
-- TPC-DS object-store runs use engine maintenance SQL (`maintenance.trino.sql`, `maintenance.impala.sql`), with persistent staging tables and explicit decimal/null handling for Trino and Impala.
+- TPC-DS can run the complete power, throughput, and maintenance sequence on preloaded object-store tables; Trino maintenance uses the REST catalog directly and Impala maintenance provisions managed Iceberg v2 tables from the external Parquet copy. ([#306](https://github.com/stroppy-io/stroppy/pull/306))
+- TPC-DS object-store runs use engine maintenance SQL (`maintenance.trino.sql`, `maintenance.impala.sql`), with persistent staging tables and explicit decimal/null handling for Trino and Impala. ([#306](https://github.com/stroppy-io/stroppy/pull/306))
 
 ### Changed
 
-- `tpcds/s3` now writes Parquet files directly under each table's `data/` folder, so Impala external tables scan them without missing nested attempt directories.
-- TPC-DS Impala maintenance stages each refresh set as external pipe-delimited text tables on the object store, avoiding the Impala 4.5 INSERT VALUES memory leak that blacklists the backend at large scale.
+- `tpcds/s3` now writes Parquet files directly under each table's `data/` folder, so Impala external tables scan them without missing nested attempt directories. ([#306](https://github.com/stroppy-io/stroppy/pull/306))
+- TPC-DS Impala maintenance stages each refresh set as external pipe-delimited text tables on the object store, avoiding the Impala 4.5 INSERT VALUES memory leak that blacklists the backend at large scale. ([#306](https://github.com/stroppy-io/stroppy/pull/306))
 
 ### Fixed
 
-- Impala DDL and DML statements no longer panic in the driver; statements without result sets use the execution path, and catalog propagation is retried for staging and marker tables.
-- Impala `SELECT` statements whose first keyword is followed by a newline now return rows instead of an empty result.
-- TPC-DS engine runs refresh the maintenance marker from a clean catalog entry on a fresh dataset, so a stale marker from a bucket reset no longer breaks SF10 maintenance.
+- Impala DDL and DML statements no longer panic in the driver; statements without result sets use the execution path, and catalog propagation is retried for staging and marker tables. ([#306](https://github.com/stroppy-io/stroppy/pull/306))
+- Impala `SELECT` statements whose first keyword is followed by a newline now return rows instead of an empty result. ([#306](https://github.com/stroppy-io/stroppy/pull/306))
+- TPC-DS engine runs refresh the maintenance marker from a clean catalog entry on a fresh dataset, so a stale marker from a bucket reset no longer breaks SF10 maintenance. ([#306](https://github.com/stroppy-io/stroppy/pull/306))
 
 ## [6.6.0] - 2026-12-01
 
