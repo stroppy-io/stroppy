@@ -190,7 +190,7 @@ func (w *workload) claimMaintenanceEngine(ctx context.Context, b *bench.Bench, s
 
 // engineLoadBatch bounds one staging INSERT. Engine DML commits per statement,
 // so a small batch turns a refresh set into hundreds of catalog snapshots.
-const engineLoadBatch = 5000
+const engineLoadBatch = 10000
 
 // engineSQLChars leaves room under Trino's default query.max-length of 1,000,000.
 const engineSQLChars = 900_000
