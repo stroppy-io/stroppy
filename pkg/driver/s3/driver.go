@@ -290,9 +290,12 @@ func InsertTyped(
 				defer closer.Close()
 			}
 
-			chunkPaths, chunkStats, err := writeParquetFiles(
-				workerCtx, writer, prefix, chunk.Index, schema, cursor, options.Convert, fileRows, options.FlatFiles)
-			if err != nil {
+			var (
+				chunkPaths []string
+				chunkStats chunkStats
+			)
+
+			defer func() {
 				statsMu.Lock()
 
 				paths = append(paths, chunkPaths...)
@@ -300,20 +303,18 @@ func InsertTyped(
 				result.GenerateSeconds += chunkStats.generate.Seconds()
 				result.WriteSeconds += chunkStats.write.Seconds()
 				statsMu.Unlock()
+			}()
 
-				return err
+			var writeErr error
+
+			chunkPaths, chunkStats, writeErr = writeParquetFiles(
+				workerCtx, writer, prefix, chunk.Index, schema, cursor, options.Convert, fileRows, options.FlatFiles)
+			if writeErr != nil {
+				return writeErr
 			}
 
 			insertprogress.AddConfirmed(workerCtx, chunkStats.rows)
 			insertprogress.AddBatch(workerCtx, chunkStats.rows, time.Since(fileStart))
-
-			statsMu.Lock()
-
-			paths = append(paths, chunkPaths...)
-			result.Bytes += chunkStats.bytes
-			result.GenerateSeconds += chunkStats.generate.Seconds()
-			result.WriteSeconds += chunkStats.write.Seconds()
-			statsMu.Unlock()
 
 			return nil
 		})
@@ -388,6 +389,11 @@ func writeParquetFiles(
 	}
 	defer sink.builder.Release()
 	defer func() {
+		if value := recover(); value != nil {
+			retErr = errors.Join(retErr, fmt.Errorf("%w: %v", errParquetPanic, value))
+		}
+	}()
+	defer func() {
 		paths = sink.paths
 		output = sink.stats
 	}()
@@ -427,6 +433,8 @@ func writeParquetFiles(
 
 	return sink.paths, sink.stats, ctx.Err()
 }
+
+var errParquetPanic = errors.New("parquet write panic")
 
 type parquetSink struct {
 	fs         iceio.WriteFileIO

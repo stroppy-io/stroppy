@@ -107,11 +107,13 @@ func (s *sqlSession) RunQuery(ctx context.Context, sqlStr string, args map[strin
 		return nil, errBoundArgs
 	}
 
-	if s.timeout > 0 {
-		var cancel context.CancelFunc
+	cancel := context.CancelFunc(func() {})
 
-		ctx, cancel = context.WithTimeout(ctx, s.timeout)
-		defer cancel()
+	if s.timeout > 0 {
+		var timeoutCancel context.CancelFunc
+
+		ctx, timeoutCancel = context.WithTimeout(ctx, s.timeout)
+		cancel = timeoutCancel
 	}
 
 	sqlStr = trimStatement(sqlStr)
@@ -120,19 +122,26 @@ func (s *sqlSession) RunQuery(ctx context.Context, sqlStr string, args map[strin
 	if returnsRows(sqlStr) {
 		rows, err := s.conn.QueryContext(ctx, sqlStr)
 		if err != nil {
+			cancel()
+
 			return nil, hiveMessage(err)
 		}
 
 		if err := rows.Err(); err != nil {
 			defer rows.Close()
 
+			cancel()
+
 			return nil, hiveMessage(err)
 		}
 
 		return &driver.QueryResult{
-			Stats: &stats.Query{Elapsed: time.Since(started)}, Rows: sqldriver.NewRows(rows),
+			Stats: &stats.Query{Elapsed: time.Since(started)},
+			Rows:  &cancelRows{rows: sqldriver.NewRows(rows), cancel: cancel},
 		}, nil
 	}
+
+	defer cancel()
 
 	result, err := s.conn.ExecContext(ctx, sqlStr)
 	if err != nil {
@@ -146,6 +155,42 @@ func (s *sqlSession) RunQuery(ctx context.Context, sqlStr string, args map[strin
 	}
 
 	return &driver.QueryResult{Stats: &stats.Query{Elapsed: time.Since(started)}, Rows: emptyRows{}}, nil
+}
+
+type cancelRows struct {
+	rows   driver.Rows
+	cancel context.CancelFunc
+	done   bool
+}
+
+var _ driver.Rows = (*cancelRows)(nil)
+
+func (r *cancelRows) Columns() []string         { return r.rows.Columns() }
+func (r *cancelRows) Values() []any             { return r.rows.Values() }
+func (r *cancelRows) ReadAll(limit int) [][]any { return r.rows.ReadAll(limit) }
+func (r *cancelRows) Err() error                { return r.rows.Err() }
+
+func (r *cancelRows) Next() bool {
+	if r.rows.Next() {
+		return true
+	}
+
+	r.release()
+
+	return false
+}
+
+func (r *cancelRows) Close() error {
+	r.release()
+
+	return r.rows.Close()
+}
+
+func (r *cancelRows) release() {
+	if !r.done {
+		r.done = true
+		r.cancel()
+	}
 }
 
 func (*sqlSession) Prepare(context.Context, string, string) (driver.Prepared, error) {
@@ -299,7 +344,16 @@ func (d *Driver) RunQuery(
 	if len(args) == 0 && !returnsRows(sqlStr) {
 		started := time.Now()
 
-		result, err := d.db.ExecContext(ctx, sqlStr)
+		execCtx := ctx
+
+		if d.timeout > 0 {
+			var cancel context.CancelFunc
+
+			execCtx, cancel = context.WithTimeout(ctx, d.timeout)
+			defer cancel()
+		}
+
+		result, err := d.db.ExecContext(execCtx, sqlStr)
 		if err != nil {
 			return nil, hiveMessage(err)
 		}
