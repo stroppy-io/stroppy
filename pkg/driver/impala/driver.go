@@ -128,9 +128,8 @@ func (s *sqlSession) RunQuery(ctx context.Context, sqlStr string, args map[strin
 		}
 
 		if err := rows.Err(); err != nil {
+			defer cancel()
 			defer rows.Close()
-
-			cancel()
 
 			return nil, hiveMessage(err)
 		}
@@ -184,9 +183,12 @@ func (r *cancelRows) ReadAll(limit int) [][]any {
 }
 
 func (r *cancelRows) Err() error {
-	defer r.release()
+	err := r.rows.Err()
+	if err != nil {
+		r.release()
+	}
 
-	return r.rows.Err()
+	return err
 }
 
 func (r *cancelRows) Next() bool {
