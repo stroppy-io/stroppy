@@ -293,6 +293,14 @@ func InsertTyped(
 			chunkPaths, chunkStats, err := writeParquetFiles(
 				workerCtx, writer, prefix, chunk.Index, schema, cursor, options.Convert, fileRows, options.FlatFiles)
 			if err != nil {
+				statsMu.Lock()
+
+				paths = append(paths, chunkPaths...)
+				result.Bytes += chunkStats.bytes
+				result.GenerateSeconds += chunkStats.generate.Seconds()
+				result.WriteSeconds += chunkStats.write.Seconds()
+				statsMu.Unlock()
+
 				return err
 			}
 
@@ -379,6 +387,10 @@ func writeParquetFiles(
 		builder: array.NewRecordBuilder(memory.DefaultAllocator, schema),
 	}
 	defer sink.builder.Release()
+	defer func() {
+		paths = sink.paths
+		output = sink.stats
+	}()
 	defer func() { retErr = errors.Join(retErr, sink.closeFile()) }()
 
 	generated := insertprogress.NewGeneratedRowCounter(ctx)

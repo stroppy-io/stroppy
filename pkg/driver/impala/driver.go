@@ -92,11 +92,12 @@ func (d *Driver) OpenSession(ctx context.Context) (driver.Session, error) {
 		return nil, err
 	}
 
-	return &sqlSession{conn: conn}, nil
+	return &sqlSession{conn: conn, timeout: d.timeout}, nil
 }
 
 type sqlSession struct {
-	conn *sql.Conn
+	conn    *sql.Conn
+	timeout time.Duration
 }
 
 var _ driver.Session = (*sqlSession)(nil)
@@ -104,6 +105,13 @@ var _ driver.Session = (*sqlSession)(nil)
 func (s *sqlSession) RunQuery(ctx context.Context, sqlStr string, args map[string]any) (*driver.QueryResult, error) {
 	if len(args) > 0 {
 		return nil, errBoundArgs
+	}
+
+	if s.timeout > 0 {
+		var cancel context.CancelFunc
+
+		ctx, cancel = context.WithTimeout(ctx, s.timeout)
+		defer cancel()
 	}
 
 	sqlStr = trimStatement(sqlStr)
