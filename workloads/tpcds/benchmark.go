@@ -25,8 +25,6 @@ var (
 	errBenchmarkFresh    = errors.New("tpcds: a fresh benchmark load requires refresh-set 1")
 	errBenchmarkExisting = errors.New("tpcds: existing data requires explicit refresh-set " +
 		"with drop_schema and create_schema disabled")
-	errPreloadedContinuation = errors.New("tpcds: query-only benchmark starts from refresh-set 1; " +
-		"re-provision the managed tables for each fresh run")
 )
 
 const benchmarkDisclaimer = "Execution metric only; pricing, audit and data-accessibility " +
@@ -112,11 +110,7 @@ func (w *workload) configureBenchmark(
 		return errBenchmarkOptions
 	}
 
-	if queryOnlyDriver(w.driver) {
-		if set != 1 {
-			return errPreloadedContinuation
-		}
-	} else {
+	if !queryOnlyDriver(w.driver) {
 		if d.Execution.Enabled("load_data") && set != 1 {
 			return errBenchmarkFresh
 		}

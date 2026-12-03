@@ -181,7 +181,7 @@ func TestBenchmarkContribution(t *testing.T) {
 	}
 }
 
-func TestEngineBenchmarkContinuationRejected(t *testing.T) {
+func TestEngineBenchmarkContinuationAccepted(t *testing.T) {
 	for _, driver := range []bench.DriverTypeName{bench.DriverTrino, bench.DriverImpala} {
 		catalog, err := bench.NewCatalog(Test)
 		if err != nil {
@@ -191,7 +191,7 @@ func TestEngineBenchmarkContinuationRejected(t *testing.T) {
 		_, err = catalog.Resolve("tpcds", bench.ParamInputs{CLI: map[string]string{
 			"benchmark": "true", "streams": "4", "refresh-set": "2",
 		}}, map[string]bench.DriverConfig{"": {Kind: driver}})
-		if err == nil || !strings.Contains(err.Error(), "refresh-set 1") {
+		if err != nil {
 			t.Fatalf("%s continuation: %v", driver, err)
 		}
 	}

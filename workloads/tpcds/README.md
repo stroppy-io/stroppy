@@ -399,9 +399,10 @@ CREATE DATABASE IF NOT EXISTS tpcds_iceberg LOCATION 's3a://warehouse/impala'" \
 
 `create_schema` and `refresh_schema` run before provisioning. Impala catalog
 propagation is asynchronous; the workload retries `REFRESH` and staging writes
-until they succeed. Provisioning drops the marker and rebuilds the managed
-tables, so an engine benchmark starts from set 1; `--refresh-set` greater than 1
-is rejected for Trino and Impala.
+until they succeed. The `provision_iceberg` step drops the marker and rebuilds the managed tables, so
+a fresh engine benchmark starts from set 1. To continue an already maintained
+dataset, skip provisioning and pass the report's `next_set` as `--refresh-set`;
+select only the maintenance steps so the marker is not dropped.
 
 ## Read-only query benchmark
 
