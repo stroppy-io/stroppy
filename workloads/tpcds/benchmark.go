@@ -25,6 +25,8 @@ var (
 	errBenchmarkFresh    = errors.New("tpcds: a fresh benchmark load requires refresh-set 1")
 	errBenchmarkExisting = errors.New("tpcds: existing data requires explicit refresh-set " +
 		"with drop_schema and create_schema disabled")
+	errPreloadedContinuation = errors.New("tpcds: query-only benchmark starts from refresh-set 1; " +
+		"re-provision the managed tables for each fresh run")
 )
 
 const benchmarkDisclaimer = "Execution metric only; pricing, audit and data-accessibility " +
@@ -110,7 +112,11 @@ func (w *workload) configureBenchmark(
 		return errBenchmarkOptions
 	}
 
-	if !queryOnlyDriver(w.driver) {
+	if queryOnlyDriver(w.driver) {
+		if set != 1 {
+			return errPreloadedContinuation
+		}
+	} else {
 		if d.Execution.Enabled("load_data") && set != 1 {
 			return errBenchmarkFresh
 		}
@@ -176,8 +182,12 @@ func (w *workload) declareBenchmark(
 			maintenance = w.benchmark.Phases[len(w.benchmark.Phases)-2]
 		}
 
-		node := g.WorkerNode(phase.name, w.benchmarkInitializer(state, wrap),
-			bench.OncePerWorker(phase.workers), bench.RetainSession()).After((*previous)...)
+		options := []bench.StepOption{bench.OncePerWorker(phase.workers)}
+		if !queryOnlyDriver(w.driver) {
+			options = append(options, bench.RetainSession())
+		}
+
+		node := g.WorkerNode(phase.name, w.benchmarkInitializer(state, wrap), options...).After((*previous)...)
 		node.AfterResult(func(result bench.Result) {
 			state.Status = string(result.Status)
 
@@ -377,10 +387,19 @@ func benchmarkQueryOrder(queries []namedQuery, stream int) ([]namedQuery, error)
 	return out, nil
 }
 
-func benchmarkLoadSeconds(snapshot bench.ReportContext) (float64, bool) {
+func benchmarkLoadSeconds(
+	snapshot bench.ReportContext, queryOnly bool, driver bench.DriverTypeName,
+) (float64, bool) {
 	wanted := map[string]bool{
 		"create_schema": false, "load_data": false, "create_indexes": false,
 		"analyze": false, "prepare_maintenance": false,
+	}
+	if queryOnly {
+		wanted = map[string]bool{"create_schema": false, "prepare_maintenance": false}
+		if driver == bench.DriverImpala {
+			wanted["refresh_schema"] = false
+			wanted["provision_iceberg"] = false
+		}
 	}
 
 	var seconds float64
@@ -404,7 +423,7 @@ func benchmarkLoadSeconds(snapshot bench.ReportContext) (float64, bool) {
 func (w *workload) benchmarkContribution(snapshot bench.ReportContext) (bench.ReportContribution, error) {
 	value := *w.benchmark
 	value.TLD, value.TPT, value.TTT, value.TDM = 0, 0, 0, 0
-	loadSeconds, loaded := benchmarkLoadSeconds(snapshot)
+	loadSeconds, loaded := benchmarkLoadSeconds(snapshot, queryOnlyDriver(w.driver), w.driver)
 	value.SequenceValid = loaded && snapshot.Status == report.StatusCompleted && len(value.Phases) == 5 &&
 		len(value.Attempts) == 11*w.streams && value.FirstSet == 1
 	value.TLD = .01 * float64(w.streams) * loadSeconds / 3600

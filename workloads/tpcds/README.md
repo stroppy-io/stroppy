@@ -366,8 +366,8 @@ have no transactions, so each engine statement commits on its own and the
 maintenance marker is refreshed after each set.
 
 Trino runs maintenance directly on the Iceberg v2 tables in the REST catalog.
-Staging tables are created and truncated inside the `tpcds` namespace, and wide
-decimal expressions are cast to `DECIMAL(38,2)` before the inserted rows:
+Staging tables are created and truncated inside the `tpcds` namespace, and the
+insert targets use the catalog schema unchanged:
 
 ```bash
 ./build/stroppy run tpcds -d trino \
@@ -377,11 +377,21 @@ decimal expressions are cast to `DECIMAL(38,2)` before the inserted rows:
 
 Impala's external Parquet tables are read-only, so the workload first copies
 them into managed Iceberg v2 tables in the `tpcds_iceberg` Hive database with the
-`provision_iceberg` step; maintenance deletes and updates then run there. The
-session URL must select `tpcds_iceberg`, because the SQL assets use unqualified
-table names:
+`provision_iceberg` step; maintenance deletes and updates then run there. Those
+managed targets use `DECIMAL(38,2)`, and decimal expressions are explicitly cast
+before insertion; the external tables keep the Parquet schema.
+
+The session URL must select `tpcds_iceberg`, because the SQL assets use
+unqualified table names. The driver connects before the provisioning step, so
+create the database once first (on a fresh stack):
 
 ```bash
+./build/stroppy run execute_sql -d impala \
+  -D url='impala://localhost:21050/default?auth=NOSASL' \
+  --sql-body "--= p
+CREATE DATABASE IF NOT EXISTS tpcds_iceberg LOCATION 's3a://warehouse/impala'" \
+  --executor shared-iterations --iterations 1
+
 ./build/stroppy run tpcds -d impala \
   -D url='impala://localhost:21050/tpcds_iceberg?auth=NOSASL' \
   --benchmark=true --streams 4 --scale-factor 1 --refresh-set 1
@@ -389,9 +399,9 @@ table names:
 
 `create_schema` and `refresh_schema` run before provisioning. Impala catalog
 propagation is asynchronous; the workload retries `REFRESH` and staging writes
-until they succeed. A fresh `tpcds/s3` reload clears the data but not a stale
-`stroppy_tpcds_refresh` marker, so drop that table before the first maintenance
-run on a reloaded dataset.
+until they succeed. Provisioning drops the marker and rebuilds the managed
+tables, so an engine benchmark starts from set 1; `--refresh-set` greater than 1
+is rejected for Trino and Impala.
 
 ## Read-only query benchmark
 

@@ -36,7 +36,9 @@ func TestBenchmarkOrdering(t *testing.T) {
 }
 
 func TestBenchmarkDefinition(t *testing.T) {
-	for _, driver := range []bench.DriverTypeName{bench.DriverPostgres, bench.DriverMySQL} {
+	for _, driver := range []bench.DriverTypeName{
+		bench.DriverPostgres, bench.DriverMySQL, bench.DriverTrino, bench.DriverImpala,
+	} {
 		catalog, err := bench.NewCatalog(Test)
 		if err != nil {
 			t.Fatal(err)
@@ -175,6 +177,22 @@ func TestBenchmarkContribution(t *testing.T) {
 		value = contribution.Data.(benchmarkState)
 		if value.SequenceValid || value.Score != nil {
 			t.Fatalf("invalid score: %+v", value)
+		}
+	}
+}
+
+func TestEngineBenchmarkContinuationRejected(t *testing.T) {
+	for _, driver := range []bench.DriverTypeName{bench.DriverTrino, bench.DriverImpala} {
+		catalog, err := bench.NewCatalog(Test)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		_, err = catalog.Resolve("tpcds", bench.ParamInputs{CLI: map[string]string{
+			"benchmark": "true", "streams": "4", "refresh-set": "2",
+		}}, map[string]bench.DriverConfig{"": {Kind: driver}})
+		if err == nil || !strings.Contains(err.Error(), "refresh-set 1") {
+			t.Fatalf("%s continuation: %v", driver, err)
 		}
 	}
 }

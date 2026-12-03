@@ -512,6 +512,9 @@ func (s *parquetSink) openFile() error {
 		parquet.NewWriterProperties(parquet.WithCompression(compress.Codecs.Snappy)),
 		pqarrow.DefaultWriterProps())
 	if err != nil {
+		s.paths = append(s.paths, path)
+		s.fileIndex++
+
 		return errors.Join(err, file.Close())
 	}
 
@@ -546,6 +549,11 @@ func (s *parquetSink) closeFile() error {
 		err = errors.Join(err, counter.Close())
 	}
 
+	// Keep the path even when close fails: the partial object exists and the
+	// attempt cleanup must remove it.
+	s.paths = append(s.paths, path)
+	s.fileIndex++
+
 	if err != nil {
 		return err
 	}
@@ -553,9 +561,6 @@ func (s *parquetSink) closeFile() error {
 	if counter != nil {
 		s.stats.bytes += counter.bytes
 	}
-
-	s.paths = append(s.paths, path)
-	s.fileIndex++
 
 	return nil
 }
