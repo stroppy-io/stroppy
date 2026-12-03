@@ -148,6 +148,7 @@ services:
     command: ["-redirect_stdout_stderr=false", "-logtostderr", "-v=1",
               "-hms_event_polling_interval_s=1", "-invalidate_tables_timeout_s=999999"]
     environment:
+      JAVA_TOOL_OPTIONS: "-Xmx4g"
       AWS_ACCESS_KEY_ID: ${STROPPY_S3_ACCESS_KEY:-stroppy}
       AWS_SECRET_ACCESS_KEY: ${STROPPY_S3_SECRET_KEY:-stroppy-local-only}
       AWS_REGION: us-east-1
@@ -172,7 +173,7 @@ services:
               "-default_query_options=mt_dop=1,default_file_format=parquet,default_transactional_type=insert_only",
               "-mem_limit=24gb"]
     environment:
-      JAVA_TOOL_OPTIONS: "-Xmx1g"
+      JAVA_TOOL_OPTIONS: "-Xmx4g"
       AWS_ACCESS_KEY_ID: ${STROPPY_S3_ACCESS_KEY:-stroppy}
       AWS_SECRET_ACCESS_KEY: ${STROPPY_S3_SECRET_KEY:-stroppy-local-only}
       AWS_REGION: us-east-1
