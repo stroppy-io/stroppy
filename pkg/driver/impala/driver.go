@@ -165,10 +165,24 @@ type cancelRows struct {
 
 var _ driver.Rows = (*cancelRows)(nil)
 
-func (r *cancelRows) Columns() []string         { return r.rows.Columns() }
-func (r *cancelRows) Values() []any             { return r.rows.Values() }
-func (r *cancelRows) ReadAll(limit int) [][]any { return r.rows.ReadAll(limit) }
-func (r *cancelRows) Err() error                { return r.rows.Err() }
+func (r *cancelRows) Columns() []string { return r.rows.Columns() }
+func (r *cancelRows) Values() []any     { return r.rows.Values() }
+func (r *cancelRows) ReadAll(limit int) [][]any {
+	var result [][]any
+
+	for r.Next() {
+		if limit > 0 && len(result) >= limit {
+			break
+		}
+
+		result = append(result, r.Values())
+	}
+
+	_ = r.Close()
+
+	return result
+}
+func (r *cancelRows) Err() error { return r.rows.Err() }
 
 func (r *cancelRows) Next() bool {
 	if r.rows.Next() {
