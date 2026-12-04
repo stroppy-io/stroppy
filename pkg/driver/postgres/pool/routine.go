@@ -44,7 +44,9 @@ func prepareRoutineConnection(ctx context.Context, conn *pgx.Conn) (bool, error)
 
 	var requested string
 
-	if isolation != config.TxIsolationLevelUnspecified {
+	switch isolation {
+	case config.TxIsolationLevelUnspecified, config.TxIsolationLevelNone, config.TxIsolationLevelConnectionOnly:
+	default:
 		name, err := driver.IsolationSQL(isolation)
 		if err != nil {
 			return true, err
