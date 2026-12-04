@@ -1,6 +1,7 @@
 package tpcds
 
 import (
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
@@ -197,6 +198,56 @@ func TestEngineBenchmarkContinuationAccepted(t *testing.T) {
 		})
 		if err != nil {
 			t.Fatalf("%s continuation: %v", driver, err)
+		}
+	}
+}
+
+func TestEngineBenchmarkProvisioningRequiresFirstSet(t *testing.T) {
+	catalog, err := bench.NewCatalog(Test)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, driver := range []bench.DriverTypeName{bench.DriverImpala, bench.DriverTrino} {
+		_, err := catalog.Resolve("tpcds", bench.ParamInputs{CLI: map[string]string{
+			"benchmark": "true", "refresh-set": "2",
+		}}, map[string]bench.DriverConfig{"": {Kind: driver}})
+		if driver == bench.DriverImpala {
+			if !errors.Is(err, errBenchmarkFresh) {
+				t.Fatalf("Impala accepted provisioning at set 2: %v", err)
+			}
+		} else if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestMaintenanceTransformsMatchAcrossEngines(t *testing.T) {
+	data, err := files.ReadFile("maintenance.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	shared := bench.ParseSQL(string(data))
+	for _, name := range []string{"maintenance.trino.sql", "maintenance.impala.sql"} {
+		data, err = files.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		engine := bench.ParseSQL(string(data))
+
+		for _, function := range maintenanceFunctions {
+			if len(function.sources) == 0 {
+				continue
+			}
+
+			want, _ := shared.Query(function.name, "rows")
+
+			got, _ := engine.Query(function.name, "rows")
+			if got != want {
+				t.Fatalf("%s %s differs from shared transform", name, function.name)
+			}
 		}
 	}
 }

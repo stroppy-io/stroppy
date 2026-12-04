@@ -459,7 +459,7 @@ func (w *workload) benchmarkContribution(snapshot bench.ReportContext) (bench.Re
 	}
 
 	if queryOnlyDriver(w.driver) {
-		value.Reason = "Preloaded object-store data has no measured initial load; QphDS@SF is withheld."
+		value.Reason += " Preloaded object-store data has no measured initial load."
 	}
 
 	if snapshot.Status != report.StatusCompleted {

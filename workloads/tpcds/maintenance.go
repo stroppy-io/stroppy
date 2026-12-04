@@ -144,6 +144,9 @@ func (w *workload) checkMaintenanceRow(row []any, set int64) error {
 // for a preceding dataset reset to reach catalogd.
 func (w *workload) createEngineMaintenanceMarker(ctx context.Context, b *bench.Bench) error {
 	ddl := w.engineMaintenanceDDL()
+	if w.driver == bench.DriverImpala && w.maintenanceReset {
+		ddl = strings.Replace(ddl, "CREATE TABLE IF NOT EXISTS", "CREATE TABLE", 1)
+	}
 
 	deadline := time.Now().Add(10 * time.Second)
 
@@ -623,8 +626,6 @@ func (w *workload) insertSingleSourceEngine(
 		}
 
 		if loaded == 0 {
-			_ = b.Exec(ctx, "DROP TABLE IF EXISTS "+table, nil)
-
 			break
 		}
 
@@ -645,6 +646,8 @@ func (w *workload) insertSingleSourceEngine(
 		if err := b.Exec(ctx, "DROP TABLE IF EXISTS "+table, nil); err != nil {
 			return total, err
 		}
+
+		tables = tables[:len(tables)-1]
 	}
 
 	if err := w.refreshEngine(ctx, b, function.table); err != nil {
@@ -659,7 +662,7 @@ func (w *workload) insertSingleSourceEngine(
 // INSERT VALUES path leaks TExpr/union memory for large batches and blacklists
 // the only backend; a text scan keeps the same rows without those expressions.
 //
-//nolint:gocognit // staging sources share one upload, refresh and insert sequence.
+
 func (w *workload) insertMaintenanceExternal(
 	ctx context.Context, b *bench.Bench, set int64, function maintenanceFunction,
 ) (committed int64, retErr error) {
@@ -698,12 +701,7 @@ func (w *workload) insertMaintenanceExternal(
 
 		path := filepath.Join(w.benchmark.directory, strconv.FormatInt(set, 10), source+".dat")
 
-		data, loaded, err := engineStagingText(path)
-		if err != nil {
-			return 0, err
-		}
-
-		location, path, err := engineStagingLocation(ctx, properties, w.stagingID, source, data)
+		location, path, loaded, err := engineStagingLocation(ctx, properties, w.stagingID, source, path)
 		if path != "" {
 			paths = append(paths, path)
 		}
@@ -747,35 +745,30 @@ func (w *workload) insertMaintenanceExternal(
 	return rows, nil
 }
 
-func engineStagingText(path string) (dataOut []byte, rows int64, errOut error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, 0, err
-	}
+func engineStagingText(ctx context.Context, input io.Reader, output io.Writer) (rows int64, errOut error) {
+	scanner := bufio.NewScanner(input)
+	writer := bufio.NewWriter(output)
 
-	if len(data) == 0 {
-		return nil, 0, nil
-	}
+	for scanner.Scan() {
+		if err := ctx.Err(); err != nil {
+			return rows, err
+		}
 
-	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
-
-	var text strings.Builder
-	text.Grow(len(data))
-
-	for _, line := range lines {
-		cells := strings.Split(strings.TrimSuffix(line, "|"), "|")
-
+		cells := strings.Split(strings.TrimSuffix(scanner.Text(), "|"), "|")
 		for i := range cells {
 			if cells[i] == "" {
 				cells[i] = "\\N"
 			}
 		}
 
-		text.WriteString(strings.Join(cells, "|"))
-		text.WriteByte(10)
+		if _, err := writer.WriteString(strings.Join(cells, "|") + "\n"); err != nil {
+			return rows, err
+		}
+
+		rows++
 	}
 
-	return []byte(text.String()), int64(len(lines)), nil
+	return rows, errors.Join(scanner.Err(), writer.Flush())
 }
 
 func engineStagingProperties() map[string]string {
@@ -789,8 +782,8 @@ func engineStagingProperties() map[string]string {
 }
 
 func engineStagingLocation(
-	ctx context.Context, properties map[string]string, run, source string, data []byte,
-) (locationOut, pathOut string, retErr error) {
+	ctx context.Context, properties map[string]string, run, source, inputPath string,
+) (locationOut, pathOut string, rows int64, retErr error) {
 	root := strings.TrimRight(os.Getenv("STROPPY_S3_STAGING_ROOT"), "/")
 	if root == "" {
 		root = "s3://warehouse/stroppy-tpcds-staging"
@@ -800,7 +793,7 @@ func engineStagingLocation(
 
 	storage, err := iceio.LoadFS(ctx, properties, location)
 	if err != nil {
-		return "", "", fmt.Errorf("create staging filesystem: %w", err)
+		return "", "", 0, fmt.Errorf("create staging filesystem: %w", err)
 	}
 
 	if closer, ok := storage.(io.Closer); ok {
@@ -809,15 +802,30 @@ func engineStagingLocation(
 
 	writer, ok := storage.(iceio.WriteFileIO)
 	if !ok {
-		return "", "", fmt.Errorf("%w: %s", errStagingWrite, location)
+		return "", "", 0, fmt.Errorf("%w: %s", errStagingWrite, location)
 	}
+
+	file, err := os.Open(inputPath)
+	if err != nil {
+		return "", "", 0, err
+	}
+	defer func() { retErr = errors.Join(retErr, file.Close()) }()
 
 	path := location + "/" + source + ".dat"
-	if err := writer.WriteFile(path, data); err != nil {
-		return "", path, fmt.Errorf("upload staging %s: %w", source, err)
+
+	object, err := writer.Create(path)
+	if err != nil {
+		return "", path, 0, err
 	}
 
-	return strings.Replace(location, "s3://", "s3a://", 1), path, nil
+	rows, err = engineStagingText(ctx, file, object)
+
+	err = errors.Join(err, object.Close())
+	if err != nil {
+		return "", path, rows, fmt.Errorf("upload staging %s: %w", source, err)
+	}
+
+	return strings.Replace(location, "s3://", "s3a://", 1), path, rows, nil
 }
 
 func cleanupEngineStaging(
@@ -1269,39 +1277,18 @@ func stagingQuotedColumns(ddl string) []bool {
 		return nil
 	}
 
-	body := ddl[open+1 : end]
-
 	var quoted []bool
 
-	depth := 0
-	start := 0
-
-	add := func(part string) {
+	for _, part := range splitSelectList(ddl[open+1 : end]) {
 		fields := strings.Fields(part)
 		if len(fields) < 2 {
-			return
+			continue
 		}
 
 		kind := strings.ToLower(fields[1])
 		quoted = append(quoted, strings.HasPrefix(kind, "char") ||
 			strings.HasPrefix(kind, "varchar") || strings.HasPrefix(kind, "string"))
 	}
-
-	for i, ch := range body {
-		switch ch {
-		case '(':
-			depth++
-		case ')':
-			depth--
-		case ',':
-			if depth == 0 {
-				add(body[start:i])
-				start = i + 1
-			}
-		}
-	}
-
-	add(body[start:])
 
 	return quoted
 }

@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/stroppy-io/stroppy/v6/pkg/config"
+	"github.com/stroppy-io/stroppy/v6/pkg/driver"
 )
 
 func TestHiveDSN(t *testing.T) {
@@ -47,6 +48,10 @@ func TestReturnsRows(t *testing.T) {
 		"/* unfinished":                             false,
 		"with x as (select 1) select 1":             true,
 		"values (1)":                                true,
+		"values(1,2)":                               true,
+		"select(1)":                                 true,
+		"(SELECT 1) UNION ALL (SELECT 2)":           true,
+		"(/* comment */ SELECT 1)":                  true,
 		"show tables":                               true,
 		"INSERT INTO t VALUES (1)":                  false,
 		"create table t (a int)":                    false,
@@ -58,11 +63,31 @@ func TestReturnsRows(t *testing.T) {
 	}
 }
 
+func TestSessionRejectsTransactionIsolation(t *testing.T) {
+	session := &sqlSession{}
+	for _, level := range []config.TxIsolationLevel{
+		config.TxIsolationLevelReadCommitted, config.TxIsolationLevelSerializable, config.TxIsolationLevelUnspecified,
+	} {
+		_, err := session.Begin(t.Context(), level)
+		require.ErrorIs(t, err, driver.ErrSessionUnsupported)
+	}
+
+	for _, level := range []config.TxIsolationLevel{
+		config.TxIsolationLevelConnectionOnly, config.TxIsolationLevelNone,
+	} {
+		tx, err := session.Begin(t.Context(), level)
+		require.NoError(t, err)
+		require.Equal(t, level, tx.Isolation())
+	}
+}
+
 func TestTxPassThrough(t *testing.T) {
 	d := &Driver{}
-	tx, err := d.Begin(context.Background(), config.TxIsolationLevelUnspecified)
+	_, err := d.Begin(t.Context(), config.TxIsolationLevelSerializable)
+	require.ErrorIs(t, err, driver.ErrSessionUnsupported)
+	tx, err := d.Begin(context.Background(), config.TxIsolationLevelConnectionOnly)
 	require.NoError(t, err)
 	require.NoError(t, tx.Commit(context.Background()))
 	require.NoError(t, tx.Rollback(context.Background()))
-	require.Equal(t, config.TxIsolationLevelUnspecified, tx.Isolation())
+	require.Equal(t, config.TxIsolationLevelConnectionOnly, tx.Isolation())
 }

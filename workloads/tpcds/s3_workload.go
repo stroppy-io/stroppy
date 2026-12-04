@@ -174,7 +174,7 @@ func (w *s3Workload) dataLocation(name string) string {
 const attemptCleanupTimeout = 30 * time.Second
 
 // purgeAttempt removes only this attempt's uploaded files. The data directory
-// can hold files from earlier runs, which Impala reads directly, so a failed
+// can hold committed files from earlier runs, so a failed
 // insert or append must not delete them.
 func purgeAttempt(ctx context.Context, props iceberg.Properties, paths []string) error {
 	if len(paths) == 0 {
@@ -184,15 +184,24 @@ func purgeAttempt(ctx context.Context, props iceberg.Properties, paths []string)
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), attemptCleanupTimeout)
 	defer cancel()
 
-	var err error
+	storage, err := iceio.LoadFS(cleanupCtx, props, paths[0])
+	if err != nil {
+		return err
+	}
+
+	if closer, ok := storage.(io.Closer); ok {
+		defer closer.Close()
+	}
+
+	var cleanupErr error
 
 	for _, path := range paths {
-		if removeErr := purgeDataPrefix(cleanupCtx, props, path); removeErr != nil {
-			err = errors.Join(err, removeErr)
+		if err := storage.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("remove %s: %w", path, err))
 		}
 	}
 
-	return err
+	return cleanupErr
 }
 
 // prefixEmpty reports whether the location holds no objects. A reset may reuse
@@ -650,7 +659,7 @@ func (w *s3Workload) tryLoadTable(
 
 	result, err := s3.InsertTyped(ctx, w.properties(), location, schema, source,
 		s3.InsertOptions{
-			Workers: w.workers, FileRows: w.fileRows, Convert: s3.TextRowConverter(schema), FlatFiles: true,
+			Workers: w.workers, FileRows: w.fileRows, Convert: s3.TextRowConverter(schema),
 		})
 	if err != nil {
 		if result != nil {

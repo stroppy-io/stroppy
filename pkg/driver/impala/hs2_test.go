@@ -3,10 +3,14 @@ package impala
 import (
 	"context"
 	"database/sql/driver"
+	"errors"
+	"io"
+	"net"
 	"testing"
 	"time"
 
 	"github.com/apache/thrift/lib/go/thrift"
+	"github.com/beltran/gohive/v2"
 	"github.com/beltran/gohive/v2/hiveserver"
 	"github.com/stretchr/testify/require"
 )
@@ -16,6 +20,11 @@ type statementClient struct {
 	states                     []hiveserver.TOperationState
 	polls, submissions, closes int
 	poll                       func(ctx context.Context) error
+	cancels, sessions          int
+	closeError                 error
+	modified                   int64
+	fetches                    []*hiveserver.TFetchResultsResp
+	calls                      []string
 }
 
 func successStatus() *hiveserver.TStatus {
@@ -48,7 +57,7 @@ func (c *statementClient) GetOperationStatus(
 
 	return &hiveserver.TGetOperationStatusResp{
 		Status:         successStatus(),
-		OperationState: &state, ErrorMessage: &message,
+		OperationState: &state, ErrorMessage: &message, NumModifiedRows: &c.modified,
 	}, nil
 }
 
@@ -56,8 +65,36 @@ func (c *statementClient) CloseOperation(
 	_ context.Context, _ *hiveserver.TCloseOperationReq,
 ) (*hiveserver.TCloseOperationResp, error) {
 	c.closes++
+	c.calls = append(c.calls, "close")
 
-	return &hiveserver.TCloseOperationResp{Status: successStatus()}, nil
+	return &hiveserver.TCloseOperationResp{Status: successStatus()}, c.closeError
+}
+
+func (c *statementClient) CancelOperation(
+	ctx context.Context, _ *hiveserver.TCancelOperationReq,
+) (*hiveserver.TCancelOperationResp, error) {
+	c.cancels++
+	c.calls = append(c.calls, "cancel")
+
+	return &hiveserver.TCancelOperationResp{Status: successStatus()}, ctx.Err()
+}
+
+func (c *statementClient) CloseSession(
+	ctx context.Context, _ *hiveserver.TCloseSessionReq,
+) (*hiveserver.TCloseSessionResp, error) {
+	c.sessions++
+	c.calls = append(c.calls, "session")
+
+	return &hiveserver.TCloseSessionResp{Status: successStatus()}, ctx.Err()
+}
+
+func (c *statementClient) FetchResults(
+	_ context.Context, _ *hiveserver.TFetchResultsReq,
+) (*hiveserver.TFetchResultsResp, error) {
+	response := c.fetches[0]
+	c.fetches = c.fetches[1:]
+
+	return response, nil
 }
 
 func TestStatementWaitsForTerminalState(t *testing.T) {
@@ -85,19 +122,88 @@ func TestStatementWaitsForTerminalState(t *testing.T) {
 }
 
 func TestStatementCancellationDoesNotReplay(t *testing.T) {
-	client := &statementClient{poll: func(ctx context.Context) error {
-		<-ctx.Done()
-
-		return ctx.Err()
-	}}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+	client := &statementClient{
+		states: []hiveserver.TOperationState{hiveserver.TOperationState_RUNNING_STATE},
+	}
 	conn := &hs2Conn{client: client, transport: thrift.NewTMemoryBuffer()}
 
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
 	defer cancel()
 
 	_, err := conn.ExecContext(ctx, "INSERT INTO t VALUES (1)", nil)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.Equal(t, 1, client.submissions)
+	require.Equal(t, []string{"cancel", "close", "session"}, client.calls)
+	require.False(t, conn.IsValid())
+}
+
+func TestFinishedStatementSurvivesCleanupError(t *testing.T) {
+	client := &statementClient{
+		states:     []hiveserver.TOperationState{hiveserver.TOperationState_FINISHED_STATE},
+		closeError: errors.New("close failed"), modified: 17,
+	}
+	conn := &hs2Conn{client: client, transport: thrift.NewTMemoryBuffer()}
+	result, err := conn.ExecContext(t.Context(), "INSERT INTO t VALUES (1)", nil)
+	require.NoError(t, err)
+	count, err := result.RowsAffected()
+	require.NoError(t, err)
+	require.Equal(t, int64(17), count)
+	require.Equal(t, 1, client.submissions)
+	require.False(t, conn.IsValid())
+}
+
+func TestEmptyFetchContinuesWhenMoreRowsRemain(t *testing.T) {
+	more := true
+	client := &statementClient{fetches: []*hiveserver.TFetchResultsResp{
+		{Status: &hiveserver.TStatus{StatusCode: hiveserver.TStatusCode_STILL_EXECUTING_STATUS}},
+		{Status: successStatus(), HasMoreRows: &more, Results: &hiveserver.TRowSet{}},
+		{Status: successStatus(), Results: &hiveserver.TRowSet{Columns: []*hiveserver.TColumn{
+			{I64Val: &hiveserver.TI64Column{Values: []int64{42}}},
+		}}},
+	}}
+	rows := &hs2Rows{
+		conn: &hs2Conn{client: client, transport: thrift.NewTMemoryBuffer()},
+		ctx:  t.Context(), handle: &hiveserver.TOperationHandle{HasResultSet: true},
+	}
+	values := make([]driver.Value, 1)
+	require.NoError(t, rows.Next(values))
+	require.Equal(t, int64(42), values[0])
+	require.Empty(t, client.fetches)
+}
+
+func TestTransportFailureInvalidatesConnection(t *testing.T) {
+	conn := &hs2Conn{transport: thrift.NewTMemoryBuffer()}
+	_, err := hs2RPC(t.Context(), conn, func() (int, error) { return 0, io.EOF })
+	require.ErrorIs(t, err, io.EOF)
+	require.False(t, conn.IsValid())
+}
+
+func TestSASLConnectionCancellation(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+
+	defer listener.Close()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+
+	dsn, err := gohive.ParseDSN("hive://" + listener.Addr().String() + "/default?auth=NONE")
+	require.NoError(t, err)
+	_, err = hs2Transport(ctx, dsn)
+	require.Error(t, err)
+}
+
+func TestCancelledRowsCancelServerOperation(t *testing.T) {
+	client := &statementClient{}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	rows := &hs2Rows{
+		conn: &hs2Conn{client: client, transport: thrift.NewTMemoryBuffer()},
+		ctx:  ctx, handle: &hiveserver.TOperationHandle{HasResultSet: true},
+	}
+	require.NoError(t, rows.Close())
+	require.Equal(t, []string{"cancel", "close", "session"}, client.calls)
 }
 
 func TestHS2Columns(t *testing.T) {

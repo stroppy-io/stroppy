@@ -12,12 +12,12 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 
 ### Added
 
-- TPC-DS can run the complete power, throughput, and maintenance sequence on preloaded object-store tables; Trino maintenance uses the REST catalog directly and Impala maintenance provisions managed Iceberg v2 tables from the external Parquet copy. ([#306](https://github.com/stroppy-io/stroppy/pull/306))
+- TPC-DS can run the complete power, throughput, and maintenance sequence on preloaded object-store tables; Trino maintenance uses the REST catalog directly and Impala maintenance provisions managed Iceberg v2 tables from committed source snapshots. ([#306](https://github.com/stroppy-io/stroppy/pull/306))
 - TPC-DS object-store runs use engine maintenance SQL (`maintenance.trino.sql`, `maintenance.impala.sql`), with persistent staging tables and explicit decimal/null handling for Trino and Impala. ([#306](https://github.com/stroppy-io/stroppy/pull/306))
 
 ### Changed
 
-- `tpcds/s3` now writes Parquet files directly under each table's `data/` folder, so Impala external tables scan them without missing nested attempt directories. ([#306](https://github.com/stroppy-io/stroppy/pull/306))
+- Impala registers TPC-DS tables through the `tpcds_rest` Iceberg catalog, so queries see committed snapshots rather than raw folders containing uncommitted files. ([#306](https://github.com/stroppy-io/stroppy/pull/306))
 - TPC-DS Impala maintenance stages each refresh set as external pipe-delimited text tables on the object store, avoiding the Impala 4.5 INSERT VALUES memory leak that blacklists the backend at large scale. ([#306](https://github.com/stroppy-io/stroppy/pull/306))
 
 ### Fixed
@@ -25,7 +25,7 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 - Impala DDL and DML statements no longer panic in the driver; statements without result sets use the execution path, and catalog propagation is retried for staging and marker tables. ([#306](https://github.com/stroppy-io/stroppy/pull/306))
 - Impala `SELECT` statements whose first keyword is followed by a newline now return rows instead of an empty result. ([#306](https://github.com/stroppy-io/stroppy/pull/306))
 - TPC-DS maintenance preserves replay protection on existing datasets, verifies exclusive refresh claims, reports partially committed changes, and cleans temporary staging tables and objects after failures or cancellation. ([#306](https://github.com/stroppy-io/stroppy/pull/306))
-- Impala waits for terminal statement status before reporting success, including failures received after submission. ([#306](https://github.com/stroppy-io/stroppy/pull/306))
+- Impala waits for terminal statement status, cancels timed-out server operations, rejects unsupported transaction isolation, and keeps completed writes successful when operation cleanup fails. ([#306](https://github.com/stroppy-io/stroppy/pull/306))
 - Object-store benchmarks withhold QphDS@SF because their initial data load occurs in a separate invocation; per-phase query and maintenance measurements remain available. ([#306](https://github.com/stroppy-io/stroppy/pull/306))
 
 ## [6.6.0] - 2026-12-01

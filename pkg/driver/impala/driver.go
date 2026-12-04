@@ -58,7 +58,7 @@ func NewDriver(ctx context.Context, opts driver.Options) (*Driver, error) {
 		return nil, err
 	}
 
-	db := sql.OpenDB(hs2Connector{dsn: dsn})
+	db := sql.OpenDB(hs2Connector{dsn: dsn, logger: lg})
 
 	if err := sqldriver.ApplySQLConfig(db, opts.Config.SQL); err != nil {
 		db.Close()
@@ -212,6 +212,10 @@ func (*sqlSession) Prepare(context.Context, string, string) (driver.Prepared, er
 }
 
 func (s *sqlSession) Begin(_ context.Context, level config.TxIsolationLevel) (driver.SessionTx, error) {
+	if level != config.TxIsolationLevelConnectionOnly && level != config.TxIsolationLevelNone {
+		return nil, driver.ErrSessionUnsupported
+	}
+
 	return &sessionTx{session: s, iso: level}, nil
 }
 
@@ -366,17 +370,19 @@ comments:
 			}
 
 			sqlStr = strings.TrimSpace(sqlStr[index+4:])
+		case strings.HasPrefix(sqlStr, "("):
+			sqlStr = strings.TrimSpace(sqlStr[1:])
 		default:
 			break comments
 		}
 	}
 
-	fields := strings.Fields(strings.ToLower(sqlStr))
-	if len(fields) == 0 {
-		return false
+	end := 0
+	for end < len(sqlStr) && (sqlStr[end] >= 'a' && sqlStr[end] <= 'z' || sqlStr[end] >= 'A' && sqlStr[end] <= 'Z') {
+		end++
 	}
 
-	switch fields[0] {
+	switch strings.ToLower(sqlStr[:end]) {
 	case "select", "with", "values", "show", "describe", "explain", "set":
 		return true
 	default:
@@ -395,8 +401,12 @@ func (emptyRows) ReadAll(int) [][]any { return nil }
 func (emptyRows) Err() error          { return nil }
 func (emptyRows) Close() error        { return nil }
 
-func (d *Driver) Begin(context.Context, config.TxIsolationLevel) (driver.Tx, error) {
-	return &tx{driver: d}, nil
+func (d *Driver) Begin(_ context.Context, level config.TxIsolationLevel) (driver.Tx, error) {
+	if level != config.TxIsolationLevelConnectionOnly && level != config.TxIsolationLevelNone {
+		return nil, driver.ErrSessionUnsupported
+	}
+
+	return &tx{driver: d, iso: level}, nil
 }
 
 func (*Driver) ClassifyError(error) driver.ErrorFacts { return driver.ErrorFacts{} }
@@ -406,6 +416,7 @@ func (d *Driver) Teardown(context.Context) error { return d.db.Close() }
 // tx is a pass-through: Impala has no transaction statements.
 type tx struct {
 	driver *Driver
+	iso    config.TxIsolationLevel
 }
 
 func (t *tx) RunQuery(ctx context.Context, sqlStr string, args map[string]any) (*driver.QueryResult, error) {
@@ -416,7 +427,7 @@ func (*tx) Commit(context.Context) error { return nil }
 
 func (*tx) Rollback(context.Context) error { return nil }
 
-func (*tx) Isolation() config.TxIsolationLevel { return config.TxIsolationLevelUnspecified }
+func (t *tx) Isolation() config.TxIsolationLevel { return t.iso }
 
 // dialect binds positional '?' placeholders, matching the HS2 protocol.
 type dialect struct{}

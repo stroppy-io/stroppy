@@ -319,14 +319,15 @@ AWS_ACCESS_KEY_ID=stroppy AWS_SECRET_ACCESS_KEY=stroppy-local-only \
   --scale-factor 0.01 --steps workload
 ```
 
-Impala registers the same Parquet folders as external tables in its Hive
-metastore, so `--steps create_schema,refresh_schema,workload` with a
-`schema.impala.sql` asset is supported; the asset points at
-`s3a://warehouse/tpcds/<table>/data`. Parquet files are written flat under
-`data/`, so the external tables see them without a recursive scan.
-An ordinary run also runs `refresh_schema` before the workload so a S3 reload's
-new file list is visible; select `--steps refresh_schema,workload` for a
-read-only run against the current metadata.
+Impala registers external Iceberg tables backed by the `tpcds_rest` catalog
+configured in `hive-site.xml`. The built-in schema maps each table to
+`tpcds.<table>` in that catalog. Both engines read committed snapshots, never
+raw data directories, so orphan files from failed or ambiguous uploads remain
+invisible. Files use attempt subdirectories; no flat-directory scan is needed.
+Use `--steps create_schema,refresh_schema,workload` to register tables, or
+`--steps refresh_schema,workload` to refresh existing snapshot-aware registrations.
+Existing external Parquet registrations must be dropped and recreated explicitly;
+`CREATE IF NOT EXISTS` does not change their storage type.
 See `test/compose.s3-engines.yml` for a local RustFS/Trino/Impala stack.
 Run `test/impala_conf/prepare.sh` first: it extracts the `hadoop-aws` and AWS
 SDK v2 jars the Hive metastore image does not ship.
@@ -378,11 +379,11 @@ after each maintenance function; the insert targets use the catalog schema uncha
   --benchmark=true --streams 4 --scale-factor 1 --refresh-set 1
 ```
 
-Impala's external Parquet tables are read-only, so the workload first copies
-them into managed Iceberg v2 tables in the `tpcds_iceberg` Hive database with the
-`provision_iceberg` step; maintenance deletes and updates then run there. Those
-managed targets use `DECIMAL(38,2)`, and decimal expressions are explicitly cast
-before insertion; the external tables keep the Parquet schema.
+Impala uses separate managed Iceberg v2 targets in the `tpcds_iceberg` Hive database
+so maintenance does not modify the REST-catalog source dataset. The workload copies
+committed source snapshots with `provision_iceberg`; maintenance runs on those
+copies. Managed targets use `DECIMAL(38,2)`, and decimal expressions are explicitly
+cast before insertion; source registrations retain the REST-catalog schema.
 
 Impala maintenance stages each refresh set as pipe-delimited external text
 tables over the object store, then inserts into the managed target. This avoids

@@ -2,6 +2,7 @@ package tpcds
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -26,6 +27,15 @@ func TestImpalaBenchmarkCapacityFailsBeforeSetup(t *testing.T) {
 		}},
 	})
 	require.ErrorIs(t, err, bench.ErrSessionCapacity)
+}
+
+func TestEngineStagingStreamsNulls(t *testing.T) {
+	var output bytes.Buffer
+
+	rows, err := engineStagingText(t.Context(), strings.NewReader("1||x|\n2|a||\n"), &output)
+	require.NoError(t, err)
+	require.Equal(t, int64(2), rows)
+	require.Equal(t, "1|\\N|x\n2|a|\\N\n", output.String())
 }
 
 func TestEngineStagingUsesAWSCredentialChain(t *testing.T) {
@@ -202,5 +212,6 @@ func TestObjectStoreBenchmarkWithholdsUnmeasuredLoadScore(t *testing.T) {
 		require.Nil(t, value.Score)
 		require.Zero(t, value.TLD)
 		require.Contains(t, value.Reason, "no measured initial load")
+		require.Contains(t, value.Reason, "Incomplete, failed or partial sequence")
 	}
 }

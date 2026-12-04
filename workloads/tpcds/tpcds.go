@@ -65,6 +65,7 @@ type workload struct {
 	maintenanceSQL   *bench.SQL
 	stagingID        string
 	maintenanceClaim int64
+	maintenanceReset bool
 
 	queryBenchmark   bool
 	queryPerf        *queryPerfState
@@ -435,6 +436,8 @@ func (w *workload) provisionIceberg(ctx context.Context, b *bench.Bench) error {
 		return fmt.Errorf("provision database: %w", err)
 	}
 
+	w.maintenanceReset = true
+
 	for _, source := range []string{
 		"s_purchase", "s_purchase_lineitem", "s_store_returns",
 		"s_catalog_order", "s_catalog_order_lineitem", "s_catalog_returns",
@@ -457,7 +460,7 @@ func (w *workload) provisionIceberg(ctx context.Context, b *bench.Bench) error {
 			return fmt.Errorf("%s: %w", table, err)
 		}
 
-		source := "default.ext_" + table
+		source := "default.stroppy_snapshot_" + table
 		sourceDDL := strings.Replace(ddl,
 			"CREATE EXTERNAL TABLE IF NOT EXISTS "+table,
 			"CREATE EXTERNAL TABLE IF NOT EXISTS "+source, 1)
@@ -517,7 +520,7 @@ func (w *workload) waitEngineRowsPositive(ctx context.Context, b *bench.Bench, t
 		}
 
 		if time.Now().After(deadline) {
-			return fmt.Errorf("%w: table %s has no visible rows", errSourceRows, table)
+			return errors.Join(fmt.Errorf("%w: table %s has no visible rows", errSourceRows, table), err)
 		}
 
 		select {
@@ -546,6 +549,17 @@ func schemaColumns(ddl string) (string, error) {
 
 func (w *workload) refreshSchema(ctx context.Context, b *bench.Bench) error {
 	for _, table := range tpcdsTables {
+		if w.schemaFile == "" {
+			rows, err := b.RawRows(ctx, "SHOW CREATE TABLE "+table, nil)
+			if err != nil {
+				return err
+			}
+
+			if !strings.Contains(strings.ToUpper(fmt.Sprint(rows)), "STORED AS ICEBERG") {
+				return fmt.Errorf("%w: %s must be recreated as an Iceberg catalog table", errSchemaDDL, table)
+			}
+		}
+
 		if err := b.Exec(ctx, "REFRESH "+table, nil); err != nil {
 			return fmt.Errorf("refresh %s: %w", table, err)
 		}

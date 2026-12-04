@@ -173,6 +173,23 @@ func TestEmbeddedAssetContract(t *testing.T) {
 	}
 }
 
+func TestImpalaSchemaReadsCatalogSnapshots(t *testing.T) {
+	data, err := files.ReadFile("schema.impala.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	schema := bench.ParseSQL(string(data))
+	for _, table := range tpcdsTables {
+		ddl, found := schema.Query("create_schema", table)
+		if !found || !strings.Contains(ddl, "STORED AS ICEBERG") ||
+			!strings.Contains(ddl, "'iceberg.table_identifier'='tpcds."+table+"'") ||
+			strings.Contains(ddl, "STORED AS PARQUET") {
+			t.Fatalf("%s bypasses committed catalog snapshots: %s", table, ddl)
+		}
+	}
+}
+
 func TestMaintenanceEngineAssetContract(t *testing.T) {
 	var required []workloadtest.Query
 
