@@ -339,6 +339,51 @@ func TestPostgresPoolSurvivesCallerCancellation(t *testing.T) {
 	}
 }
 
+func TestRoutineDefaultIsolation(t *testing.T) {
+	for _, backend := range preparedBackends() {
+		t.Run(backend.name, func(t *testing.T) {
+			for _, level := range []config.TxIsolationLevel{
+				config.TxIsolationLevelUnspecified, config.TxIsolationLevelNone, config.TxIsolationLevelConnectionOnly,
+			} {
+				t.Run(fmt.Sprint(level), func(t *testing.T) {
+					isolation := "read_committed"
+					limit := int32(1)
+					db, err := driver.Dispatch(t.Context(), driver.Options{Config: &config.DriverConfig{
+						DriverType: backend.kind, URL: backend.url,
+						Transactions: &config.TransactionConfig{DefaultIsolation: &isolation},
+						Postgres:     &config.PostgresConfig{MaxConns: &limit},
+						SQL:          &config.SQLConfig{MaxOpenConns: &limit, MaxIdleConns: &limit},
+					}, Logger: zap.NewNop()})
+					require.NoError(t, err)
+					defer db.Teardown(context.Background())
+
+					query := "SHOW transaction_isolation"
+					if backend.kind == config.DriverTypeMySQL {
+						query = "SELECT @@SESSION.transaction_isolation"
+					}
+
+					for _, requested := range []config.TxIsolationLevel{level, config.TxIsolationLevelSerializable, level, level} {
+						rows, _, runErr := db.(driver.RoutineRowsExecutor).RunRoutineRows(t.Context(), requested, query, nil)
+						require.NoError(t, runErr)
+						require.Len(t, rows, 1)
+						require.Len(t, rows[0], 1)
+						actual := strings.ToLower(strings.ReplaceAll(fmt.Sprint(rows[0][0]), "-", " "))
+						expected := "read committed"
+						if requested == config.TxIsolationLevelSerializable {
+							expected = "serializable"
+						}
+
+						require.Equal(t, expected, actual)
+					}
+
+					_, err = db.(driver.RoutineExecutor).RunRoutine(t.Context(), level, "SELECT 1", nil)
+					require.NoError(t, err)
+				})
+			}
+		})
+	}
+}
+
 func TestRoutineIsolationAndAtomicity(t *testing.T) {
 	for _, backend := range preparedBackends() {
 		t.Run(backend.name, func(t *testing.T) {

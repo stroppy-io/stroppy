@@ -23,7 +23,8 @@ func (d *Driver) routineDriver(ctx context.Context, isolation config.TxIsolation
 			return nil, sql.ErrConnDone
 		}
 
-		if isolation == config.TxIsolationLevelUnspecified {
+		if isolation == config.TxIsolationLevelUnspecified || isolation == config.TxIsolationLevelNone ||
+			isolation == config.TxIsolationLevelConnectionOnly {
 			d.routineMu.Unlock()
 
 			return d, nil

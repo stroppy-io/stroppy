@@ -10,6 +10,10 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 
 ## [Unreleased]
 
+### Fixed
+
+- PostgreSQL and MySQL stored-procedure workloads accept `--tx-isolation none` and `conn`, using the connection's configured default isolation without adding a client-side transaction. ([#307](https://github.com/stroppy-io/stroppy/pull/307))
+
 ## [6.6.0] - 2026-12-01
 
 ### Added
