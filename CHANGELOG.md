@@ -23,7 +23,7 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 ### Fixed
 
 - Impala DDL and DML statements no longer panic in the driver; statements without result sets use the execution path, and catalog propagation is retried for staging and marker tables. ([#306](https://github.com/stroppy-io/stroppy/pull/306))
-- Impala `SELECT` statements whose first keyword is followed by a newline now return rows instead of an empty result. ([#306](https://github.com/stroppy-io/stroppy/pull/306))
+- Impala keeps HTTP session cookies, handles cancellation without racing response reads, reports retained-session connection loss, and returns rows for comment- or parenthesis-prefixed queries. ([#306](https://github.com/stroppy-io/stroppy/pull/306))
 - TPC-DS maintenance preserves replay protection on existing datasets, verifies exclusive refresh claims, reports partially committed changes, and cleans temporary staging tables and objects after failures or cancellation. ([#306](https://github.com/stroppy-io/stroppy/pull/306))
 - Impala waits for terminal statement status, cancels timed-out server operations, rejects unsupported transaction isolation, and keeps completed writes successful when operation cleanup fails. ([#306](https://github.com/stroppy-io/stroppy/pull/306))
 - Object-store benchmarks withhold QphDS@SF because their initial data load occurs in a separate invocation; per-phase query and maintenance measurements remain available. ([#306](https://github.com/stroppy-io/stroppy/pull/306))

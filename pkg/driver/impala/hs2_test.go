@@ -6,6 +6,10 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -204,6 +208,77 @@ func TestCancelledRowsCancelServerOperation(t *testing.T) {
 	}
 	require.NoError(t, rows.Close())
 	require.Equal(t, []string{"cancel", "close", "session"}, client.calls)
+}
+
+func TestHTTPSessionCookiePersists(t *testing.T) {
+	requests := 0
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if requests == 1 {
+			http.SetCookie(w, &http.Cookie{Name: "impala.auth", Value: "session", Path: "/"})
+		} else {
+			cookie, err := r.Cookie("impala.auth")
+			if err != nil || cookie.Value != "session" {
+				t.Errorf("missing session cookie: %v", err)
+			}
+		}
+
+		_, _ = w.Write([]byte("reply"))
+	}))
+	defer server.Close()
+
+	endpoint, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	transport, err := hs2HTTP(&gohive.DSN{Auth: "NONE"}, endpoint.Host, nil)
+	require.NoError(t, err)
+
+	defer transport.Close()
+
+	for range 2 {
+		_, err := transport.Write([]byte("request"))
+		require.NoError(t, err)
+		require.NoError(t, transport.Flush(t.Context()))
+
+		response := make([]byte, len("reply"))
+		_, err = io.ReadFull(transport, response)
+		require.NoError(t, err)
+	}
+}
+
+func TestHTTPCancellationDoesNotCloseDuringRead(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+
+	endpoint, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	transport, err := hs2HTTP(&gohive.DSN{Auth: "NONE"}, endpoint.Host, nil)
+	require.NoError(t, err)
+
+	conn := &hs2Conn{transport: transport}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+
+	_, err = hs2RPC(ctx, conn, func() (int, error) {
+		if _, err := transport.Write([]byte("request")); err != nil {
+			return 0, err
+		}
+
+		if err := transport.Flush(ctx); err != nil {
+			return 0, err
+		}
+
+		_, err := io.Copy(io.Discard, transport)
+
+		return 0, err
+	})
+	require.Error(t, err)
+	require.True(t, strings.Contains(err.Error(), "context") || errors.Is(err, errHS2Connection))
 }
 
 func TestHS2Columns(t *testing.T) {

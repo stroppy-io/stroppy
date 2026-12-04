@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/cookiejar"
 	"net/url"
 	"strconv"
 	"time"
@@ -21,7 +22,10 @@ import (
 	"go.uber.org/zap"
 )
 
-var errHS2 = errors.New("impala: HS2 operation failed")
+var (
+	errHS2           = errors.New("impala: HS2 operation failed")
+	errHS2Connection = errors.New("impala: HS2 connection invalidated")
+)
 
 const (
 	hs2CleanupTimeout  = 5 * time.Second
@@ -69,7 +73,7 @@ func (c hs2Connector) Connect(ctx context.Context) (driver.Conn, error) {
 
 	client := hiveserver.NewTCLIServiceClientFactory(transport, thrift.NewTBinaryProtocolFactoryConf(nil))
 
-	stop := context.AfterFunc(ctx, func() { _ = transport.Close() })
+	stop := hs2Interrupt(ctx, transport)
 	defer stop()
 
 	configuration := make(map[string]string, len(dsn.HiveConfiguration)+1)
@@ -191,8 +195,13 @@ func hs2HTTP(dsn *gohive.DSN, address string, tlsConfig *tls.Config) (thrift.TTr
 
 	httpTransport := &http.Transport{TLSClientConfig: tlsConfig, IdleConnTimeout: hs2HTTPIdleTimeout}
 
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		return nil, err
+	}
+
 	transport, err := thrift.NewTHttpClientWithOptions(endpoint.String(), thrift.THttpClientOptions{
-		Client: &http.Client{Transport: httpTransport},
+		Client: &http.Client{Transport: httpTransport, Jar: jar},
 	})
 	if err != nil {
 		return nil, err
@@ -247,7 +256,7 @@ func (c *hs2Conn) Close() error {
 	ctx, cancel := context.WithTimeout(context.Background(), hs2CleanupTimeout)
 	defer cancel()
 
-	stop := context.AfterFunc(ctx, func() { _ = c.transport.Close() })
+	stop := hs2Interrupt(ctx, c.transport)
 	defer stop()
 
 	_, err := c.client.CloseSession(ctx, &hiveserver.TCloseSessionReq{SessionHandle: c.session})
@@ -255,23 +264,30 @@ func (c *hs2Conn) Close() error {
 	return errors.Join(err, c.transport.Close())
 }
 
-func hs2RPC[T any](ctx context.Context, c *hs2Conn, call func() (T, error)) (T, error) {
-	done := make(chan struct{})
+func hs2Interrupt(ctx context.Context, transport thrift.TTransport) func() {
+	if _, ok := transport.(*hs2HTTPTransport); ok {
+		return func() {}
+	}
 
-	stop := context.AfterFunc(ctx, func() { _ = c.transport.Close(); close(done) })
-	defer func() {
+	done := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() { _ = transport.Close(); close(done) })
+
+	return func() {
 		if !stop() {
 			<-done
-
-			c.broken = true
 		}
-	}()
+	}
+}
+
+func hs2RPC[T any](ctx context.Context, c *hs2Conn, call func() (T, error)) (T, error) {
+	stop := hs2Interrupt(ctx, c.transport)
+	defer stop()
 
 	result, err := call()
 	if err != nil {
 		c.broken = true
 		_ = c.transport.Close()
-		err = errors.Join(ctx.Err(), err)
+		err = errors.Join(errHS2Connection, ctx.Err(), err)
 	}
 
 	return result, err
@@ -307,7 +323,7 @@ func (c *hs2Conn) cancelOperation(handle *hiveserver.TOperationHandle) error {
 
 	defer func() { c.broken = true; _ = c.transport.Close(); _ = transport.Close() }()
 
-	stop := context.AfterFunc(ctx, func() { _ = transport.Close() })
+	stop := hs2Interrupt(ctx, transport)
 	defer stop()
 
 	response, err := client.CancelOperation(ctx, &hiveserver.TCancelOperationReq{OperationHandle: handle})
@@ -416,7 +432,7 @@ func (c *hs2Conn) closeOperation(handle *hiveserver.TOperationHandle) error {
 	ctx, cancel := context.WithTimeout(context.Background(), hs2CleanupTimeout)
 	defer cancel()
 
-	stop := context.AfterFunc(ctx, func() { _ = c.transport.Close() })
+	stop := hs2Interrupt(ctx, c.transport)
 	defer stop()
 
 	response, err := c.client.CloseOperation(ctx, &hiveserver.TCloseOperationReq{OperationHandle: handle})

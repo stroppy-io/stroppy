@@ -525,7 +525,7 @@ func (w *workload) waitEngineRowsPositive(ctx context.Context, b *bench.Bench, t
 
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return errors.Join(ctx.Err(), err)
 		case <-time.After(250 * time.Millisecond):
 		}
 	}

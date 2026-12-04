@@ -81,6 +81,12 @@ func TestSessionRejectsTransactionIsolation(t *testing.T) {
 	}
 }
 
+func TestSessionTransportLossIsDetectable(t *testing.T) {
+	require.ErrorIs(t, sessionError(errHS2Connection), driver.ErrSessionInvalidated)
+	require.ErrorIs(t, sessionError(errHS2Connection), errHS2Connection)
+	require.NotErrorIs(t, sessionError(errHS2), driver.ErrSessionInvalidated)
+}
+
 func TestTxPassThrough(t *testing.T) {
 	d := &Driver{}
 	_, err := d.Begin(t.Context(), config.TxIsolationLevelSerializable)

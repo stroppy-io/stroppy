@@ -117,14 +117,14 @@ func (s *sqlSession) RunQuery(ctx context.Context, sqlStr string, args map[strin
 		if err != nil {
 			cancel()
 
-			return nil, hiveMessage(err)
+			return nil, sessionError(err)
 		}
 
 		if err := rows.Err(); err != nil {
 			defer cancel()
 			defer rows.Close()
 
-			return nil, hiveMessage(err)
+			return nil, sessionError(err)
 		}
 
 		return &driver.QueryResult{
@@ -137,7 +137,7 @@ func (s *sqlSession) RunQuery(ctx context.Context, sqlStr string, args map[strin
 
 	result, err := s.conn.ExecContext(ctx, sqlStr)
 	if err != nil {
-		return nil, hiveMessage(err)
+		return nil, sessionError(err)
 	}
 
 	if rows, rowErr := result.RowsAffected(); rowErr == nil {
@@ -176,7 +176,7 @@ func (r *cancelRows) ReadAll(limit int) [][]any {
 }
 
 func (r *cancelRows) Err() error {
-	err := r.rows.Err()
+	err := sessionError(r.rows.Err())
 	if err != nil {
 		r.release()
 	}
@@ -197,7 +197,7 @@ func (r *cancelRows) Next() bool {
 func (r *cancelRows) Close() error {
 	defer r.release()
 
-	return r.rows.Close()
+	return sessionError(r.rows.Close())
 }
 
 func (r *cancelRows) release() {
@@ -331,6 +331,14 @@ func (d *Driver) RunQuery(
 	result, err := sqldriver.RunQuery(ctx, d.db, sqldriver.NewRows, dialect{}, d.lg, sqlStr, args, d.timeout)
 
 	return result, hiveMessage(err)
+}
+
+func sessionError(err error) error {
+	if errors.Is(err, errHS2Connection) || errors.Is(err, sql.ErrConnDone) {
+		err = errors.Join(err, driver.ErrSessionInvalidated)
+	}
+
+	return hiveMessage(err)
 }
 
 func hiveMessage(err error) error {
