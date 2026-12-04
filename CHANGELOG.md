@@ -22,6 +22,7 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 
 ### Fixed
 
+- TPC-DS full benchmark streams consume every query result before recording success, so timings include result production and late fetch errors stop the phase. ([#306](https://github.com/stroppy-io/stroppy/pull/306))
 - Impala DDL and DML statements no longer panic in the driver; statements without result sets use the execution path, and catalog propagation is retried for staging and marker tables. ([#306](https://github.com/stroppy-io/stroppy/pull/306))
 - Impala keeps HTTP session cookies, handles cancellation without racing response reads, reports retained-session connection loss, and returns rows for comment- or parenthesis-prefixed queries. ([#306](https://github.com/stroppy-io/stroppy/pull/306))
 - TPC-DS maintenance preserves replay protection on existing datasets, verifies exclusive refresh claims, reports partially committed changes, and cleans temporary staging tables and objects after failures or cancellation. ([#306](https://github.com/stroppy-io/stroppy/pull/306))

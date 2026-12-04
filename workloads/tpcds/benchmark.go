@@ -267,16 +267,12 @@ func (w *workload) runBenchmarkStream(
 			Activity: queryProgressName(query.name), Unit: "queries", Current: float64(index), Total: &total,
 		})
 
-		started := time.Now()
-
-		var err error
+		var runner queryRunner = b
 		if session != nil {
-			err = session.Exec(ctx, query.sql, nil)
-		} else {
-			err = b.Exec(ctx, query.sql, nil)
+			runner = session
 		}
 
-		elapsed := time.Since(started)
+		elapsed, err := executeQuery(ctx, runner, query.sql)
 
 		b.Progress(ctx, bench.ProgressUpdate{
 			Activity: queryProgressName(query.name), Unit: "queries", Current: float64(index + 1), Total: &total,

@@ -266,9 +266,13 @@ func (w *workload) runQueryPerf(
 	return nil
 }
 
+type queryRunner interface {
+	Query(ctx context.Context, sql string, args map[string]any) (*bench.Rows, error)
+}
+
 // executeQuery drains the result before returning so late execution errors and
 // the full read path are part of the measurement.
-func executeQuery(ctx context.Context, b *bench.Bench, sqlStr string) (time.Duration, error) {
+func executeQuery(ctx context.Context, b queryRunner, sqlStr string) (time.Duration, error) {
 	started := time.Now()
 
 	rows, err := b.Query(ctx, sqlStr, nil)
@@ -279,12 +283,9 @@ func executeQuery(ctx context.Context, b *bench.Bench, sqlStr string) (time.Dura
 	for rows.Next() {
 	}
 
-	closeErr := rows.Close()
-	if closeErr == nil {
-		closeErr = rows.Err()
-	}
+	err = errors.Join(rows.Err(), rows.Close())
 
-	return time.Since(started), closeErr
+	return time.Since(started), err
 }
 
 func (w *workload) captureS3Stats(phase *queryPerfPhase) {
