@@ -319,13 +319,15 @@ AWS_ACCESS_KEY_ID=stroppy AWS_SECRET_ACCESS_KEY=stroppy-local-only \
   --scale-factor 0.01 --steps workload
 ```
 
-Impala registers the same Parquet folders as external tables in its Hive
-metastore, so `--steps create_schema,refresh_schema,workload` with a
-`schema.impala.sql` asset is supported; the asset points at
-`s3a://warehouse/tpcds/<table>/data`.
-An ordinary run also runs `refresh_schema` before the workload so a S3 reload's
-new file list is visible; select `--steps refresh_schema,workload` for a
-read-only run against the current metadata.
+Impala registers external Iceberg tables backed by the `tpcds_rest` catalog
+configured in `hive-site.xml`. The built-in schema maps each table to
+`tpcds.<table>` in that catalog. Both engines read committed snapshots, never
+raw data directories, so orphan files from failed or ambiguous uploads remain
+invisible. Files use attempt subdirectories; no flat-directory scan is needed.
+Use `--steps create_schema,refresh_schema,workload` to register tables, or
+`--steps refresh_schema,workload` to refresh existing snapshot-aware registrations.
+Existing external Parquet registrations must be dropped and recreated explicitly;
+`CREATE IF NOT EXISTS` does not change their storage type.
 See `test/compose.s3-engines.yml` for a local RustFS/Trino/Impala stack.
 Run `test/impala_conf/prepare.sh` first: it extracts the `hadoop-aws` and AWS
 SDK v2 jars the Hive metastore image does not ship.
@@ -356,6 +358,70 @@ proxy, and the same Trino catalog. It uses the same host ports, so run the two
 stacks sequentially. Its catalog disables
 the AWS SDK checksum trailers with `AWS_REQUEST_CHECKSUM_CALCULATION=when_required`;
 SeaweedFS rejects the trailer-framed metadata uploads otherwise.
+
+## Full benchmark on object-store engines
+
+`--benchmark=true` runs the v4.0 sequence over tables preloaded by `tpcds/s3`:
+power, throughput 1, maintenance 1, throughput 2, maintenance 2. Query engines
+have no transactions, so each engine statement commits on its own and the
+maintenance marker is refreshed after each set. The initial `tpcds/s3` load is
+outside this invocation, so `sequence_valid` remains false and QphDS@SF is withheld.
+Compare per-phase timings at the same scale, stream count, cache state, and resource
+budget. For query-only comparisons with MPP, use `--query-benchmark` on both sides.
+
+Trino runs maintenance directly on the Iceberg v2 tables in the REST catalog.
+Staging tables get unique names inside the `tpcds` namespace and are dropped
+after each maintenance function; the insert targets use the catalog schema unchanged:
+
+```bash
+./build/stroppy run tpcds -d trino \
+  -D url='http://trino@localhost:8080?catalog=iceberg&schema=tpcds' \
+  --benchmark=true --streams 4 --scale-factor 1 --refresh-set 1
+```
+
+Impala uses separate managed Iceberg v2 targets in the `tpcds_iceberg` Hive database
+so maintenance does not modify the REST-catalog source dataset. The workload copies
+committed source snapshots with `provision_iceberg`; maintenance runs on those
+copies. Managed targets use `DECIMAL(38,2)`, and decimal expressions are explicitly
+cast before insertion; source registrations retain the REST-catalog schema.
+
+Impala maintenance stages each refresh set as pipe-delimited external text
+tables over the object store, then inserts into the managed target. This avoids
+the Impala 4.5 INSERT VALUES memory leak that blacklists the backend on SF10.
+The upload uses the AWS credential environment; on the local fixture also set
+`STROPPY_S3_ENDPOINT=http://localhost:19000` (the S3 proxy).
+`STROPPY_S3_STAGING_ROOT` selects the bucket prefix; it defaults to
+`s3://warehouse/stroppy-tpcds-staging`.
+
+The session URL must select `tpcds_iceberg`, because the SQL assets use
+unqualified table names. The driver connects before the provisioning step, so
+create the database once first (on a fresh stack):
+
+```bash
+./build/stroppy run execute_sql -d impala \
+  -D url='impala://localhost:21050/default?auth=NOSASL' \
+  --sql-body "--= p
+CREATE DATABASE IF NOT EXISTS tpcds_iceberg LOCATION 's3a://warehouse/impala'" \
+  --executor shared-iterations --iterations 1
+
+./build/stroppy run tpcds -d impala \
+  -D url='impala://localhost:21050/tpcds_iceberg?auth=NOSASL' \
+  --benchmark=true --streams 4 --scale-factor 1 --refresh-set 1
+```
+
+`create_schema` and `refresh_schema` run before provisioning. The driver waits for
+terminal HS2 statement status; uncertain writes are never automatically replayed.
+The workload retries catalog refreshes. The `provision_iceberg` step drops the
+marker and rebuilds the managed tables, so a fresh Impala benchmark requires set 1.
+A Trino marker is reset only when `tpcds/s3` resets its dataset. Selecting set 1 on
+existing maintained tables does not clear replay protection.
+
+To continue an already maintained dataset, skip provisioning and pass the report's
+`next_set` as `--refresh-set`; select only the maintenance steps. Refresh claims
+use an owner token and conditional update. A failed or ambiguous set leaves the
+marker blocked. Reports retain confirmed committed rows and flag unknown commit
+outcomes. Staging cleanup uses a bounded detached context and removes only this
+run's exact objects after its external tables are dropped.
 
 ## Read-only query benchmark
 

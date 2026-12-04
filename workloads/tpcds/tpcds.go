@@ -25,13 +25,14 @@ var (
 		"(crdb#46280), which 11 of the 103 queries use, so TPC-DS is not supported there")
 	errMariaDBDriver             = errors.New("sql-dialect mariadb requires the mysql driver")
 	errScaleFactorMustBePositive = errors.New("SCALE_FACTOR must be positive")
-	errQueryOnlyBenchmark        = errors.New("tpcds: benchmark mode requires a load-capable driver")
 	errQueryBenchmarkConflict    = errors.New("tpcds: --benchmark and --query-benchmark are mutually exclusive")
 	errQueryBenchmarkOptions     = errors.New("tpcds: query benchmark needs built-in query assets, " +
 		"generated streams, and no explicit --query-stream")
 	errS3Driver = errors.New("[tpcds] the s3 driver only writes files; " +
 		"load with tpcds/s3 and run queries with trino or impala")
 	errUnknownDialect              = errors.New("dsqgen: unknown dialect")
+	errSchemaDDL                   = errors.New("tpcds: malformed schema DDL")
+	errSourceRows                  = errors.New("tpcds: source rows not visible")
 	errIncompleteQuerySet          = errors.New("tpcds: generated query set is incomplete")
 	errGeneratedStreamsUnsupported = errors.New("[tpcds] this driver runs the baked query set (power test) only; " +
 		"STREAMS>1 and QUERY_STREAM need the in-process generator, which renders a complete " +
@@ -58,10 +59,13 @@ type workload struct {
 	seed       int64
 	genStream  int // QUERY_STREAM value (<0 = unset → baked)
 
-	validation     validationReport
-	metrics        map[string]*queryMetrics
-	benchmark      *benchmarkState
-	maintenanceSQL *bench.SQL
+	validation       validationReport
+	metrics          map[string]*queryMetrics
+	benchmark        *benchmarkState
+	maintenanceSQL   *bench.SQL
+	stagingID        string
+	maintenanceClaim int64
+	maintenanceReset bool
 
 	queryBenchmark   bool
 	queryPerf        *queryPerfState
@@ -167,10 +171,6 @@ func define(d *bench.Def) error {
 		return errCockroachUnsupported
 	}
 
-	if benchmark && queryOnlyDriver(w.driver) {
-		return errQueryOnlyBenchmark
-	}
-
 	w.ydbColumn = w.driver == bench.DriverYDB && w.ydbStoreMode == "column"
 
 	w.sqlDialect = dialect
@@ -220,6 +220,7 @@ func define(d *bench.Def) error {
 	return w.executeGraph(d, dialectChoice, settings, benchmark, refreshSet, refreshInfo.Explicit())
 }
 
+//nolint:gocognit // graph declarations follow driver capabilities.
 func (w *workload) executeGraph(
 	d *bench.Def, dialectChoice *mpp.Selection, settings bench.RunSettings,
 	benchmark bool, refreshSet int64, refreshExplicit bool,
@@ -273,6 +274,13 @@ func (w *workload) executeGraph(
 		// External-table metadata is cached by file path; refresh it after a
 		// tpcds/s3 reload so queries do not open files the reset removed.
 		step("refresh_schema", w.refreshSchema)
+	}
+
+	if benchmark && w.driver == bench.DriverImpala {
+		// Impala's external tables are read-only: DELETE and UPDATE need
+		// managed Iceberg v2 tables. Provision them from the external copy
+		// before maintenance measures anything.
+		step("provision_iceberg", w.provisionIceberg)
 	}
 
 	if queryOnlyDriver(w.driver) {
@@ -384,7 +392,7 @@ func (w *workload) create(ctx context.Context, b *bench.Bench) error {
 		return err
 	}
 
-	if w.benchmark != nil {
+	if w.benchmark != nil && !engineMaintenance(w.driver) && w.benchmark.FirstSet == 1 {
 		return b.Exec(ctx, "DROP TABLE IF EXISTS stroppy_tpcds_refresh", nil)
 	}
 
@@ -412,8 +420,146 @@ func (s schemaSection) Run(ctx context.Context, b *bench.Bench) error {
 	return s.workload.runSection(ctx, b, s.workload.schemaSQL, s.name)
 }
 
+const (
+	impalaIcebergDatabase  = "tpcds_iceberg"
+	impalaIcebergWarehouse = "s3a://warehouse/impala"
+)
+
+// provisionIceberg copies the tpcds/s3 Parquet tables into managed Iceberg v2
+// tables. Impala's external tables are read-only, so maintenance deletes and
+// updates need the managed copies.
+//
+//nolint:gocognit // provisioning walks all tables and their catalog waits.
+func (w *workload) provisionIceberg(ctx context.Context, b *bench.Bench) error {
+	if err := w.execEngineRetry(ctx, b, "CREATE DATABASE IF NOT EXISTS "+impalaIcebergDatabase+
+		" LOCATION '"+impalaIcebergWarehouse+"'"); err != nil {
+		return fmt.Errorf("provision database: %w", err)
+	}
+
+	w.maintenanceReset = true
+
+	for _, source := range []string{
+		"s_purchase", "s_purchase_lineitem", "s_store_returns",
+		"s_catalog_order", "s_catalog_order_lineitem", "s_catalog_returns",
+		"s_web_order", "s_web_order_lineitem", "s_web_returns", "s_inventory",
+		"stroppy_tpcds_refresh",
+	} {
+		if err := w.execEngineRetry(ctx, b, "DROP TABLE IF EXISTS "+source); err != nil {
+			return fmt.Errorf("provision staging drop %s: %w", source, err)
+		}
+	}
+
+	for _, table := range tpcdsTables {
+		ddl, found := w.schemaSQL.Query("create_schema", table)
+		if !found {
+			return fmt.Errorf("%w: %s", errSchemaDDL, table)
+		}
+
+		columns, err := schemaColumns(ddl)
+		if err != nil {
+			return fmt.Errorf("%s: %w", table, err)
+		}
+
+		source := "default.stroppy_snapshot_" + table
+		sourceDDL := strings.Replace(ddl,
+			"CREATE EXTERNAL TABLE IF NOT EXISTS "+table,
+			"CREATE EXTERNAL TABLE IF NOT EXISTS "+source, 1)
+
+		if err := w.execEngineRetry(ctx, b, sourceDDL); err != nil {
+			return fmt.Errorf("provision %s source create: %w", table, err)
+		}
+
+		if err := w.refreshEngine(ctx, b, source); err != nil {
+			return fmt.Errorf("provision %s source refresh: %w", table, err)
+		}
+
+		if err := w.waitEngineRowsPositive(ctx, b, source); err != nil {
+			return fmt.Errorf("provision %s source rows: %w", table, err)
+		}
+
+		target := impalaIcebergDatabase + "." + table
+		if err := w.execEngineRetry(ctx, b, "DROP TABLE IF EXISTS "+target); err != nil {
+			return fmt.Errorf("provision %s drop: %w", table, err)
+		}
+
+		targetColumns := strings.ReplaceAll(columns, "DECIMAL(7,2)", "DECIMAL(38,2)")
+
+		targetColumns = strings.ReplaceAll(targetColumns, "wr_order_number INT", "wr_order_number BIGINT")
+		if err := w.execEngineRetry(ctx, b, "CREATE TABLE "+target+" ("+targetColumns+") "+
+			"STORED AS ICEBERG TBLPROPERTIES('format-version'='2')"); err != nil {
+			return fmt.Errorf("provision %s create: %w", table, err)
+		}
+
+		if err := w.refreshEngine(ctx, b, target); err != nil {
+			return fmt.Errorf("provision %s target refresh: %w", table, err)
+		}
+
+		if err := b.Exec(ctx, "INSERT INTO "+target+" SELECT * FROM "+source, nil); err != nil {
+			return fmt.Errorf("provision %s copy: %w", table, err)
+		}
+
+		if err := w.waitEngineRowsPositive(ctx, b, target); err != nil {
+			return fmt.Errorf("provision %s target rows: %w", table, err)
+		}
+
+		if err := w.refreshEngine(ctx, b, target); err != nil {
+			return fmt.Errorf("provision %s refresh: %w", table, err)
+		}
+	}
+
+	return nil
+}
+
+func (w *workload) waitEngineRowsPositive(ctx context.Context, b *bench.Bench, table string) error {
+	deadline := time.Now().Add(engineCatalogWait)
+
+	for {
+		count, err := b.QueryValue[int64](ctx, "SELECT COUNT(*) FROM "+table, nil)
+		if err == nil && count > 0 {
+			return nil
+		}
+
+		if time.Now().After(deadline) {
+			return errors.Join(fmt.Errorf("%w: table %s has no visible rows", errSourceRows, table), err)
+		}
+
+		select {
+		case <-ctx.Done():
+			return errors.Join(ctx.Err(), err)
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+}
+
+func schemaColumns(ddl string) (string, error) {
+	stored := strings.Index(ddl, "STORED AS")
+
+	open := strings.Index(ddl, "(")
+	if stored < 0 || open < 0 {
+		return "", errSchemaDDL
+	}
+
+	end := strings.LastIndex(ddl[:stored], ")")
+	if end <= open {
+		return "", errSchemaDDL
+	}
+
+	return strings.TrimSpace(ddl[open+1 : end]), nil
+}
+
 func (w *workload) refreshSchema(ctx context.Context, b *bench.Bench) error {
 	for _, table := range tpcdsTables {
+		if w.schemaFile == "" {
+			rows, err := b.RawRows(ctx, "SHOW CREATE TABLE "+table, nil)
+			if err != nil {
+				return err
+			}
+
+			if !strings.Contains(strings.ToUpper(fmt.Sprint(rows)), "STORED AS ICEBERG") {
+				return fmt.Errorf("%w: %s must be recreated as an Iceberg catalog table", errSchemaDDL, table)
+			}
+		}
+
 		if err := b.Exec(ctx, "REFRESH "+table, nil); err != nil {
 			return fmt.Errorf("refresh %s: %w", table, err)
 		}

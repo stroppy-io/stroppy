@@ -1,6 +1,7 @@
 package tpcds
 
 import (
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
@@ -36,7 +37,9 @@ func TestBenchmarkOrdering(t *testing.T) {
 }
 
 func TestBenchmarkDefinition(t *testing.T) {
-	for _, driver := range []bench.DriverTypeName{bench.DriverPostgres, bench.DriverMySQL} {
+	for _, driver := range []bench.DriverTypeName{
+		bench.DriverPostgres, bench.DriverMySQL, bench.DriverTrino, bench.DriverImpala,
+	} {
 		catalog, err := bench.NewCatalog(Test)
 		if err != nil {
 			t.Fatal(err)
@@ -179,29 +182,160 @@ func TestBenchmarkContribution(t *testing.T) {
 	}
 }
 
-func TestMaintenanceSQLContract(t *testing.T) {
+func TestEngineBenchmarkContinuationAccepted(t *testing.T) {
+	for _, driver := range []bench.DriverTypeName{bench.DriverTrino, bench.DriverImpala} {
+		catalog, err := bench.NewCatalog(Test)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		_, err = catalog.ResolveRun("tpcds", bench.RunOptions{
+			Params: bench.ParamInputs{CLI: map[string]string{
+				"benchmark": "true", "streams": "4", "refresh-set": "2",
+			}},
+			Drivers: map[string]bench.DriverConfig{"": {Kind: driver}},
+			Steps:   []string{"generate_maintenance", "prepare_maintenance", "maintenance_1", "maintenance_2"},
+		})
+		if err != nil {
+			t.Fatalf("%s continuation: %v", driver, err)
+		}
+	}
+}
+
+func TestEngineBenchmarkProvisioningRequiresFirstSet(t *testing.T) {
+	catalog, err := bench.NewCatalog(Test)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, driver := range []bench.DriverTypeName{bench.DriverImpala, bench.DriverTrino} {
+		_, err := catalog.Resolve("tpcds", bench.ParamInputs{CLI: map[string]string{
+			"benchmark": "true", "refresh-set": "2",
+		}}, map[string]bench.DriverConfig{"": {Kind: driver}})
+		if driver == bench.DriverImpala {
+			if !errors.Is(err, errBenchmarkFresh) {
+				t.Fatalf("Impala accepted provisioning at set 2: %v", err)
+			}
+		} else if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestMaintenanceTransformsMatchAcrossEngines(t *testing.T) {
 	data, err := files.ReadFile("maintenance.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	sql := bench.ParseSQL(string(data))
-
-	for _, function := range maintenanceFunctions {
-		if len(function.sources) == 0 {
-			continue
+	shared := bench.ParseSQL(string(data))
+	for _, name := range []string{"maintenance.trino.sql", "maintenance.impala.sql"} {
+		data, err = files.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
 		}
 
-		if _, found := sql.Query(function.name, "rows"); !found {
-			t.Fatal(function.name)
-		}
+		engine := bench.ParseSQL(string(data))
 
-		for _, source := range function.sources {
-			ddl, found := sql.Query("staging", source)
-			if !found || !strings.Contains(ddl, "CREATE TEMPORARY TABLE "+source) {
-				t.Fatal(source)
+		for _, function := range maintenanceFunctions {
+			if len(function.sources) == 0 {
+				continue
+			}
+
+			want, _ := shared.Query(function.name, "rows")
+
+			got, _ := engine.Query(function.name, "rows")
+			if got != want {
+				t.Fatalf("%s %s differs from shared transform", name, function.name)
 			}
 		}
+	}
+}
+
+func TestMaintenanceSQLContract(t *testing.T) {
+	for _, name := range []string{"maintenance.sql", "maintenance.trino.sql", "maintenance.impala.sql"} {
+		t.Run(name, func(t *testing.T) {
+			data, err := files.ReadFile(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			sql := bench.ParseSQL(string(data))
+			temporary := name == "maintenance.sql"
+
+			for _, function := range maintenanceFunctions {
+				if len(function.sources) == 0 {
+					continue
+				}
+
+				if _, found := sql.Query(function.name, "rows"); !found {
+					t.Fatal(function.name)
+				}
+
+				for _, source := range function.sources {
+					ddl, found := sql.Query("staging", source)
+					if !found || !strings.Contains(ddl, "CREATE") || temporary != strings.Contains(ddl, "TEMPORARY") {
+						t.Fatal(source)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestCastImpalaDecimals(t *testing.T) {
+	data, err := files.ReadFile("schema.impala.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	work := &workload{driver: bench.DriverImpala, schemaSQL: bench.ParseSQL(string(data))}
+	query := "SELECT wret_order_id wr_order_number, " +
+		"wret_return_amt + wret_return_tax wr_return_amt_inc_tax FROM s_web_returns;"
+
+	got, err := work.castImpalaDecimals("web_returns", query)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(got, "CAST(wret_return_amt + wret_return_tax AS DECIMAL(38,2)) wr_return_amt_inc_tax") {
+		t.Fatalf("decimal cast missing: %s", got)
+	}
+
+	if !strings.Contains(got, "wret_order_id wr_order_number") {
+		t.Fatalf("bigint alias changed: %s", got)
+	}
+
+	if !strings.Contains(got, "FROM s_web_returns") {
+		t.Fatalf("missing FROM separator: %s", got)
+	}
+}
+
+func TestMaintenanceEngineDeleteStatements(t *testing.T) {
+	work := &workload{driver: bench.DriverImpala}
+
+	statements, err := work.engineDeleteStatements("store_sales", []string{"2002-07-25", "2002-07-18"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(statements) != 2 {
+		t.Fatalf("statements: %d", len(statements))
+	}
+
+	if !strings.Contains(statements[1].deleteSQL, "CAST('2002-07-18' AS DATE)") {
+		t.Fatalf("impala date literal: %s", statements[1].deleteSQL)
+	}
+
+	work.driver = bench.DriverTrino
+
+	statements, err = work.engineDeleteStatements("store_sales", []string{"2002-07-25", "2002-07-18"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(statements[1].deleteSQL, "DATE '2002-07-18'") {
+		t.Fatalf("trino date literal: %s", statements[1].deleteSQL)
 	}
 }
 
@@ -225,5 +359,38 @@ func TestBenchmarkQueryWindow(t *testing.T) {
 	})
 	if seconds != 5 || !end.Equal(start.Add(5*time.Second)) {
 		t.Fatalf("window %v %v", seconds, end)
+	}
+}
+
+func TestSchemaColumns(t *testing.T) {
+	ddl := "CREATE EXTERNAL TABLE IF NOT EXISTS t (a INT, b DECIMAL(7,2)) STORED AS PARQUET LOCATION 's3a://x'"
+
+	got, err := schemaColumns(ddl)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got != "a INT, b DECIMAL(7,2)" {
+		t.Fatalf("got %q", got)
+	}
+
+	if _, err := schemaColumns("CREATE EXTERNAL TABLE t (a INT) LOCATION 'x'"); err == nil {
+		t.Fatal("expected missing STORED AS error")
+	}
+}
+
+func TestStagingQuotedColumns(t *testing.T) {
+	ddl := "CREATE TABLE s (a INT, b STRING, c VARCHAR(10), d DECIMAL(7,2), e CHAR(3)) STORED AS PARQUET"
+	got := stagingQuotedColumns(ddl)
+
+	want := []bool{false, true, true, false, true}
+	if len(got) != len(want) {
+		t.Fatalf("got %v want %v", got, want)
+	}
+
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("column %d: got %v want %v", i, got[i], want[i])
+		}
 	}
 }
