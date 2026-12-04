@@ -136,6 +136,7 @@ func TestStatementCancellationDoesNotReplay(t *testing.T) {
 
 	_, err := conn.ExecContext(ctx, "INSERT INTO t VALUES (1)", nil)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.ErrorIs(t, err, errHS2Connection)
 	require.Equal(t, 1, client.submissions)
 	require.Equal(t, []string{"cancel", "close", "session"}, client.calls)
 	require.False(t, conn.IsValid())
@@ -206,7 +207,9 @@ func TestCancelledRowsCancelServerOperation(t *testing.T) {
 		conn: &hs2Conn{client: client, transport: thrift.NewTMemoryBuffer()},
 		ctx:  ctx, handle: &hiveserver.TOperationHandle{HasResultSet: true},
 	}
-	require.NoError(t, rows.Close())
+	err := rows.Close()
+	require.ErrorIs(t, err, context.Canceled)
+	require.ErrorIs(t, err, errHS2Connection)
 	require.Equal(t, []string{"cancel", "close", "session"}, client.calls)
 }
 

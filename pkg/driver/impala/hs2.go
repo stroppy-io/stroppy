@@ -381,7 +381,7 @@ func (c *hs2Conn) execute(
 
 	if err := c.wait(ctx, handle); err != nil {
 		if ctx.Err() != nil || c.broken {
-			return nil, errors.Join(err, c.cancelOperation(handle))
+			return nil, errors.Join(errHS2Connection, err, c.cancelOperation(handle))
 		}
 
 		return nil, errors.Join(err, c.closeOperation(handle))
@@ -509,7 +509,7 @@ func (r *hs2Rows) Close() error {
 	r.handle = nil
 
 	if r.ctx.Err() != nil || r.conn.broken {
-		return r.conn.cancelOperation(handle)
+		return errors.Join(errHS2Connection, r.ctx.Err(), r.conn.cancelOperation(handle))
 	}
 
 	return r.conn.closeOperation(handle)
