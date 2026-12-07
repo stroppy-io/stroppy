@@ -22,6 +22,7 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 
 ### Fixed
 
+- PostgreSQL and MySQL stored-procedure workloads accept `--tx-isolation none` and `conn`, using the connection's configured default isolation without adding a client-side transaction. ([#307](https://github.com/stroppy-io/stroppy/pull/307))
 - TPC-DS full benchmark streams consume every query result before recording success, so timings include result production and late fetch errors stop the phase. ([#306](https://github.com/stroppy-io/stroppy/pull/306))
 - Impala DDL and DML statements no longer panic in the driver; statements without result sets use the execution path, and catalog propagation is retried for staging and marker tables. ([#306](https://github.com/stroppy-io/stroppy/pull/306))
 - Impala keeps HTTP session cookies, handles cancellation without racing response reads, reports retained-session connection loss and timeout invalidation, and returns rows for comment- or parenthesis-prefixed queries. ([#306](https://github.com/stroppy-io/stroppy/pull/306))

@@ -158,6 +158,16 @@ END IF; END $$`, expected, pid)
 		writes.Store(0)
 		run(level, strings.ToLower(name))
 		require.Equal(t, int64(1), writes.Load(), "warmed same-level routine must send only its invocation")
+
+		for _, defaultLevel := range []config.TxIsolationLevel{
+			config.TxIsolationLevelNone, config.TxIsolationLevelConnectionOnly,
+		} {
+			run(level, strings.ToLower(name))
+			run(defaultLevel, original)
+			writes.Store(0)
+			run(defaultLevel, original)
+			require.Equal(t, int64(1), writes.Load(), "warmed default routine must send only its invocation")
+		}
 	}
 
 	run(config.TxIsolationLevelUnspecified, original)
