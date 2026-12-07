@@ -20,7 +20,7 @@ import (
 )
 
 var (
-	errBenchmarkOptions = errors.New("tpcds: benchmark needs pg/mysql, logged built-in schemas/queries, " +
+	errBenchmarkOptions = errors.New("tpcds: benchmark needs pg/mysql/trino/impala, logged built-in schemas/queries, " +
 		"an even streams count >=4, and default single-iteration executor settings")
 	errBenchmarkFresh    = errors.New("tpcds: a fresh benchmark load requires refresh-set 1")
 	errBenchmarkExisting = errors.New("tpcds: existing data requires explicit refresh-set " +
@@ -79,10 +79,24 @@ func benchmarkStreamDefault(enabled bool) int {
 }
 
 func benchmarkOptionsSupported(w *workload, settings bench.RunSettings) bool {
-	return (w.driver == bench.DriverPostgres || w.driver == bench.DriverMySQL) && !w.useUnlogged &&
+	supported := w.driver == bench.DriverPostgres || w.driver == bench.DriverMySQL ||
+		queryOnlyDriver(w.driver)
+
+	return supported && !w.useUnlogged &&
 		w.schemaFile == "" && w.sqlFile == "" && w.genStream < 0 && w.streams >= 4 && w.streams%2 == 0 &&
 		settings.Executor == "shared-iterations" && settings.Workers == 1 && settings.Iterations == 1 &&
 		!math.IsNaN(w.scaleFactor) && !math.IsInf(w.scaleFactor, 0) && w.scaleFactor <= 100000
+}
+
+func maintenanceSQLFile(dt bench.DriverTypeName) string {
+	switch dt {
+	case bench.DriverTrino:
+		return "maintenance.trino.sql"
+	case bench.DriverImpala:
+		return "maintenance.impala.sql"
+	default:
+		return "maintenance.sql"
+	}
 }
 
 func (w *workload) configureBenchmark(
@@ -96,21 +110,27 @@ func (w *workload) configureBenchmark(
 		return errBenchmarkOptions
 	}
 
-	if d.Execution.Enabled("load_data") && set != 1 {
-		return errBenchmarkFresh
-	}
+	if !queryOnlyDriver(w.driver) {
+		if d.Execution.Enabled("load_data") && set != 1 {
+			return errBenchmarkFresh
+		}
 
-	if !d.Execution.Enabled("load_data") &&
-		(!explicit || d.Execution.Enabled("drop_schema") || d.Execution.Enabled("create_schema")) {
-		return errBenchmarkExisting
+		if !d.Execution.Enabled("load_data") &&
+			(!explicit || d.Execution.Enabled("drop_schema") || d.Execution.Enabled("create_schema")) {
+			return errBenchmarkExisting
+		}
+	} else if w.driver == bench.DriverImpala && d.Execution.Enabled("provision_iceberg") && set != 1 {
+		return errBenchmarkFresh
 	}
 
 	var err error
 
-	w.maintenanceSQL, err = d.Queries.Load(files, "maintenance.sql")
+	w.maintenanceSQL, err = d.Queries.Load(files, maintenanceSQLFile(w.driver))
 	if err != nil {
 		return err
 	}
+
+	w.stagingID = strconv.FormatInt(time.Now().UnixNano(), 10)
 
 	w.benchmark = &benchmarkState{
 		ScaleFactor: w.scaleFactor, Sq: w.streams, FirstSet: set, TimeUnit: "hours",
@@ -160,8 +180,12 @@ func (w *workload) declareBenchmark(
 			maintenance = w.benchmark.Phases[len(w.benchmark.Phases)-2]
 		}
 
-		node := g.WorkerNode(phase.name, w.benchmarkInitializer(state, wrap),
-			bench.OncePerWorker(phase.workers), bench.RetainSession()).After((*previous)...)
+		options := []bench.StepOption{bench.OncePerWorker(phase.workers)}
+		if w.driver != bench.DriverTrino {
+			options = append(options, bench.RetainSession())
+		}
+
+		node := g.WorkerNode(phase.name, w.benchmarkInitializer(state, wrap), options...).After((*previous)...)
 		node.AfterResult(func(result bench.Result) {
 			state.Status = string(result.Status)
 
@@ -202,7 +226,10 @@ func (w *workload) benchmarkInitializer(
 		}
 
 		session, err := b.Session(ctx)
-		if err != nil {
+		if errors.Is(err, bench.ErrSessionUnsupported) {
+			// Query engines have no dedicated session API; the pool serves the stream.
+			session = nil
+		} else if err != nil {
 			return nil, err
 		}
 
@@ -240,9 +267,12 @@ func (w *workload) runBenchmarkStream(
 			Activity: queryProgressName(query.name), Unit: "queries", Current: float64(index), Total: &total,
 		})
 
-		started := time.Now()
-		err := session.Exec(ctx, query.sql, nil)
-		elapsed := time.Since(started)
+		var runner queryRunner = b
+		if session != nil {
+			runner = session
+		}
+
+		elapsed, err := executeQuery(ctx, runner, query.sql)
 
 		b.Progress(ctx, bench.ProgressUpdate{
 			Activity: queryProgressName(query.name), Unit: "queries", Current: float64(index + 1), Total: &total,
@@ -351,10 +381,18 @@ func benchmarkQueryOrder(queries []namedQuery, stream int) ([]namedQuery, error)
 	return out, nil
 }
 
-func benchmarkLoadSeconds(snapshot bench.ReportContext) (float64, bool) {
+func benchmarkLoadSeconds(
+	snapshot bench.ReportContext, queryOnly bool,
+) (float64, bool) {
 	wanted := map[string]bool{
 		"create_schema": false, "load_data": false, "create_indexes": false,
 		"analyze": false, "prepare_maintenance": false,
+	}
+
+	if queryOnly {
+		// Preloaded object-store data has no measured generation/upload/catalog
+		// load window in this invocation, so setup cannot substitute for T_Load.
+		return 0, false
 	}
 
 	var seconds float64
@@ -378,7 +416,7 @@ func benchmarkLoadSeconds(snapshot bench.ReportContext) (float64, bool) {
 func (w *workload) benchmarkContribution(snapshot bench.ReportContext) (bench.ReportContribution, error) {
 	value := *w.benchmark
 	value.TLD, value.TPT, value.TTT, value.TDM = 0, 0, 0, 0
-	loadSeconds, loaded := benchmarkLoadSeconds(snapshot)
+	loadSeconds, loaded := benchmarkLoadSeconds(snapshot, queryOnlyDriver(w.driver))
 	value.SequenceValid = loaded && snapshot.Status == report.StatusCompleted && len(value.Phases) == 5 &&
 		len(value.Attempts) == 11*w.streams && value.FirstSet == 1
 	value.TLD = .01 * float64(w.streams) * loadSeconds / 3600
@@ -414,6 +452,10 @@ func (w *workload) benchmarkContribution(snapshot bench.ReportContext) (bench.Re
 	if value.Score == nil {
 		value.SequenceValid = false
 		value.Reason = "Incomplete, failed or partial sequence; QphDS@SF is withheld."
+	}
+
+	if queryOnlyDriver(w.driver) {
+		value.Reason += " Preloaded object-store data has no measured initial load."
 	}
 
 	if snapshot.Status != report.StatusCompleted {

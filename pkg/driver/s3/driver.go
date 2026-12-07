@@ -204,6 +204,10 @@ type InsertOptions struct {
 	Workers  int
 	FileRows int
 	Convert  RowConverter
+	// FlatFiles writes files directly under location instead of an attempt
+	// subdirectory. External Parquet readers that do not recurse into
+	// subdirectories (Impala) need the flat layout.
+	FlatFiles bool
 }
 
 // InsertResult reports the uploaded files and the split between generation and
@@ -214,9 +218,9 @@ type InsertResult struct {
 	Bytes           int64
 	GenerateSeconds float64
 	WriteSeconds    float64
-	// Prefix names the attempt-specific subdirectory holding these files. It is
-	// set before any upload, so a caller can clean up partial files after a
-	// failed insert without touching files outside the attempt.
+	// Prefix identifies this attempt before any upload. Normally it names a
+	// subdirectory; FlatFiles uses it as a filename prefix instead. Use Paths
+	// for exact-object cleanup in either layout.
 	Prefix string
 }
 
@@ -248,6 +252,14 @@ func InsertTyped(
 	}
 
 	prefix := strings.TrimRight(location, "/") + "/" + uuid.NewString()
+	if options.FlatFiles {
+		prefix = strings.TrimRight(location, "/")
+	}
+
+	attempt := uuid.NewString()
+	if options.FlatFiles {
+		prefix += "/" + attempt
+	}
 
 	var (
 		paths   []string
@@ -278,26 +290,37 @@ func InsertTyped(
 				defer closer.Close()
 			}
 
-			chunkPaths, chunkStats, err := writeParquetFiles(
-				workerCtx, writer, prefix, chunk.Index, schema, cursor, options.Convert, fileRows)
-			if err != nil {
-				return err
+			var (
+				chunkPaths []string
+				chunkStats chunkStats
+			)
+
+			defer func() {
+				statsMu.Lock()
+
+				paths = append(paths, chunkPaths...)
+				result.Bytes += chunkStats.bytes
+				result.GenerateSeconds += chunkStats.generate.Seconds()
+				result.WriteSeconds += chunkStats.write.Seconds()
+				statsMu.Unlock()
+			}()
+
+			var writeErr error
+
+			chunkPaths, chunkStats, writeErr = writeParquetFiles(
+				workerCtx, writer, prefix, chunk.Index, schema, cursor, options.Convert, fileRows, options.FlatFiles)
+			if writeErr != nil {
+				return writeErr
 			}
 
 			insertprogress.AddConfirmed(workerCtx, chunkStats.rows)
 			insertprogress.AddBatch(workerCtx, chunkStats.rows, time.Since(fileStart))
 
-			statsMu.Lock()
-
-			paths = append(paths, chunkPaths...)
-			result.Bytes += chunkStats.bytes
-			result.GenerateSeconds += chunkStats.generate.Seconds()
-			result.WriteSeconds += chunkStats.write.Seconds()
-			statsMu.Unlock()
-
 			return nil
 		})
 	if err != nil {
+		result.Paths = paths
+
 		return &result, err
 	}
 
@@ -358,12 +381,22 @@ func writeParquetFiles(
 	cursor gen.Cursor,
 	convert RowConverter,
 	fileRows int,
+	flat bool,
 ) (paths []string, output chunkStats, retErr error) {
 	sink := &parquetSink{
-		fs: fs, schema: schema, prefix: prefix, chunkIndex: chunkIndex, fileRows: fileRows,
+		fs: fs, schema: schema, prefix: prefix, chunkIndex: chunkIndex, fileRows: fileRows, flat: flat,
 		builder: array.NewRecordBuilder(memory.DefaultAllocator, schema),
 	}
 	defer sink.builder.Release()
+	defer func() {
+		if value := recover(); value != nil {
+			retErr = errors.Join(retErr, fmt.Errorf("%w: %v", errParquetPanic, value))
+		}
+	}()
+	defer func() {
+		paths = sink.paths
+		output = sink.stats
+	}()
 	defer func() { retErr = errors.Join(retErr, sink.closeFile()) }()
 
 	generated := insertprogress.NewGeneratedRowCounter(ctx)
@@ -401,6 +434,8 @@ func writeParquetFiles(
 	return sink.paths, sink.stats, ctx.Err()
 }
 
+var errParquetPanic = errors.New("parquet write panic")
+
 type parquetSink struct {
 	fs         iceio.WriteFileIO
 	schema     *arrow.Schema
@@ -408,6 +443,7 @@ type parquetSink struct {
 	chunkIndex int
 	fileIndex  int
 	fileRows   int
+	flat       bool
 
 	path       string
 	counter    *countingFileWriter
@@ -478,9 +514,12 @@ func (s *parquetSink) addRows(batch *gen.Batch, start, end int, convert RowConve
 }
 
 func (s *parquetSink) openFile() error {
-	// Keep files under the attempt prefix so cleanup removes them with one
-	// prefix delete rather than matching sibling filenames.
+	// Isolate attempts by directory or filename so exact-path cleanup never
+	// removes another attempt's files.
 	path := fmt.Sprintf("%s/%05d-%05d.parquet", strings.TrimRight(s.prefix, "/"), s.chunkIndex, s.fileIndex)
+	if s.flat {
+		path = fmt.Sprintf("%s-%05d-%05d.parquet", s.prefix, s.chunkIndex, s.fileIndex)
+	}
 
 	file, err := s.fs.Create(path)
 	if err != nil {
@@ -493,6 +532,9 @@ func (s *parquetSink) openFile() error {
 		parquet.NewWriterProperties(parquet.WithCompression(compress.Codecs.Snappy)),
 		pqarrow.DefaultWriterProps())
 	if err != nil {
+		s.paths = append(s.paths, path)
+		s.fileIndex++
+
 		return errors.Join(err, file.Close())
 	}
 
@@ -527,6 +569,11 @@ func (s *parquetSink) closeFile() error {
 		err = errors.Join(err, counter.Close())
 	}
 
+	// Keep the path even when close fails: the partial object exists and the
+	// attempt cleanup must remove it.
+	s.paths = append(s.paths, path)
+	s.fileIndex++
+
 	if err != nil {
 		return err
 	}
@@ -534,9 +581,6 @@ func (s *parquetSink) closeFile() error {
 	if counter != nil {
 		s.stats.bytes += counter.bytes
 	}
-
-	s.paths = append(s.paths, path)
-	s.fileIndex++
 
 	return nil
 }
