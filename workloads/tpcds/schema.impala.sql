@@ -1,6 +1,6 @@
--- TPC-DS schema for Apache Impala external Parquet tables.
+-- TPC-DS schema for Apache Impala external Iceberg tables.
 
--- The data is written by the tpcds/s3 workload under */data folders.
+-- Catalog snapshots exclude uncommitted and obsolete Parquet files.
 
 -- Regenerate with the tpcds schema asset when column types change.
 
@@ -61,7 +61,8 @@ CREATE EXTERNAL TABLE IF NOT EXISTS income_band (
     ib_income_band_sk INT,
     ib_lower_bound INT,
     ib_upper_bound INT
-) STORED AS PARQUET LOCATION 's3a://warehouse/tpcds/income_band/data';
+) STORED AS ICEBERG TBLPROPERTIES ('iceberg.catalog'='tpcds_rest',
+    'iceberg.table_identifier'='tpcds.income_band');
 
 --= ship_mode
 CREATE EXTERNAL TABLE IF NOT EXISTS ship_mode (
@@ -71,14 +72,16 @@ CREATE EXTERNAL TABLE IF NOT EXISTS ship_mode (
     sm_code STRING,
     sm_carrier STRING,
     sm_contract STRING
-) STORED AS PARQUET LOCATION 's3a://warehouse/tpcds/ship_mode/data';
+) STORED AS ICEBERG TBLPROPERTIES ('iceberg.catalog'='tpcds_rest',
+    'iceberg.table_identifier'='tpcds.ship_mode');
 
 --= reason
 CREATE EXTERNAL TABLE IF NOT EXISTS reason (
     r_reason_sk INT,
     r_reason_id STRING,
     r_reason_desc STRING
-) STORED AS PARQUET LOCATION 's3a://warehouse/tpcds/reason/data';
+) STORED AS ICEBERG TBLPROPERTIES ('iceberg.catalog'='tpcds_rest',
+    'iceberg.table_identifier'='tpcds.reason');
 
 --= household_demographics
 CREATE EXTERNAL TABLE IF NOT EXISTS household_demographics (
@@ -87,7 +90,8 @@ CREATE EXTERNAL TABLE IF NOT EXISTS household_demographics (
     hd_buy_potential STRING,
     hd_dep_count INT,
     hd_vehicle_count INT
-) STORED AS PARQUET LOCATION 's3a://warehouse/tpcds/household_demographics/data';
+) STORED AS ICEBERG TBLPROPERTIES ('iceberg.catalog'='tpcds_rest',
+    'iceberg.table_identifier'='tpcds.household_demographics');
 
 --= customer_demographics
 CREATE EXTERNAL TABLE IF NOT EXISTS customer_demographics (
@@ -100,7 +104,8 @@ CREATE EXTERNAL TABLE IF NOT EXISTS customer_demographics (
     cd_dep_count INT,
     cd_dep_employed_count INT,
     cd_dep_college_count INT
-) STORED AS PARQUET LOCATION 's3a://warehouse/tpcds/customer_demographics/data';
+) STORED AS ICEBERG TBLPROPERTIES ('iceberg.catalog'='tpcds_rest',
+    'iceberg.table_identifier'='tpcds.customer_demographics');
 
 --= date_dim
 CREATE EXTERNAL TABLE IF NOT EXISTS date_dim (
@@ -132,7 +137,8 @@ CREATE EXTERNAL TABLE IF NOT EXISTS date_dim (
     d_current_month STRING,
     d_current_quarter STRING,
     d_current_year STRING
-) STORED AS PARQUET LOCATION 's3a://warehouse/tpcds/date_dim/data';
+) STORED AS ICEBERG TBLPROPERTIES ('iceberg.catalog'='tpcds_rest',
+    'iceberg.table_identifier'='tpcds.date_dim');
 
 --= time_dim
 CREATE EXTERNAL TABLE IF NOT EXISTS time_dim (
@@ -146,7 +152,8 @@ CREATE EXTERNAL TABLE IF NOT EXISTS time_dim (
     t_shift STRING,
     t_sub_shift STRING,
     t_meal_time STRING
-) STORED AS PARQUET LOCATION 's3a://warehouse/tpcds/time_dim/data';
+) STORED AS ICEBERG TBLPROPERTIES ('iceberg.catalog'='tpcds_rest',
+    'iceberg.table_identifier'='tpcds.time_dim');
 
 --= warehouse
 CREATE EXTERNAL TABLE IF NOT EXISTS warehouse (
@@ -164,7 +171,8 @@ CREATE EXTERNAL TABLE IF NOT EXISTS warehouse (
     w_zip STRING,
     w_country STRING,
     w_gmt_offset DECIMAL(5,2)
-) STORED AS PARQUET LOCATION 's3a://warehouse/tpcds/warehouse/data';
+) STORED AS ICEBERG TBLPROPERTIES ('iceberg.catalog'='tpcds_rest',
+    'iceberg.table_identifier'='tpcds.warehouse');
 
 --= web_page
 CREATE EXTERNAL TABLE IF NOT EXISTS web_page (
@@ -182,7 +190,8 @@ CREATE EXTERNAL TABLE IF NOT EXISTS web_page (
     wp_link_count INT,
     wp_image_count INT,
     wp_max_ad_count INT
-) STORED AS PARQUET LOCATION 's3a://warehouse/tpcds/web_page/data';
+) STORED AS ICEBERG TBLPROPERTIES ('iceberg.catalog'='tpcds_rest',
+    'iceberg.table_identifier'='tpcds.web_page');
 
 --= web_site
 CREATE EXTERNAL TABLE IF NOT EXISTS web_site (
@@ -212,7 +221,8 @@ CREATE EXTERNAL TABLE IF NOT EXISTS web_site (
     web_country STRING,
     web_gmt_offset DECIMAL(5,2),
     web_tax_percentage DECIMAL(5,2)
-) STORED AS PARQUET LOCATION 's3a://warehouse/tpcds/web_site/data';
+) STORED AS ICEBERG TBLPROPERTIES ('iceberg.catalog'='tpcds_rest',
+    'iceberg.table_identifier'='tpcds.web_site');
 
 --= catalog_page
 CREATE EXTERNAL TABLE IF NOT EXISTS catalog_page (
@@ -225,7 +235,8 @@ CREATE EXTERNAL TABLE IF NOT EXISTS catalog_page (
     cp_catalog_page_number INT,
     cp_description STRING,
     cp_type STRING
-) STORED AS PARQUET LOCATION 's3a://warehouse/tpcds/catalog_page/data';
+) STORED AS ICEBERG TBLPROPERTIES ('iceberg.catalog'='tpcds_rest',
+    'iceberg.table_identifier'='tpcds.catalog_page');
 
 --= customer_address
 CREATE EXTERNAL TABLE IF NOT EXISTS customer_address (
@@ -242,7 +253,8 @@ CREATE EXTERNAL TABLE IF NOT EXISTS customer_address (
     ca_country STRING,
     ca_gmt_offset DECIMAL(5,2),
     ca_location_type STRING
-) STORED AS PARQUET LOCATION 's3a://warehouse/tpcds/customer_address/data';
+) STORED AS ICEBERG TBLPROPERTIES ('iceberg.catalog'='tpcds_rest',
+    'iceberg.table_identifier'='tpcds.customer_address');
 
 --= customer
 CREATE EXTERNAL TABLE IF NOT EXISTS customer (
@@ -264,7 +276,8 @@ CREATE EXTERNAL TABLE IF NOT EXISTS customer (
     c_login STRING,
     c_email_address STRING,
     c_last_review_date STRING
-) STORED AS PARQUET LOCATION 's3a://warehouse/tpcds/customer/data';
+) STORED AS ICEBERG TBLPROPERTIES ('iceberg.catalog'='tpcds_rest',
+    'iceberg.table_identifier'='tpcds.customer');
 
 --= call_center
 CREATE EXTERNAL TABLE IF NOT EXISTS call_center (
@@ -299,7 +312,8 @@ CREATE EXTERNAL TABLE IF NOT EXISTS call_center (
     cc_country STRING,
     cc_gmt_offset DECIMAL(5,2),
     cc_tax_percentage DECIMAL(5,2)
-) STORED AS PARQUET LOCATION 's3a://warehouse/tpcds/call_center/data';
+) STORED AS ICEBERG TBLPROPERTIES ('iceberg.catalog'='tpcds_rest',
+    'iceberg.table_identifier'='tpcds.call_center');
 
 --= store
 CREATE EXTERNAL TABLE IF NOT EXISTS store (
@@ -332,7 +346,8 @@ CREATE EXTERNAL TABLE IF NOT EXISTS store (
     s_country STRING,
     s_gmt_offset DECIMAL(5,2),
     s_tax_precentage DECIMAL(5,2)
-) STORED AS PARQUET LOCATION 's3a://warehouse/tpcds/store/data';
+) STORED AS ICEBERG TBLPROPERTIES ('iceberg.catalog'='tpcds_rest',
+    'iceberg.table_identifier'='tpcds.store');
 
 --= promotion
 CREATE EXTERNAL TABLE IF NOT EXISTS promotion (
@@ -355,7 +370,8 @@ CREATE EXTERNAL TABLE IF NOT EXISTS promotion (
     p_channel_details STRING,
     p_purpose STRING,
     p_discount_active STRING
-) STORED AS PARQUET LOCATION 's3a://warehouse/tpcds/promotion/data';
+) STORED AS ICEBERG TBLPROPERTIES ('iceberg.catalog'='tpcds_rest',
+    'iceberg.table_identifier'='tpcds.promotion');
 
 --= item
 CREATE EXTERNAL TABLE IF NOT EXISTS item (
@@ -381,7 +397,8 @@ CREATE EXTERNAL TABLE IF NOT EXISTS item (
     i_container STRING,
     i_manager_id INT,
     i_product_name STRING
-) STORED AS PARQUET LOCATION 's3a://warehouse/tpcds/item/data';
+) STORED AS ICEBERG TBLPROPERTIES ('iceberg.catalog'='tpcds_rest',
+    'iceberg.table_identifier'='tpcds.item');
 
 --= inventory
 CREATE EXTERNAL TABLE IF NOT EXISTS inventory (
@@ -389,7 +406,8 @@ CREATE EXTERNAL TABLE IF NOT EXISTS inventory (
     inv_item_sk INT,
     inv_warehouse_sk INT,
     inv_quantity_on_hand INT
-) STORED AS PARQUET LOCATION 's3a://warehouse/tpcds/inventory/data';
+) STORED AS ICEBERG TBLPROPERTIES ('iceberg.catalog'='tpcds_rest',
+    'iceberg.table_identifier'='tpcds.inventory');
 
 --= store_sales
 CREATE EXTERNAL TABLE IF NOT EXISTS store_sales (
@@ -416,7 +434,8 @@ CREATE EXTERNAL TABLE IF NOT EXISTS store_sales (
     ss_net_paid DECIMAL(7,2),
     ss_net_paid_inc_tax DECIMAL(7,2),
     ss_net_profit DECIMAL(7,2)
-) STORED AS PARQUET LOCATION 's3a://warehouse/tpcds/store_sales/data';
+) STORED AS ICEBERG TBLPROPERTIES ('iceberg.catalog'='tpcds_rest',
+    'iceberg.table_identifier'='tpcds.store_sales');
 
 --= store_returns
 CREATE EXTERNAL TABLE IF NOT EXISTS store_returns (
@@ -440,7 +459,8 @@ CREATE EXTERNAL TABLE IF NOT EXISTS store_returns (
     sr_reversed_charge DECIMAL(7,2),
     sr_store_credit DECIMAL(7,2),
     sr_net_loss DECIMAL(7,2)
-) STORED AS PARQUET LOCATION 's3a://warehouse/tpcds/store_returns/data';
+) STORED AS ICEBERG TBLPROPERTIES ('iceberg.catalog'='tpcds_rest',
+    'iceberg.table_identifier'='tpcds.store_returns');
 
 --= catalog_sales
 CREATE EXTERNAL TABLE IF NOT EXISTS catalog_sales (
@@ -478,7 +498,8 @@ CREATE EXTERNAL TABLE IF NOT EXISTS catalog_sales (
     cs_net_paid_inc_ship DECIMAL(7,2),
     cs_net_paid_inc_ship_tax DECIMAL(7,2),
     cs_net_profit DECIMAL(7,2)
-) STORED AS PARQUET LOCATION 's3a://warehouse/tpcds/catalog_sales/data';
+) STORED AS ICEBERG TBLPROPERTIES ('iceberg.catalog'='tpcds_rest',
+    'iceberg.table_identifier'='tpcds.catalog_sales');
 
 --= catalog_returns
 CREATE EXTERNAL TABLE IF NOT EXISTS catalog_returns (
@@ -509,7 +530,8 @@ CREATE EXTERNAL TABLE IF NOT EXISTS catalog_returns (
     cr_reversed_charge DECIMAL(7,2),
     cr_store_credit DECIMAL(7,2),
     cr_net_loss DECIMAL(7,2)
-) STORED AS PARQUET LOCATION 's3a://warehouse/tpcds/catalog_returns/data';
+) STORED AS ICEBERG TBLPROPERTIES ('iceberg.catalog'='tpcds_rest',
+    'iceberg.table_identifier'='tpcds.catalog_returns');
 
 --= web_sales
 CREATE EXTERNAL TABLE IF NOT EXISTS web_sales (
@@ -547,7 +569,8 @@ CREATE EXTERNAL TABLE IF NOT EXISTS web_sales (
     ws_net_paid_inc_ship DECIMAL(7,2),
     ws_net_paid_inc_ship_tax DECIMAL(7,2),
     ws_net_profit DECIMAL(7,2)
-) STORED AS PARQUET LOCATION 's3a://warehouse/tpcds/web_sales/data';
+) STORED AS ICEBERG TBLPROPERTIES ('iceberg.catalog'='tpcds_rest',
+    'iceberg.table_identifier'='tpcds.web_sales');
 
 --= web_returns
 CREATE EXTERNAL TABLE IF NOT EXISTS web_returns (
@@ -575,4 +598,5 @@ CREATE EXTERNAL TABLE IF NOT EXISTS web_returns (
     wr_reversed_charge DECIMAL(7,2),
     wr_account_credit DECIMAL(7,2),
     wr_net_loss DECIMAL(7,2)
-) STORED AS PARQUET LOCATION 's3a://warehouse/tpcds/web_returns/data';
+) STORED AS ICEBERG TBLPROPERTIES ('iceberg.catalog'='tpcds_rest',
+    'iceberg.table_identifier'='tpcds.web_returns');

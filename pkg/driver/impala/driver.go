@@ -7,14 +7,13 @@ package impala
 import (
 	"context"
 	"database/sql"
-	stddriver "database/sql/driver"
 	"errors"
 	"fmt"
 	"net/url"
+	"reflect"
 	"strings"
 	"time"
 
-	"github.com/beltran/gohive/v2"
 	"go.uber.org/zap"
 
 	"github.com/stroppy-io/stroppy/v6/pkg/common/logger"
@@ -59,12 +58,7 @@ func NewDriver(ctx context.Context, opts driver.Options) (*Driver, error) {
 		return nil, err
 	}
 
-	connector, err := (&gohive.Driver{}).OpenConnector(dsn)
-	if err != nil {
-		return nil, fmt.Errorf("open impala: %w", err)
-	}
-
-	db := sql.OpenDB(hiveContextConnector{base: connector})
+	db := sql.OpenDB(hs2Connector{dsn: dsn, logger: lg})
 
 	if err := sqldriver.ApplySQLConfig(db, opts.Config.SQL); err != nil {
 		db.Close()
@@ -82,6 +76,173 @@ func NewDriver(ctx context.Context, opts driver.Options) (*Driver, error) {
 }
 
 func (d *Driver) PoolMaxConns() int { return d.db.Stats().MaxOpenConnections }
+
+func (d *Driver) SessionCapacity() int { return d.db.Stats().MaxOpenConnections }
+
+func (d *Driver) OpenSession(ctx context.Context) (driver.Session, error) {
+	conn, err := d.db.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	return &sqlSession{conn: conn, timeout: d.timeout}, nil
+}
+
+type sqlSession struct {
+	conn    *sql.Conn
+	timeout time.Duration
+}
+
+var _ driver.Session = (*sqlSession)(nil)
+
+func (s *sqlSession) RunQuery(ctx context.Context, sqlStr string, args map[string]any) (*driver.QueryResult, error) {
+	if len(args) > 0 {
+		return nil, errBoundArgs
+	}
+
+	cancel := context.CancelFunc(func() {})
+
+	if s.timeout > 0 {
+		var timeoutCancel context.CancelFunc
+
+		ctx, timeoutCancel = context.WithTimeout(ctx, s.timeout)
+		cancel = timeoutCancel
+	}
+
+	sqlStr = trimStatement(sqlStr)
+	started := time.Now()
+
+	if returnsRows(sqlStr) {
+		rows, err := s.conn.QueryContext(ctx, sqlStr)
+		if err != nil {
+			cancel()
+
+			return nil, sessionError(err)
+		}
+
+		if err := rows.Err(); err != nil {
+			defer cancel()
+			defer rows.Close()
+
+			return nil, sessionError(err)
+		}
+
+		return &driver.QueryResult{
+			Stats: &stats.Query{Elapsed: time.Since(started)},
+			Rows:  &cancelRows{rows: sqldriver.NewRows(rows), cancel: cancel},
+		}, nil
+	}
+
+	defer cancel()
+
+	result, err := s.conn.ExecContext(ctx, sqlStr)
+	if err != nil {
+		return nil, sessionError(err)
+	}
+
+	if rows, rowErr := result.RowsAffected(); rowErr == nil {
+		return &driver.QueryResult{
+			Stats: &stats.Query{Elapsed: time.Since(started), Rows: rows}, Rows: emptyRows{},
+		}, nil
+	}
+
+	return &driver.QueryResult{Stats: &stats.Query{Elapsed: time.Since(started)}, Rows: emptyRows{}}, nil
+}
+
+type cancelRows struct {
+	rows   driver.Rows
+	cancel context.CancelFunc
+	done   bool
+}
+
+var _ driver.Rows = (*cancelRows)(nil)
+
+func (r *cancelRows) Columns() []string { return r.rows.Columns() }
+func (r *cancelRows) Values() []any     { return r.rows.Values() }
+func (r *cancelRows) ReadAll(limit int) [][]any {
+	var result [][]any
+
+	for r.Next() {
+		if limit > 0 && len(result) >= limit {
+			break
+		}
+
+		result = append(result, r.Values())
+	}
+
+	_ = r.Close()
+
+	return result
+}
+
+func (r *cancelRows) Err() error {
+	err := sessionError(r.rows.Err())
+	if err != nil {
+		r.release()
+	}
+
+	return err
+}
+
+func (r *cancelRows) Next() bool {
+	if r.rows.Next() {
+		return true
+	}
+
+	r.release()
+
+	return false
+}
+
+func (r *cancelRows) Close() error {
+	defer r.release()
+
+	return sessionError(r.rows.Close())
+}
+
+func (r *cancelRows) release() {
+	if !r.done {
+		r.done = true
+		r.cancel()
+	}
+}
+
+func (*sqlSession) Prepare(context.Context, string, string) (driver.Prepared, error) {
+	return nil, driver.ErrSessionUnsupported
+}
+
+func (s *sqlSession) Begin(_ context.Context, level config.TxIsolationLevel) (driver.SessionTx, error) {
+	if level != config.TxIsolationLevelConnectionOnly && level != config.TxIsolationLevelNone {
+		return nil, driver.ErrSessionUnsupported
+	}
+
+	return &sessionTx{session: s, iso: level}, nil
+}
+
+func (s *sqlSession) Close(ctx context.Context) error {
+	return s.conn.Close()
+}
+
+type sessionTx struct {
+	session *sqlSession
+	iso     config.TxIsolationLevel
+}
+
+var _ driver.SessionTx = (*sessionTx)(nil)
+
+func (t *sessionTx) RunQuery(ctx context.Context, sqlStr string, args map[string]any) (*driver.QueryResult, error) {
+	return t.session.RunQuery(ctx, sqlStr, args)
+}
+
+func (t *sessionTx) RunPrepared(context.Context, driver.Prepared, map[string]any) (*driver.QueryResult, error) {
+	return nil, driver.ErrSessionUnsupported
+}
+
+func (*sessionTx) Commit(context.Context) error   { return nil }
+func (*sessionTx) Rollback(context.Context) error { return nil }
+func (t *sessionTx) Isolation() config.TxIsolationLevel {
+	return t.iso
+}
 
 func (d *Driver) PoolStats() driver.PoolSnapshot {
 	return sqldriver.PoolSnapshot(d.db, "main SQL pool only")
@@ -127,42 +288,6 @@ func hiveDSN(raw string) (string, error) {
 	return parsed.String(), nil
 }
 
-// hiveContextConnector adapts gohive's legacy QueryContext (which takes
-// []driver.Value) to database/sql's context-aware interface. Without it,
-// database/sql falls back to Query with a background context, so a statement
-// deadline is only checked before the call and never enforced during it.
-type hiveContextConnector struct{ base stddriver.Connector }
-
-func (c hiveContextConnector) Connect(ctx context.Context) (stddriver.Conn, error) {
-	conn, err := c.base.Connect(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	return &hiveConn{Conn: conn}, nil
-}
-
-func (c hiveContextConnector) Driver() stddriver.Driver { return c.base.Driver() }
-
-type hiveConn struct{ stddriver.Conn }
-
-func (c *hiveConn) QueryContext(
-	ctx context.Context, query string, args []stddriver.NamedValue,
-) (stddriver.Rows, error) {
-	legacy, ok := c.Conn.(interface {
-		QueryContext(ctx context.Context, query string, args []stddriver.Value) (stddriver.Rows, error)
-	})
-	if !ok {
-		return nil, stddriver.ErrSkip
-	}
-
-	if len(args) > 0 {
-		return nil, errBoundArgs
-	}
-
-	return legacy.QueryContext(ctx, query, nil)
-}
-
 func trimStatement(sqlStr string) string {
 	// HS2 rejects the statement terminator that baked workload assets carry.
 	return strings.TrimSuffix(strings.TrimSpace(sqlStr), ";")
@@ -171,11 +296,125 @@ func trimStatement(sqlStr string) string {
 func (d *Driver) RunQuery(
 	ctx context.Context, sqlStr string, args map[string]any,
 ) (*driver.QueryResult, error) {
-	return sqldriver.RunQuery(ctx, d.db, sqldriver.NewRows, dialect{}, d.lg, trimStatement(sqlStr), args, d.timeout)
+	sqlStr = trimStatement(sqlStr)
+
+	// Statements without results still wait for terminal execution status,
+	// but do not need a database/sql row cursor.
+	if len(args) == 0 && !returnsRows(sqlStr) {
+		started := time.Now()
+
+		execCtx := ctx
+
+		if d.timeout > 0 {
+			var cancel context.CancelFunc
+
+			execCtx, cancel = context.WithTimeout(ctx, d.timeout)
+			defer cancel()
+		}
+
+		result, err := d.db.ExecContext(execCtx, sqlStr)
+		if err != nil {
+			return nil, hiveMessage(err)
+		}
+
+		rows, err := result.RowsAffected()
+		if err != nil {
+			rows = 0
+		}
+
+		return &driver.QueryResult{
+			Stats: &stats.Query{Elapsed: time.Since(started), Rows: rows},
+			Rows:  emptyRows{},
+		}, nil
+	}
+
+	result, err := sqldriver.RunQuery(ctx, d.db, sqldriver.NewRows, dialect{}, d.lg, sqlStr, args, d.timeout)
+
+	return result, hiveMessage(err)
 }
 
-func (d *Driver) Begin(context.Context, config.TxIsolationLevel) (driver.Tx, error) {
-	return &tx{driver: d}, nil
+func sessionError(err error) error {
+	if errors.Is(err, errHS2Connection) || errors.Is(err, sql.ErrConnDone) {
+		err = errors.Join(err, driver.ErrSessionInvalidated)
+	}
+
+	return hiveMessage(err)
+}
+
+func hiveMessage(err error) error {
+	if err == nil {
+		return nil
+	}
+
+	value := reflect.ValueOf(err)
+	if value.Kind() == reflect.Struct {
+		if field := value.FieldByName("Message"); field.IsValid() && field.Kind() == reflect.String {
+			if message := field.String(); message != "" {
+				return fmt.Errorf("%w: %s", err, message)
+			}
+		}
+	}
+
+	return err
+}
+
+func returnsRows(sqlStr string) bool {
+	sqlStr = strings.TrimSpace(sqlStr)
+
+comments:
+	for {
+		switch {
+		case strings.HasPrefix(sqlStr, "--"):
+			index := strings.IndexByte(sqlStr, '\n')
+			if index < 0 {
+				return false
+			}
+
+			sqlStr = strings.TrimSpace(sqlStr[index+1:])
+		case strings.HasPrefix(sqlStr, "/*"):
+			index := strings.Index(sqlStr[2:], "*/")
+			if index < 0 {
+				return false
+			}
+
+			sqlStr = strings.TrimSpace(sqlStr[index+4:])
+		case strings.HasPrefix(sqlStr, "("):
+			sqlStr = strings.TrimSpace(sqlStr[1:])
+		default:
+			break comments
+		}
+	}
+
+	end := 0
+	for end < len(sqlStr) && (sqlStr[end] >= 'a' && sqlStr[end] <= 'z' || sqlStr[end] >= 'A' && sqlStr[end] <= 'Z') {
+		end++
+	}
+
+	switch strings.ToLower(sqlStr[:end]) {
+	case "select", "with", "values", "show", "describe", "explain", "set":
+		return true
+	default:
+		return false
+	}
+}
+
+type emptyRows struct{}
+
+var _ driver.Rows = emptyRows{}
+
+func (emptyRows) Columns() []string   { return nil }
+func (emptyRows) Next() bool          { return false }
+func (emptyRows) Values() []any       { return nil }
+func (emptyRows) ReadAll(int) [][]any { return nil }
+func (emptyRows) Err() error          { return nil }
+func (emptyRows) Close() error        { return nil }
+
+func (d *Driver) Begin(_ context.Context, level config.TxIsolationLevel) (driver.Tx, error) {
+	if level != config.TxIsolationLevelConnectionOnly && level != config.TxIsolationLevelNone {
+		return nil, driver.ErrSessionUnsupported
+	}
+
+	return &tx{driver: d, iso: level}, nil
 }
 
 func (*Driver) ClassifyError(error) driver.ErrorFacts { return driver.ErrorFacts{} }
@@ -185,6 +424,7 @@ func (d *Driver) Teardown(context.Context) error { return d.db.Close() }
 // tx is a pass-through: Impala has no transaction statements.
 type tx struct {
 	driver *Driver
+	iso    config.TxIsolationLevel
 }
 
 func (t *tx) RunQuery(ctx context.Context, sqlStr string, args map[string]any) (*driver.QueryResult, error) {
@@ -195,7 +435,7 @@ func (*tx) Commit(context.Context) error { return nil }
 
 func (*tx) Rollback(context.Context) error { return nil }
 
-func (*tx) Isolation() config.TxIsolationLevel { return config.TxIsolationLevelUnspecified }
+func (t *tx) Isolation() config.TxIsolationLevel { return t.iso }
 
 // dialect binds positional '?' placeholders, matching the HS2 protocol.
 type dialect struct{}
