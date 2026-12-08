@@ -15,14 +15,13 @@ func (w *workload) declareRefreshStreams(
 		activation := group.Node("activate_loads", dialect.Step(func(ctx context.Context, b *bench.Bench) error {
 			return b.ActivateLoads(ctx, "tpch", 0, 0)
 		})).After(previous...)
-		previous = []bench.NodeRef{activation}
 
 		if selection.count == 1 {
 			session := group.Session("refresh", bench.DriverRef{})
 			rf1 := group.WorkerNode("rf1", w.graphRefreshInitializer(dialect, selection, "rf1"),
-				bench.OncePerWorker(1)).UseSession(session).After(previous...)
+				bench.OncePerWorker(1)).UseSession(session).AfterSuccess(activation)
 			queries := group.WorkerNode("queries", w.streamInitializer(dialect),
-				bench.OncePerWorker(1), bench.RetainSession()).After(previous...).RunAfterSuccess(rf1)
+				bench.OncePerWorker(1), bench.RetainSession()).AfterSuccess(activation).RunAfterSuccess(rf1)
 			rf2 := group.WorkerNode("rf2", w.graphRefreshInitializer(dialect, selection, "rf2"),
 				bench.OncePerWorker(1)).UseSession(session).AfterSuccess(queries)
 			rf1.RunAfterReady(queries)
@@ -32,9 +31,9 @@ func (w *workload) declareRefreshStreams(
 		}
 
 		queries := group.WorkerNode("queries", w.streamInitializer(dialect),
-			bench.OncePerWorker(selection.count), bench.RetainSession()).After(previous...)
+			bench.OncePerWorker(selection.count), bench.RetainSession()).AfterSuccess(activation)
 		refresh := group.WorkerNode("refresh", w.graphRefreshInitializer(dialect, selection, ""),
-			bench.OncePerWorker(1), bench.RetainSession()).After(previous...)
+			bench.OncePerWorker(1), bench.RetainSession()).AfterSuccess(activation)
 		queries.RunAfterReady(refresh)
 		refresh.RunAfterReady(queries)
 		group.Measure("window", queries, refresh)

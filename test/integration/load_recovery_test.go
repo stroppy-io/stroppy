@@ -78,6 +78,23 @@ func TestTpchRefreshFitsRetainedPool(t *testing.T) {
 				load = append(load, "--load-id", "refresh")
 			}
 			runStroppy(t, 5*time.Minute, load...)
+			before := CountRows(t, pool, "orders")
+			repoRoot, binary := stroppyBinary(t)
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			command := exec.CommandContext(ctx, binary, "run", "tpch/tx", "-d", "pg", "-D", "url="+connection,
+				"--scale-factor", "0.01", "--refresh-functions", "true", "--refresh-set", "1",
+				"--steps", "workload/rf1,workload/queries,workload/rf2")
+			command.Dir = repoRoot
+			output, err := command.CombinedOutput()
+			cancel()
+			require.Error(t, err, string(output))
+			require.Contains(t, string(output), "workload/activate_loads")
+			require.Equal(t, before, CountRows(t, pool, "orders"))
+			if durable {
+				var state string
+				require.NoError(t, pool.QueryRow(t.Context(), "SELECT value FROM stroppy_meta WHERE scope='load:tpch:refresh' AND record_key='state'").Scan(&state))
+				require.Equal(t, "ready", state)
+			}
 			for _, mode := range []string{"legacy", "power"} {
 				args := []string{"run", "tpch/tx", "-d", "pg", "-D", "url=" + connection, "-D", "pool.maxConns=2",
 					"--scale-factor", "0.01", "--query-seed", "1",
