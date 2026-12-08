@@ -49,16 +49,20 @@ type workload struct {
 	sql     *bench.SQL
 	variant string // "tx" (DML steps) or "procs" (stored procedures)
 
-	driverType    bench.DriverTypeName
-	iso           bench.TxIsolationName
-	isPicodata    bool
-	isYdb         bool
-	hasReturning  bool
-	pacing        bool
-	pgUnlogged    bool
-	retryAttempts int
-	sqlFile       string
-	loadWorkers   int
+	driverType     bench.DriverTypeName
+	iso            bench.TxIsolationName
+	isPicodata     bool
+	isYdb          bool
+	hasReturning   bool
+	pacing         bool
+	pgUnlogged     bool
+	retryAttempts  int
+	sqlFile        string
+	loadWorkers    int
+	loadOptions    bench.LoadOptions
+	recovery       *bench.Load
+	recoveryActive sync.Once
+	recoveryErr    error
 
 	warehouses       int64
 	warehouseStart   int64
@@ -169,8 +173,26 @@ func define(d *bench.Def, variant string) error {
 
 	w.loadWorkers, _ = d.Param.Int("load-workers", 1, "Workers used to load each table.")
 	w.loadWorkers = max(w.loadWorkers, 1)
+
+	w.loadOptions = bench.LoadParameters(&d.Param)
+	if err := w.loadOptions.Validate(); err != nil {
+		return err
+	}
+
+	if w.loadOptions.ID != "" && w.pgUnlogged {
+		return fmt.Errorf("%w: durable load recovery cannot use pg-unlogged", bench.ErrLoadRecovery)
+	}
+
 	db := d.Drivers.Declare("default", bench.DriverConfig{})
+
 	w.driverType = db.Kind()
+	if w.loadOptions.ID != "" {
+		switch w.driverType {
+		case bench.DriverPostgres, bench.DriverCRDB, bench.DriverMySQL:
+		default:
+			return fmt.Errorf("%w: durable load recovery supports PostgreSQL, CockroachDB and MySQL only", bench.ErrLoadRecovery)
+		}
+	}
 
 	w.iso = db.ResolveIsolation(bench.TxIsolationName(iso), resolveIsolation(w.driverType, ""))
 
@@ -288,6 +310,20 @@ type sqlSection struct {
 }
 
 func (s sqlSection) Run(ctx context.Context, b *bench.Bench) error {
+	if s.workload.loadOptions.ID != "" && s.name == "drop_schema" {
+		return nil
+	}
+
+	creating := s.name == "create_schema" || s.name == "create_procedures" || s.name == "create_terminal_procedures"
+	if s.workload.loadOptions.Resume && creating {
+		return nil
+	}
+
+	finalizing := s.name == "create_indexes" || s.name == "create_foreign_keys" || s.name == "analyze"
+	if s.workload.recovery != nil && finalizing {
+		return s.workload.recovery.Finalize(ctx, s.name, s.workload.sql.Section(s.name))
+	}
+
 	names := s.workload.sql.Names(s.name)
 	for i, q := range s.workload.sql.Section(s.name) {
 		if s.name == "create_schema" {
@@ -305,11 +341,15 @@ func (s sqlSection) Run(ctx context.Context, b *bench.Bench) error {
 }
 
 func (w *workload) load(ctx context.Context, b *bench.Bench) error {
+	if w.loadOptions.ID != "" {
+		return w.recoverLoad(ctx, b)
+	}
+
 	return w.loadData(ctx, b, time.Now().UTC().Unix()/86400)
 }
 
 func (w *workload) validate(ctx context.Context, b *bench.Bench) error {
-	return validatePopulation(
+	err := validatePopulation(
 		ctx,
 		b,
 		w.warehouses,
@@ -318,6 +358,11 @@ func (w *workload) validate(ctx context.Context, b *bench.Bench) error {
 		w.retryAttempts,
 		w.m.populationRetryAttempts,
 	)
+	if err == nil && w.recovery != nil {
+		return w.recovery.Ready(ctx)
+	}
+
+	return err
 }
 
 func (w *workload) retryOptions(ctx context.Context) bench.RetryOptions {
@@ -477,6 +522,10 @@ func (w *workload) loadData(ctx context.Context, b *bench.Bench, loadDays int64)
 }
 
 func (w *workload) Iterate(ctx context.Context, b *bench.Bench) error {
+	if err := w.activateLoad(ctx, b); err != nil {
+		return bench.Fatal(err)
+	}
+
 	if w.isPicodata {
 		w.approximationOnce.Do(func() {
 			b.Log.Warn("Picodata tpcc/tx is a non-transactional approximation, not compliant TPC-C; " +

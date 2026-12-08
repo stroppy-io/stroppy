@@ -91,11 +91,14 @@ macavity: # Build Macavity (the fault injector banking/inject needs) from the au
 macavity-install: macavity # Build Macavity and install it into the local server's extension directory
 	sudo $(MAKE) -C "$(MACAVITY_DIR)" USE_PGXS=1 with_llvm=no install
 
-.PHONY: integration integration-optional integration-sf1
+.PHONY: integration integration-optional integration-sf1 integration-load-recovery
 
 integration: # Run mandatory tagged PostgreSQL, MySQL, CSV, and OTEL integration tests
 	@test -x $(STROPPY_OUT_FILE) || { echo "error: $(STROPPY_OUT_FILE) is missing; run 'make build' first"; exit 1; }
 	go test -tags=integration -count=1 -timeout=15m ./test/integration
+
+integration-load-recovery: # Verify durable recovery against PostgreSQL, MySQL, and CockroachDB
+	go test -race -tags=integration -count=1 -timeout=10m -run '^TestDurableLoadRecovery$$' ./pkg/bench
 
 integration-engines: # Run the borrowed-protocol engines CI provides (CockroachDB, YugabyteDB, TiDB)
 	@test -x $(STROPPY_OUT_FILE) || { echo "error: $(STROPPY_OUT_FILE) is missing; run 'make build' first"; exit 1; }

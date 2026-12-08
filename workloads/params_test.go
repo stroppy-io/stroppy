@@ -60,6 +60,9 @@ func TestBuiltInWorkloadParameterSchemas(t *testing.T) {
 			param("ydb-store-mode", bench.ParamTypeString, "column", "YDB_STORE_MODE", "ydbStoreMode"),
 		}},
 		{"tpch/tx", []bench.ParamSchema{
+			boundedIntParam("load-chunk-units", 10000, "LOAD_CHUNK_UNITS", "loadChunkUnits", 1),
+			param("load-id", bench.ParamTypeString, "", "LOAD_ID", "loadId"),
+			boundedIntParam("load-retry-attempts", 3, "LOAD_RETRY_ATTEMPTS", "loadRetryAttempts", 1),
 			param("load-workers", bench.ParamTypeInt, 0, "LOAD_WORKERS", "loadWorkers"),
 			tpchModeParam(),
 			param("pg-unlogged", bench.ParamTypeBool, false, "PG_UNLOGGED", "pgUnlogged"),
@@ -69,6 +72,7 @@ func TestBuiltInWorkloadParameterSchemas(t *testing.T) {
 			boundedIntParam("query-stream", 0, "QUERY_STREAM", "queryStream", 0),
 			param("refresh-functions", bench.ParamTypeBool, false, "REFRESH_FUNCTIONS", "refreshFunctions"),
 			tpchRefreshSetParam(),
+			param("resume-load", bench.ParamTypeBool, false, "RESUME_LOAD", "resumeLoad"),
 			param("scale-factor", bench.ParamTypeFloat64, float64(1), "SCALE_FACTOR", "scaleFactor"),
 			mppDialectParam(),
 			param("sql-file", bench.ParamTypeString, "", "SQL_FILE", "sqlFile"),
@@ -236,6 +240,8 @@ func tpccParamSchema() []bench.ParamSchema {
 
 	return []bench.ParamSchema{
 		param("delivery-results", bench.ParamTypeString, "tpcc-delivery.jsonl", "DELIVERY_RESULTS", "deliveryResults"),
+		boundedIntParam("load-chunk-units", 10000, "LOAD_CHUNK_UNITS", "loadChunkUnits", 1),
+		param("load-id", bench.ParamTypeString, "", "LOAD_ID", "loadId"),
 		derivedParam(
 			"load-items",
 			bench.ParamTypeBool,
@@ -243,9 +249,11 @@ func tpccParamSchema() []bench.ParamSchema {
 			"loadItems",
 			"true when warehouse-start is 1",
 		),
+		boundedIntParam("load-retry-attempts", 3, "LOAD_RETRY_ATTEMPTS", "loadRetryAttempts", 1),
 		param("load-workers", bench.ParamTypeInt, 1, "LOAD_WORKERS", "loadWorkers"),
 		param("pacing", bench.ParamTypeBool, false, "PACING", "pacing"),
 		param("pg-unlogged", bench.ParamTypeBool, false, "PG_UNLOGGED", "pgUnlogged"),
+		param("resume-load", bench.ParamTypeBool, false, "RESUME_LOAD", "resumeLoad"),
 		param("retry-attempts", bench.ParamTypeInt, 3, "RETRY_ATTEMPTS", "retryAttempts"),
 		param("scale-factor", bench.ParamTypeInt, 1, "SCALE_FACTOR", "scaleFactor", "warehouses"),
 		param("spread-warehouses", bench.ParamTypeBool, false, "SPREAD_WAREHOUSES", "spreadWarehouses"),

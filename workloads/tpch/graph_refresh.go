@@ -56,6 +56,12 @@ func (w *workload) graphRefreshInitializer(
 func (w *workload) runGraphRefresh(
 	ctx context.Context, b *bench.Bench, session *bench.Session, selection streamSelection, function string,
 ) error {
+	w.recoveryActive.Do(func() { w.recoveryErr = b.ActivateLoads(ctx, "tpch", 0, 0) })
+
+	if w.recoveryErr != nil {
+		return w.recoveryErr
+	}
+
 	total := float64(selection.count * 2)
 	for pair := range selection.count {
 		for index, name := range []string{"rf1", "rf2"} {

@@ -61,6 +61,7 @@ type Driver struct {
 	bulkSize     int
 	queryTimeout time.Duration
 	options      driver.Options
+	loadConn     *pgx.Conn
 }
 
 var _ driver.Driver = new(Driver)

@@ -1,0 +1,191 @@
+//go:build integration
+
+package bench
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"sync/atomic"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+
+	"github.com/stroppy-io/stroppy/v6/pkg/config"
+	"github.com/stroppy-io/stroppy/v6/pkg/driver"
+	_ "github.com/stroppy-io/stroppy/v6/pkg/driver/mysql"
+	_ "github.com/stroppy-io/stroppy/v6/pkg/driver/postgres"
+	"github.com/stroppy-io/stroppy/v6/pkg/driver/stats"
+	"github.com/stroppy-io/stroppy/v6/pkg/gen"
+)
+
+type recoveryFaultDriver struct {
+	driver.Driver
+	driver.LoadBackend
+	commits    atomic.Int64
+	inserts atomic.Int64
+	insertFailures atomic.Int64
+	failCommit int64
+}
+
+func (d *recoveryFaultDriver) BeginLoad(ctx context.Context) (driver.LoadTx, error) {
+	tx, err := d.LoadBackend.BeginLoad(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &recoveryFaultTx{LoadTx: tx, owner: d}, nil
+}
+
+type recoveryFaultTx struct {
+	driver.LoadTx
+	owner   *recoveryFaultDriver
+	hasRows bool
+}
+
+var errRecoverySerialization=errors.New("injected load serialization")
+
+func(d *recoveryFaultDriver) ClassifyError(err error)driver.ErrorFacts{
+	if errors.Is(err,errRecoverySerialization){return driver.ErrorFacts{Kind:driver.ErrorKindSerialization}}
+	return d.Driver.ClassifyError(err)
+}
+
+func (t *recoveryFaultTx) Insert(ctx context.Context, req *driver.InsertRequest) (*stats.Query, error) {
+	t.hasRows = true
+	t.owner.inserts.Add(1)
+	if t.owner.insertFailures.Add(-1)>=0{return nil,errRecoverySerialization}
+	return t.LoadTx.Insert(ctx, req)
+}
+func (t *recoveryFaultTx) Commit(ctx context.Context) error {
+	err := t.LoadTx.Commit(ctx)
+	if err == nil && t.hasRows && t.owner.commits.Add(1) == t.owner.failCommit {
+		return errors.New("lost commit acknowledgement")
+	}
+	return err
+}
+
+func TestDurableLoadRecovery(t *testing.T) {
+	backends := []struct {
+		name, env string
+		kind      config.DriverType
+	}{
+		{"postgres", "STROPPY_RECOVERY_PG_URL", config.DriverTypePostgres},
+		{"mysql", "STROPPY_RECOVERY_MYSQL_URL", config.DriverTypeMySQL},
+		{"crdb", "STROPPY_RECOVERY_CRDB_URL", config.DriverTypeCRDB},
+	}
+	for _, backend := range backends {
+		t.Run(backend.name, func(t *testing.T) {
+			connection := os.Getenv(backend.env)
+			require.NotEmpty(t, connection, "set %s for the recovery backend", backend.env)
+			methods := []string{"native", "plain_bulk", "plain_query"}
+			if backend.kind == config.DriverTypePostgres {
+				methods = append(methods, "columnar")
+			}
+			for _, method := range methods {
+				t.Run(method, func(t *testing.T) {
+					cfg := &config.DriverConfig{DriverType: backend.kind, URL: connection, DefaultInsertMethod: method}
+					d, err := driver.Dispatch(t.Context(), driver.Options{Config: cfg, Logger: zap.NewNop()})
+					require.NoError(t, err)
+					t.Cleanup(func() { require.NoError(t, d.Teardown(context.Background())) })
+					fault := &recoveryFaultDriver{Driver: d, LoadBackend: d.(driver.LoadBackend), failCommit: 2}
+					root := newRuntimeTestRoot(t)
+					b := &Bench{root: root, vu: &VU{root: root, vuid: 1, ctx: t.Context()}, drv: fault, cfg: cfg, lg: zap.NewNop()}
+					name := "recovery_rows"
+					for _, query := range []string{"DROP TABLE IF EXISTS " + name, "DROP TABLE IF EXISTS stroppy_meta", "CREATE TABLE " + name + " (id BIGINT PRIMARY KEY, value BIGINT NOT NULL)"} {
+						r, err := d.RunQuery(t.Context(), query, nil)
+						require.NoError(t, err)
+						if r.Rows != nil {
+							require.NoError(t, r.Rows.Close())
+						}
+					}
+					builder := gen.NewSchemaBuilder()
+					id := builder.Int64("id")
+					value := builder.Int64("value")
+					fail := atomic.Bool{}
+					fail.Store(true)
+					spec := LoadSpec{Workload: "recovery-test", Generator: "v1", Inputs: "seed-1", Tables: []LoadTable{{Name: name, Source: func(int64) (gen.BatchSource, error) {
+						return gen.NewIndexedSource(builder.Build(), gen.Root{}, "recovery-test", 100, 8, func(row gen.Row, entity uint64) error {
+							if fail.Load() && entity == 35 {
+								return errors.New("source interrupted")
+							}
+							row.SetInt64(id, int64(entity))
+							row.SetInt64(value, int64(entity)*7)
+							return nil
+						}), nil
+					}}}}
+					options := LoadOptions{ID: "test", ChunkUnits: 10, MaxAttempts: 3}
+					load, err := b.RecoverLoad(t.Context(), options, &spec)
+					require.NoError(t, err)
+					fault.insertFailures.Store(10)
+					require.ErrorIs(t,load.Run(t.Context(),1),errRecoverySerialization)
+					require.Equal(t,int64(3),fault.inserts.Load())
+					assertRecoveryCount(t,d,name,0)
+					fault.insertFailures.Store(0)
+					require.ErrorContains(t, load.Run(t.Context(), 1), "source interrupted")
+					assertRecoveryCount(t, d, name, 30)
+					fail.Store(false)
+					options.Resume = true
+					load, err = b.RecoverLoad(t.Context(), options, &spec)
+					require.NoError(t, err)
+					require.NoError(t, load.Run(t.Context(), 4))
+					assertRecoveryCount(t, d, name, 100)
+					require.Equal(t, int64(30), load.recovered.Load())
+					require.Equal(t, int64(70), load.inserted.Load())
+					require.NoError(t, load.Ready(t.Context()))
+					load, err = b.RecoverLoad(t.Context(), options, &spec)
+					require.NoError(t, err)
+					cancelled,cancel:=context.WithCancel(t.Context());cancel()
+					require.ErrorIs(t,load.Run(cancelled,2),context.Canceled)
+					first,err:=b.RecoverLoad(t.Context(),options,&spec);require.NoError(t,err)
+					second,err:=b.RecoverLoad(t.Context(),options,&spec);require.NoError(t,err)
+					results:=make(chan error,2)
+					go func(){results<-first.Run(t.Context(),2)}()
+					go func(){results<-second.Run(t.Context(),3)}()
+					require.NoError(t,<-results);require.NoError(t,<-results)
+					require.Equal(t,int64(100),first.recovered.Load())
+					require.Equal(t,int64(100),second.recovered.Load())
+					load=first
+					require.NoError(t,load.Finalize(t.Context(),"index",[]string{"CREATE INDEX recovery_value ON "+name+" (value)"}))
+					require.NoError(t,load.Finalize(t.Context(),"index",[]string{"CREATE INDEX recovery_value ON "+name+" (value)"}))
+					require.ErrorContains(t,load.Finalize(t.Context(),"index",[]string{"CREATE INDEX recovery_value ON "+name+" (id)"}),"differs")
+					other := options
+					other.ID = "overlap"
+					other.Resume = false
+					_, err = b.RecoverLoad(t.Context(), other, &spec)
+					require.ErrorContains(t, err, "overlaps")
+					missing := options
+					missing.ID = "missing"
+					_, err = b.RecoverLoad(t.Context(), missing, &spec)
+					require.ErrorContains(t, err, "no durable manifest")
+					changed := spec
+					changed.Inputs = "seed-2"
+					_, err = b.RecoverLoad(t.Context(), options, &changed)
+					require.ErrorContains(t, err, "differs")
+					require.NoError(t, load.Active(t.Context()))
+					_, err = b.RecoverLoad(t.Context(), options, &spec)
+					require.ErrorContains(t, err, "transaction traffic")
+					result, err := d.RunQuery(t.Context(), "UPDATE stroppy_meta SET value = 'ready' WHERE record_key = 'state'", nil)
+					require.NoError(t, err)
+					require.NoError(t, result.Rows.Close())
+					result, err = d.RunQuery(t.Context(), "ALTER TABLE "+name+" ADD COLUMN incompatible BIGINT", nil)
+					require.NoError(t, err)
+					require.NoError(t, result.Rows.Close())
+					_, err = b.RecoverLoad(t.Context(), options, &spec)
+					require.ErrorContains(t, err, "schema or table identity changed")
+				})
+			}
+		})
+	}
+}
+
+func assertRecoveryCount(t *testing.T, d driver.Driver, table string, want int) {
+	t.Helper()
+	r, err := d.RunQuery(t.Context(), fmt.Sprintf("SELECT COUNT(*), COALESCE(SUM(value),0) FROM %s", table), nil)
+	require.NoError(t, err)
+	defer r.Rows.Close()
+	require.True(t, r.Rows.Next())
+	values := r.Rows.Values()
+	require.Equal(t, fmt.Sprint(want), fmt.Sprint(values[0]))
+	require.Equal(t, fmt.Sprint(want*(want-1)/2*7), fmt.Sprint(values[1]))
+}
