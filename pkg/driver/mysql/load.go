@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -116,7 +117,7 @@ func (d *Driver) loadIndexExists(ctx context.Context, table, name string, column
 	}
 
 	if len(actual) > 0 {
-		if strings.Join(actual, ",") != strings.Join(columns, ",") {
+		if !slices.EqualFunc(actual, columns, strings.EqualFold) {
 			return false, fmt.Errorf("%w: index %q differs from required definition", driver.ErrLoadRecoveryUnsupported, name)
 		}
 

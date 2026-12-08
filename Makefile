@@ -98,7 +98,7 @@ integration: # Run mandatory tagged PostgreSQL, MySQL, CSV, and OTEL integration
 	go test -tags=integration -count=1 -timeout=15m ./test/integration
 
 integration-load-recovery: # Verify durable recovery against PostgreSQL, MySQL, and CockroachDB
-	go test -race -tags=integration -count=1 -timeout=10m -run '^TestDurableLoadRecovery$$' ./pkg/bench
+	go test -race -tags=integration -count=1 -timeout=10m -run '^Test(DurableLoadRecovery|RecoveryDatabaseURLPreservesTLSSettings)$$' ./pkg/bench
 
 integration-engines: # Run the borrowed-protocol engines CI provides (CockroachDB, YugabyteDB, TiDB)
 	@test -x $(STROPPY_OUT_FILE) || { echo "error: $(STROPPY_OUT_FILE) is missing; run 'make build' first"; exit 1; }

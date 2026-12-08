@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	gomysql "github.com/go-sql-driver/mysql"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"go.uber.org/zap"
@@ -184,9 +185,11 @@ func TestDurableLoadRecovery(t *testing.T) {
 					}
 					require.NoError(t, <-results)
 					require.NoError(t, <-results)
-					if backendKind := cfg.DriverType; backendKind == config.DriverTypePostgres {
-						require.NoError(t, backend.FinalizeLoadDDL(t.Context(), "CREATE INDEX RECOVERY_UPPER ON RECOVERY_ROWS (VALUE)"))
-						require.NoError(t, backend.FinalizeLoadDDL(t.Context(), "CREATE INDEX RECOVERY_UPPER ON RECOVERY_ROWS (VALUE)"))
+					if cfg.DriverType == config.DriverTypePostgres || cfg.DriverType == config.DriverTypeMySQL {
+						query := "CREATE INDEX recovery_upper ON recovery_rows ( VALUE )"
+						require.NoError(t, backend.FinalizeLoadDDL(t.Context(), query))
+						require.NoError(t, backend.FinalizeLoadDDL(t.Context(), query))
+						require.Error(t, backend.FinalizeLoadDDL(t.Context(), "CREATE INDEX recovery_upper ON recovery_rows (id)"))
 					}
 					load = first
 					require.NoError(t, load.Finalize(t.Context(), "index", []string{"CREATE INDEX recovery_value ON " + name + " (value)"}))
@@ -256,14 +259,51 @@ func isolateRecoveryDatabase(t *testing.T, kind config.DriverType, connection st
 		parsed.DBName = name
 		return parsed.FormatDSN()
 	}
+	return recoveryDatabaseURL(t, connection, name)
+}
+
+func recoveryDatabaseURL(t *testing.T, connection, name string) string {
+	t.Helper()
 	parsed, err := url.Parse(connection)
 	require.NoError(t, err)
 	parsed.Path = "/" + name
-	parameters := parsed.Query()
-	parameters.Del("database")
-	parameters.Del("dbname")
-	parsed.RawQuery = parameters.Encode()
+	parsed.RawPath = ""
+	parameters := strings.Split(parsed.RawQuery, "&")
+	retained := parameters[:0]
+	for _, parameter := range parameters {
+		key, _, _ := strings.Cut(parameter, "=")
+		decoded, err := url.QueryUnescape(key)
+		require.NoError(t, err)
+		if decoded != "database" && decoded != "dbname" {
+			retained = append(retained, parameter)
+		}
+	}
+	parsed.RawQuery = strings.Join(retained, "&")
 	return parsed.String()
+}
+
+func TestRecoveryDatabaseURLPreservesTLSSettings(t *testing.T) {
+	for _, query := range []string{
+		"sslmode=disable&ssl=true&dbname=caller&application_name=a%2Bb",
+		"ssl=true&sslmode=disable&data%62ase=caller&application_name=a+b",
+	} {
+		connection := "postgres://localhost/caller?" + query
+		before, err := pgconn.ParseConfig(connection)
+		require.NoError(t, err)
+		derived := recoveryDatabaseURL(t, connection, "fixture")
+		after, err := pgconn.ParseConfig(derived)
+		require.NoError(t, err)
+		require.Equal(t, "fixture", after.Database)
+		require.Equal(t, before.TLSConfig == nil, after.TLSConfig == nil)
+		require.Equal(t, before.RuntimeParams, after.RuntimeParams)
+		original, err := url.Parse(connection)
+		require.NoError(t, err)
+		updated, err := url.Parse(derived)
+		require.NoError(t, err)
+		expected := strings.ReplaceAll(original.RawQuery, "&dbname=caller", "")
+		expected = strings.ReplaceAll(expected, "&data%62ase=caller", "")
+		require.Equal(t, expected, updated.RawQuery)
+	}
 }
 
 func verifyRecoveryDatabase(t *testing.T, backend driver.Driver, kind config.DriverType, connection string) {
