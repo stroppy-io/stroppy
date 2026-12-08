@@ -19,6 +19,7 @@ func TestLoadDDLRejectsUnverifiableStatements(t *testing.T) {
 
 	for _, query := range []string{
 		"CREATE INDEX extra ON customer (c_id,c_last)",
+		"CREATE INDEX extra ON customer ( c_id , c_last )",
 		"ANALYZE", "ANALYZE;", "ANALYZE TABLE warehouse, district", "ANALYZE customer;",
 	} {
 		_, _, _, _, err := LoadDDL(query)

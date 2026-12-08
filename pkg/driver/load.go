@@ -29,7 +29,8 @@ type LoadBackend interface {
 }
 
 var (
-	loadIndexDDL      = regexp.MustCompile(`(?i)^CREATE\s+INDEX\s+(\w+)\s+ON\s+(\w+)\s*\((\w+(?:\s*,\s*\w+)*)\)\s*;?$`)
+	loadIndexDDL = regexp.MustCompile(`(?i)^CREATE\s+INDEX\s+(\w+)\s+ON\s+(\w+)` +
+		`\s*\(\s*(\w+(?:\s*,\s*\w+)*)\s*\)\s*;?$`)
 	loadAnalyzeDDL    = regexp.MustCompile(`(?i)^ANALYZE(?:\s+(?:TABLE\s+)?\w+(?:\s*,\s*\w+)*)?\s*;?$`)
 	loadConstraintDDL = regexp.MustCompile(`(?i)^ALTER\s+TABLE\s+(\w+)\s+ADD\s+CONSTRAINT\s+(\w+)` +
 		`\s+FOREIGN\s+KEY\s*\((\w+)\)\s+REFERENCES\s+(\w+)\s*\((\w+)\)\s*;?$`)

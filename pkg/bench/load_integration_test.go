@@ -98,6 +98,7 @@ func TestDurableLoadRecovery(t *testing.T) {
 					d, err := driver.Dispatch(t.Context(), driver.Options{Config: cfg, Logger: zap.NewNop()})
 					require.NoError(t, err)
 					t.Cleanup(func() { require.NoError(t, d.Teardown(context.Background())) })
+					verifyRecoveryDatabase(t, d, backend.kind, connection)
 					fault := &recoveryFaultDriver{Driver: d, LoadBackend: d.(driver.LoadBackend), failCommit: 2}
 					root := newRuntimeTestRoot(t)
 					b := &Bench{root: root, vu: &VU{root: root, vuid: 1, ctx: t.Context()}, drv: fault, cfg: cfg, lg: zap.NewNop()}
@@ -258,7 +259,35 @@ func isolateRecoveryDatabase(t *testing.T, kind config.DriverType, connection st
 	parsed, err := url.Parse(connection)
 	require.NoError(t, err)
 	parsed.Path = "/" + name
+	parameters := parsed.Query()
+	parameters.Del("database")
+	parameters.Del("dbname")
+	parsed.RawQuery = parameters.Encode()
 	return parsed.String()
+}
+
+func verifyRecoveryDatabase(t *testing.T, backend driver.Driver, kind config.DriverType, connection string) {
+	t.Helper()
+	query := "SELECT current_database()"
+	var expected string
+	if kind == config.DriverTypeMySQL {
+		parsed, err := gomysql.ParseDSN(connection)
+		require.NoError(t, err)
+		expected = parsed.DBName
+		query = "SELECT DATABASE()"
+	} else {
+		parsed, err := url.Parse(connection)
+		require.NoError(t, err)
+		expected = strings.TrimPrefix(parsed.Path, "/")
+	}
+	result, err := backend.RunQuery(t.Context(), query, nil)
+	require.NoError(t, err)
+	defer result.Rows.Close()
+	require.True(t, result.Rows.Next())
+	values := result.Rows.Values()
+	require.NoError(t, result.Rows.Err())
+	require.Len(t, values, 1)
+	require.Equal(t, expected, fmt.Sprint(values[0]))
 }
 
 func assertRecoveryCount(t *testing.T, d driver.Driver, table string, want int) {
