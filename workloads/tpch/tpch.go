@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -35,8 +34,6 @@ type workload struct {
 	loadWorkers       int
 	loadOptions       bench.LoadOptions
 	recovery          *bench.Load
-	recoveryActive    sync.Once
-	recoveryErr       error
 	useUnlogged       bool
 	ydbColumn         bool
 	ydbStoreMode      string

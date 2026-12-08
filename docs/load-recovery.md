@@ -46,7 +46,7 @@ and retain committed work for operator-invoked resume. Database errors and retry
 attempts remain visible.
 
 The manifest pins generator identity, generation parameters, source ranges,
-original load date, schema/table identities, finalization phases, and chunk size.
+original load date, schema/table identities, exact finalization statements, and chunk size.
 Changing these inputs refuses continuation. Changing worker count does not change
 the generated dataset. `insert_rows_total` counts newly inserted rows;
 `load_recovered_rows_total` counts rows retained from committed checkpoints.

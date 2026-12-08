@@ -2,6 +2,7 @@ package bench
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -9,7 +10,6 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
-	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -84,7 +84,7 @@ type LoadSpec struct {
 	RangeStart   int64
 	RangeEnd     int64
 	Tables       []LoadTable
-	Finalization []string
+	Finalization map[string][]string
 }
 
 type loadManifest struct {
@@ -94,7 +94,7 @@ type loadManifest struct {
 	LoadDays     int64                     `json:"load_days"`
 	ChunkUnits   int                       `json:"chunk_units"`
 	Tables       map[string]loadTableState `json:"tables"`
-	Finalization []string                  `json:"finalization"`
+	Finalization map[string][]string       `json:"finalization"`
 	Descriptor   json.RawMessage           `json:"descriptor"`
 }
 
@@ -123,6 +123,12 @@ type Load struct {
 	recovered atomic.Int64
 	inserted  atomic.Int64
 	method    driver.InsertMethod
+	writer    string
+}
+
+type loadCheckpoint struct {
+	Rows   int64  `json:"rows"`
+	Writer string `json:"writer"`
 }
 
 // RecoverLoad requires transactional checkpoints. Existing rows without owned
@@ -158,7 +164,7 @@ func (b *Bench) RecoverLoad(ctx context.Context, options LoadOptions, spec *Load
 		return nil, driver.ErrInsertMethodNotSupported
 	}
 
-	l := &Load{bench: b, backend: backend, options: options, spec: *spec, method: method}
+	l := &Load{bench: b, backend: backend, options: options, spec: *spec, method: method, writer: rand.Text()}
 	if err := l.initialize(ctx); err != nil {
 		return nil, err
 	}
@@ -302,11 +308,11 @@ func (l *Load) initialize(ctx context.Context) error {
 	}
 
 	identity, err := json.Marshal(struct {
-		Generator    string   `json:"generator"`
-		Inputs       any      `json:"inputs"`
-		Start        int64    `json:"start"`
-		End          int64    `json:"end"`
-		Finalization []string `json:"finalization"`
+		Generator    string              `json:"generator"`
+		Inputs       any                 `json:"inputs"`
+		Start        int64               `json:"start"`
+		End          int64               `json:"end"`
+		Finalization map[string][]string `json:"finalization"`
 	}{
 		l.spec.Generator, l.spec.Inputs, l.spec.RangeStart, l.spec.RangeEnd, l.spec.Finalization,
 	})
@@ -342,7 +348,7 @@ func (l *Load) initialize(ctx context.Context) error {
 			return fmt.Errorf("%w: no durable manifest for load-id; existing data cannot be adopted safely", ErrLoadRecovery)
 		}
 
-		if err := l.checkOwners(owners); err != nil {
+		if err := l.checkOwners(ctx, tx, owners); err != nil {
 			return err
 		}
 
@@ -403,7 +409,7 @@ func (l *Load) createManifest(
 	return loadWrite(ctx, tx, "target:loads", "owners", string(encoded), true)
 }
 
-func (l *Load) checkOwners(owners []loadOwner) error {
+func (l *Load) checkOwners(ctx context.Context, tx driver.LoadTx, owners []loadOwner) error {
 	for _, owner := range owners {
 		for _, table := range l.spec.Tables {
 			if !slices.Contains(owner.Tables, table.Name) {
@@ -412,7 +418,14 @@ func (l *Load) checkOwners(owners []loadOwner) error {
 
 			overlap := owner.Start <= l.spec.RangeEnd && l.spec.RangeStart <= owner.End
 			if owner.Workload != l.spec.Workload || (!table.Shared && overlap) {
-				return fmt.Errorf("%w: target range overlaps load %q", ErrLoadRecovery, owner.ID)
+				current, err := loadOwnerCurrent(ctx, tx, owner)
+				if err != nil {
+					return err
+				}
+
+				if current {
+					return fmt.Errorf("%w: target range overlaps load %q", ErrLoadRecovery, owner.ID)
+				}
 			}
 		}
 	}
@@ -634,7 +647,16 @@ func (l *Load) runTable(ctx context.Context, table LoadTable, workers int) (runE
 		})
 	}
 
-	if err := group.Wait(); err != nil {
+	err = group.Wait()
+
+	l.recovered.Add(recovered.Load())
+	l.inserted.Add(inserted.Load())
+	l.bench.root.txMetrics.recordInsert(l.bench.vu, table.Name, inserted.Load())
+	metrics := l.bench.root.txMetrics
+	metrics.emit(l.bench.vu, metrics.loadRecoveredRows, float64(recovered.Load()),
+		metrics.tableAttributes(l.bench.vu.stepTag, table.Name))
+
+	if err != nil {
 		return err
 	}
 
@@ -651,12 +673,6 @@ func (l *Load) runTable(ctx context.Context, table LoadTable, workers int) (runE
 		return err
 	}
 
-	l.recovered.Add(recovered.Load())
-	l.inserted.Add(inserted.Load())
-	l.bench.root.txMetrics.recordInsert(l.bench.vu, table.Name, inserted.Load())
-	metrics := l.bench.root.txMetrics
-	metrics.emit(l.bench.vu, metrics.loadRecoveredRows, float64(recovered.Load()),
-		metrics.tableAttributes(l.bench.vu.stepTag, table.Name))
 	l.bench.Log.Info("Durable table load complete", "load_id", l.options.ID, "table", table.Name,
 		"recovered_rows", recovered.Load(), "inserted_rows", inserted.Load())
 
@@ -705,10 +721,15 @@ func (l *Load) chunk(ctx context.Context, table string, source loadRange) (rows 
 		}
 
 		if found {
-			rows, readErr = strconv.ParseInt(value, 10, 64)
-			skipped = true
+			var checkpoint loadCheckpoint
+			if err := json.Unmarshal([]byte(value), &checkpoint); err != nil {
+				return err
+			}
 
-			return readErr
+			rows = checkpoint.Rows
+			skipped = checkpoint.Writer != l.writer
+
+			return nil
 		}
 		// The unique insert arbitrates against a still-running commit whose
 		// acknowledgement was lost. Data writes never precede that arbitration.
@@ -724,7 +745,12 @@ func (l *Load) chunk(ctx context.Context, table string, source loadRange) (rows 
 		rows = result.Rows
 		skipped = false
 
-		return l.write(ctx, tx, key, strconv.FormatInt(rows, 10), true)
+		encoded, encodeErr := json.Marshal(loadCheckpoint{Rows: rows, Writer: l.writer})
+		if encodeErr != nil {
+			return encodeErr
+		}
+
+		return l.write(ctx, tx, key, string(encoded), true)
 	})
 
 	return rows, skipped, err
@@ -786,6 +812,11 @@ func (l *Load) Finalize(ctx context.Context, name string, queries []string) erro
 		return fmt.Errorf("%w: load must finish before finalization", ErrLoadRecovery)
 	}
 
+	expected, declared := l.manifest.Finalization[name]
+	if !declared || !slices.Equal(expected, queries) {
+		return fmt.Errorf("%w: finalization definition changed", ErrLoadRecovery)
+	}
+
 	for i, query := range queries {
 		if err := l.backend.FinalizeLoadDDL(ctx, query); err != nil {
 			return fmt.Errorf("finalize %s statement %d: %w", name, i+1, err)
@@ -810,7 +841,7 @@ func (l *Load) Ready(ctx context.Context) error {
 	}
 
 	if err := l.transaction(ctx, func(tx driver.LoadTx) error {
-		for _, name := range l.manifest.Finalization {
+		for name := range l.manifest.Finalization {
 			_, found, err := loadRead(ctx, tx, l.scope(), "finalize:"+name, false)
 			if err != nil {
 				return err
@@ -853,6 +884,37 @@ func (b *Bench) ActivateLoads(ctx context.Context, workload string, start, end i
 	})
 }
 
+func loadOwnerCurrent(ctx context.Context, tx driver.LoadTx, owner loadOwner) (bool, error) {
+	scope := "load:" + owner.Workload + ":" + owner.ID
+
+	value, found, err := loadRead(ctx, tx, scope, "manifest", false)
+	if err != nil {
+		return false, err
+	}
+
+	if !found {
+		return false, fmt.Errorf("%w: ownership manifest is missing", ErrLoadRecovery)
+	}
+
+	var manifest loadManifest
+	if err := json.Unmarshal([]byte(value), &manifest); err != nil {
+		return false, err
+	}
+
+	for table, state := range manifest.Tables {
+		fingerprint, err := tx.InspectLoadTable(ctx, table)
+		if err != nil {
+			return false, err
+		}
+
+		if fingerprint != state.Fingerprint {
+			return false, nil
+		}
+	}
+
+	return true, nil
+}
+
 func activateLoadOwners(ctx context.Context, tx driver.LoadTx, workload string, start, end int64) error {
 	registry, found, err := loadRead(ctx, tx, "target:loads", "owners", true)
 	if err != nil || !found {
@@ -866,6 +928,15 @@ func activateLoadOwners(ctx context.Context, tx driver.LoadTx, workload string, 
 
 	for _, owner := range owners {
 		if owner.Workload != workload || owner.Start > end || start > owner.End {
+			continue
+		}
+
+		current, err := loadOwnerCurrent(ctx, tx, owner)
+		if err != nil {
+			return err
+		}
+
+		if !current {
 			continue
 		}
 

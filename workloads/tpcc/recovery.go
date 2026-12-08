@@ -64,7 +64,11 @@ func (w *workload) recoverLoad(ctx context.Context, b *bench.Bench) error {
 			LoadItems bool   `json:"load_items"`
 		}{hex.EncodeToString(hash[:]), w.loadItems},
 		RangeStart: w.warehouseStart, RangeEnd: w.wIDMax, Tables: tables,
-		Finalization: []string{"create_indexes", "create_foreign_keys", "analyze"},
+		Finalization: map[string][]string{
+			"create_indexes":      w.sql.Section("create_indexes"),
+			"create_foreign_keys": w.sql.Section("create_foreign_keys"),
+			"analyze":             w.sql.Section("analyze"),
+		},
 	})
 	if err != nil {
 		return err

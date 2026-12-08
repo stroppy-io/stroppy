@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"go.uber.org/zap"
 
 	"github.com/stroppy-io/stroppy/v6/pkg/config"
@@ -24,10 +25,10 @@ import (
 type recoveryFaultDriver struct {
 	driver.Driver
 	driver.LoadBackend
-	commits    atomic.Int64
-	inserts atomic.Int64
+	commits        atomic.Int64
+	inserts        atomic.Int64
 	insertFailures atomic.Int64
-	failCommit int64
+	failCommit     int64
 }
 
 func (d *recoveryFaultDriver) BeginLoad(ctx context.Context) (driver.LoadTx, error) {
@@ -44,17 +45,21 @@ type recoveryFaultTx struct {
 	hasRows bool
 }
 
-var errRecoverySerialization=errors.New("injected load serialization")
+var errRecoverySerialization = errors.New("injected load serialization")
 
-func(d *recoveryFaultDriver) ClassifyError(err error)driver.ErrorFacts{
-	if errors.Is(err,errRecoverySerialization){return driver.ErrorFacts{Kind:driver.ErrorKindSerialization}}
+func (d *recoveryFaultDriver) ClassifyError(err error) driver.ErrorFacts {
+	if errors.Is(err, errRecoverySerialization) {
+		return driver.ErrorFacts{Kind: driver.ErrorKindSerialization}
+	}
 	return d.Driver.ClassifyError(err)
 }
 
 func (t *recoveryFaultTx) Insert(ctx context.Context, req *driver.InsertRequest) (*stats.Query, error) {
 	t.hasRows = true
 	t.owner.inserts.Add(1)
-	if t.owner.insertFailures.Add(-1)>=0{return nil,errRecoverySerialization}
+	if t.owner.insertFailures.Add(-1) >= 0 {
+		return nil, errRecoverySerialization
+	}
 	return t.LoadTx.Insert(ctx, req)
 }
 func (t *recoveryFaultTx) Commit(ctx context.Context) error {
@@ -114,16 +119,21 @@ func TestDurableLoadRecovery(t *testing.T) {
 							return nil
 						}), nil
 					}}}}
+					spec.Finalization = map[string][]string{"index": {"CREATE INDEX recovery_value ON " + name + " (value)"}}
 					options := LoadOptions{ID: "test", ChunkUnits: 10, MaxAttempts: 3}
 					load, err := b.RecoverLoad(t.Context(), options, &spec)
 					require.NoError(t, err)
 					fault.insertFailures.Store(10)
-					require.ErrorIs(t,load.Run(t.Context(),1),errRecoverySerialization)
-					require.Equal(t,int64(3),fault.inserts.Load())
-					assertRecoveryCount(t,d,name,0)
+					require.ErrorIs(t, load.Run(t.Context(), 1), errRecoverySerialization)
+					require.Equal(t, int64(3), fault.inserts.Load())
+					assertRecoveryCount(t, d, name, 0)
 					fault.insertFailures.Store(0)
 					require.ErrorContains(t, load.Run(t.Context(), 1), "source interrupted")
 					assertRecoveryCount(t, d, name, 30)
+					require.Equal(t, int64(30), load.inserted.Load())
+					var data metricdata.ResourceMetrics
+					require.NoError(t, root.manualReader.Collect(t.Context(), &data))
+					require.Equal(t, float64(30), findSum(t, data, root.metricsPrefix+"insert_rows_total"))
 					fail.Store(false)
 					options.Resume = true
 					load, err = b.RecoverLoad(t.Context(), options, &spec)
@@ -132,23 +142,33 @@ func TestDurableLoadRecovery(t *testing.T) {
 					assertRecoveryCount(t, d, name, 100)
 					require.Equal(t, int64(30), load.recovered.Load())
 					require.Equal(t, int64(70), load.inserted.Load())
+					require.ErrorContains(t, load.Ready(t.Context()), "incomplete")
+					require.NoError(t, load.Finalize(t.Context(), "index", spec.Finalization["index"]))
 					require.NoError(t, load.Ready(t.Context()))
 					load, err = b.RecoverLoad(t.Context(), options, &spec)
 					require.NoError(t, err)
-					cancelled,cancel:=context.WithCancel(t.Context());cancel()
-					require.ErrorIs(t,load.Run(cancelled,2),context.Canceled)
-					first,err:=b.RecoverLoad(t.Context(),options,&spec);require.NoError(t,err)
-					second,err:=b.RecoverLoad(t.Context(),options,&spec);require.NoError(t,err)
-					results:=make(chan error,2)
-					go func(){results<-first.Run(t.Context(),2)}()
-					go func(){results<-second.Run(t.Context(),3)}()
-					require.NoError(t,<-results);require.NoError(t,<-results)
-					require.Equal(t,int64(100),first.recovered.Load())
-					require.Equal(t,int64(100),second.recovered.Load())
-					load=first
-					require.NoError(t,load.Finalize(t.Context(),"index",[]string{"CREATE INDEX recovery_value ON "+name+" (value)"}))
-					require.NoError(t,load.Finalize(t.Context(),"index",[]string{"CREATE INDEX recovery_value ON "+name+" (value)"}))
-					require.ErrorContains(t,load.Finalize(t.Context(),"index",[]string{"CREATE INDEX recovery_value ON "+name+" (id)"}),"differs")
+					cancelled, cancel := context.WithCancel(t.Context())
+					cancel()
+					require.ErrorIs(t, load.Run(cancelled, 2), context.Canceled)
+					first, err := b.RecoverLoad(t.Context(), options, &spec)
+					require.NoError(t, err)
+					second, err := b.RecoverLoad(t.Context(), options, &spec)
+					require.NoError(t, err)
+					results := make(chan error, 2)
+					go func() { results <- first.Run(t.Context(), 2) }()
+					go func() { results <- second.Run(t.Context(), 3) }()
+					require.NoError(t, <-results)
+					require.NoError(t, <-results)
+					require.Equal(t, int64(100), first.recovered.Load())
+					require.Equal(t, int64(100), second.recovered.Load())
+					load = first
+					require.NoError(t, load.Finalize(t.Context(), "index", []string{"CREATE INDEX recovery_value ON " + name + " (value)"}))
+					require.NoError(t, load.Finalize(t.Context(), "index", []string{"CREATE INDEX recovery_value ON " + name + " (value)"}))
+					require.ErrorContains(t, load.Finalize(t.Context(), "index", []string{"CREATE INDEX recovery_value ON " + name + " (id)"}), "definition changed")
+					changedFinalization := spec
+					changedFinalization.Finalization = map[string][]string{"index": {}}
+					_, err = b.RecoverLoad(t.Context(), options, &changedFinalization)
+					require.ErrorContains(t, err, "differs")
 					other := options
 					other.ID = "overlap"
 					other.Resume = false

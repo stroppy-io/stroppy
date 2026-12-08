@@ -28,7 +28,11 @@ func (w *workload) recoverLoad(ctx context.Context, b *bench.Bench) error {
 			Scale  float64 `json:"scale"`
 			Schema string  `json:"schema"`
 		}{w.scaleFactor, hex.EncodeToString(hash[:])},
-		RangeStart: 0, RangeEnd: 0, Tables: tables, Finalization: []string{"create_indexes", "analyze"},
+		RangeStart: 0, RangeEnd: 0, Tables: tables,
+		Finalization: map[string][]string{
+			"create_indexes": w.schema.Section("create_indexes"),
+			"analyze":        w.schema.Section("analyze"),
+		},
 	})
 	if err != nil {
 		return err

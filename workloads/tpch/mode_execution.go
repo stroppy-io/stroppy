@@ -126,12 +126,6 @@ func (w *workload) modeRefreshInitializer(
 func (w *workload) runModeRefresh(
 	ctx context.Context, b *bench.Bench, session *bench.Session, first int64, pairs int, function string,
 ) error {
-	w.recoveryActive.Do(func() { w.recoveryErr = b.ActivateLoads(ctx, "tpch", 0, 0) })
-
-	if w.recoveryErr != nil {
-		return w.recoveryErr
-	}
-
 	for pair := range pairs {
 		for _, name := range []string{"rf1", "rf2"} {
 			if function != "" && function != name {
