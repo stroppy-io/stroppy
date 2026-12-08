@@ -188,13 +188,25 @@ func (l *Load) write(ctx context.Context, tx driver.Tx, key, value string, updat
 	return err
 }
 
-func (l *Load) scope() string { return "load:" + l.spec.Workload + ":" + l.options.ID }
+func loadScope(workload, id string) string {
+	hash := sha256.Sum256([]byte(workload + ":" + id))
+
+	return "load:" + hex.EncodeToString(hash[:])
+}
+
+func (l *Load) scope() string { return loadScope(l.spec.Workload, l.options.ID) }
 
 func loadRead(ctx context.Context, tx driver.Tx, scope, key string, lock bool) (value string, found bool, err error) {
-	query := "SELECT value FROM stroppy_meta WHERE scope = :scope AND record_key = :key"
+	mode := ""
 	if lock {
-		query += " FOR UPDATE"
+		mode = " FOR UPDATE"
 	}
+
+	return loadReadLocked(ctx, tx, scope, key, mode)
+}
+
+func loadReadLocked(ctx context.Context, tx driver.Tx, scope, key, lock string) (value string, found bool, err error) {
+	query := "SELECT value FROM stroppy_meta WHERE scope = :scope AND record_key = :key" + lock
 
 	result, err := tx.RunQuery(ctx, query, map[string]any{"scope": scope, "key": key})
 	if err != nil {
@@ -211,6 +223,10 @@ func loadRead(ctx context.Context, tx driver.Tx, scope, key string, lock bool) (
 	}
 
 	values := result.Rows.Values()
+	if err := result.Rows.Err(); err != nil {
+		return "", false, err
+	}
+
 	if len(values) != 1 {
 		return "", false, fmt.Errorf("%w: invalid load metadata row", ErrLoadRecovery)
 	}
@@ -416,8 +432,7 @@ func (l *Load) checkOwners(ctx context.Context, tx driver.LoadTx, owners []loadO
 				continue
 			}
 
-			overlap := owner.Start <= l.spec.RangeEnd && l.spec.RangeStart <= owner.End
-			if owner.Workload != l.spec.Workload || (!table.Shared && overlap) {
+			if l.ownerConflicts(owner, table) {
 				current, err := loadOwnerCurrent(ctx, tx, owner)
 				if err != nil {
 					return err
@@ -431,6 +446,12 @@ func (l *Load) checkOwners(ctx context.Context, tx driver.LoadTx, owners []loadO
 	}
 
 	return nil
+}
+
+func (l *Load) ownerConflicts(owner loadOwner, table LoadTable) bool {
+	overlap := owner.Start <= l.spec.RangeEnd && l.spec.RangeStart <= owner.End
+
+	return owner.Workload != l.spec.Workload || (!table.Shared && overlap) || (table.Shared && !table.Skip)
 }
 
 func (l *Load) adoptEmptyTable(ctx context.Context, tx driver.LoadTx, table LoadTable, owners []loadOwner) error {
@@ -554,7 +575,7 @@ func (l *Load) verifyShared(ctx context.Context, tx driver.Tx, table string, own
 			continue
 		}
 
-		scope := "load:" + l.spec.Workload + ":" + owner.ID
+		scope := loadScope(l.spec.Workload, owner.ID)
 
 		value, found, err := loadRead(ctx, tx, scope, "manifest", false)
 		if err != nil {
@@ -593,6 +614,7 @@ func (l *Load) verifyShared(ctx context.Context, tx driver.Tx, table string, own
 }
 
 func (l *Load) Run(ctx context.Context, workers int) error {
+	l.writer = rand.Text()
 	for _, table := range l.spec.Tables {
 		if table.Skip || table.Source == nil {
 			continue
@@ -622,7 +644,16 @@ func (l *Load) runTable(ctx context.Context, table LoadTable, workers int) (runE
 		recovered, inserted atomic.Int64
 	)
 
-	total := float64(source.Units())
+	units := source.Units()
+	chunks := loadChunks(units, int64(l.manifest.ChunkUnits))
+
+	type completion struct {
+		rows, units int64
+		skipped     bool
+	}
+
+	completed := make(chan completion, workers)
+	total := float64(units)
 	l.bench.Progress(ctx, ProgressUpdate{Activity: table.Name, Unit: "source_units", Current: 0, Total: &total})
 
 	for range workers {
@@ -630,24 +661,37 @@ func (l *Load) runTable(ctx context.Context, table LoadTable, workers int) (runE
 			for {
 				index := next.Add(1) - 1
 
-				start := index * int64(l.manifest.ChunkUnits)
-				if start >= source.Units() {
+				if index >= chunks {
 					return nil
 				}
 
-				count := min(int64(l.manifest.ChunkUnits), source.Units()-start)
+				start := index * int64(l.manifest.ChunkUnits)
+				count := min(int64(l.manifest.ChunkUnits), units-start)
 
 				rows, skipped, err := l.chunk(groupCtx, table.Name, loadRange{source, start, count})
 				if err != nil {
 					return err
 				}
 
-				addLoadRows(&inserted, &recovered, rows, skipped)
+				completed <- completion{rows: rows, units: count, skipped: skipped}
 			}
 		})
 	}
 
-	err = group.Wait()
+	joined := make(chan error, 1)
+	go func() { joined <- group.Wait(); close(completed) }()
+
+	var done int64
+
+	for item := range completed {
+		addLoadRows(&inserted, &recovered, item.rows, item.skipped)
+		done += item.units
+		l.bench.Progress(ctx, ProgressUpdate{
+			Activity: table.Name, Unit: "source_units", Current: float64(done), Total: &total,
+		})
+	}
+
+	err = <-joined
 
 	l.recovered.Add(recovered.Load())
 	l.inserted.Add(inserted.Load())
@@ -679,6 +723,14 @@ func (l *Load) runTable(ctx context.Context, table LoadTable, workers int) (runE
 	return nil
 }
 
+func loadChunks(units, size int64) int64 {
+	if units <= 0 {
+		return 0
+	}
+
+	return (units-1)/size + 1
+}
+
 func addLoadRows(inserted, recovered *atomic.Int64, rows int64, skipped bool) {
 	counter := inserted
 	if skipped {
@@ -689,23 +741,20 @@ func addLoadRows(inserted, recovered *atomic.Int64, rows int64, skipped bool) {
 }
 
 func (l *Load) guardChunk(ctx context.Context, tx driver.LoadTx) error {
-	result, err := tx.RunQuery(ctx,
-		"SELECT value FROM stroppy_meta WHERE scope = :scope AND record_key = 'state' FOR SHARE",
-		map[string]any{"scope": l.scope()})
+	state, found, err := loadReadLocked(ctx, tx, l.scope(), "state", " FOR SHARE")
 	if err != nil {
 		return err
 	}
-	defer result.Rows.Close()
 
-	if !result.Rows.Next() {
-		return errors.Join(result.Rows.Err(), fmt.Errorf("%w: load lifecycle is missing", ErrLoadRecovery))
+	if !found {
+		return fmt.Errorf("%w: load lifecycle is missing", ErrLoadRecovery)
 	}
 
-	if fmt.Sprint(result.Rows.Values()[0]) == "active" {
+	if state == "active" {
 		return fmt.Errorf("%w: dataset is already active", ErrLoadRecovery)
 	}
 
-	return result.Rows.Err()
+	return nil
 }
 
 func (l *Load) chunk(ctx context.Context, table string, source loadRange) (rows int64, skipped bool, err error) {
@@ -885,7 +934,7 @@ func (b *Bench) ActivateLoads(ctx context.Context, workload string, start, end i
 }
 
 func loadOwnerCurrent(ctx context.Context, tx driver.LoadTx, owner loadOwner) (bool, error) {
-	scope := "load:" + owner.Workload + ":" + owner.ID
+	scope := loadScope(owner.Workload, owner.ID)
 
 	value, found, err := loadRead(ctx, tx, scope, "manifest", false)
 	if err != nil {
@@ -940,7 +989,7 @@ func activateLoadOwners(ctx context.Context, tx driver.LoadTx, workload string, 
 			continue
 		}
 
-		scope := "load:" + workload + ":" + owner.ID
+		scope := loadScope(workload, owner.ID)
 
 		state, _, err := loadRead(ctx, tx, scope, "state", true)
 		if err != nil {

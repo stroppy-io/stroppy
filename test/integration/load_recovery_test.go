@@ -4,13 +4,21 @@ package integration
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
 	"fmt"
+	"net/url"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
+	"github.com/stroppy-io/stroppy/v6/pkg/config"
+	"github.com/stroppy-io/stroppy/v6/pkg/driver"
+	"go.uber.org/zap"
 )
 
 func TestTpccDurableLoadResumeAndAppend(t *testing.T) {
@@ -41,7 +49,8 @@ func TestTpccDurableLoadResumeAndAppend(t *testing.T) {
 	runStroppy(t, time.Minute, traffic...)
 	var state string
 	require.NoError(t, pool.QueryRow(context.Background(),
-		"SELECT value FROM stroppy_meta WHERE scope='load:tpcc:first' AND record_key='state'").Scan(&state))
+		"SELECT value FROM stroppy_meta WHERE scope=$1 AND record_key='state'",
+		fmt.Sprintf("load:%x", sha256.Sum256([]byte("tpcc:first")))).Scan(&state))
 	require.Equal(t, "active", state)
 
 	_, err := pool.Exec(t.Context(), "UPDATE stroppy_meta SET value='loading' WHERE record_key='state'")
@@ -64,6 +73,43 @@ func TestTpccDurableLoadResumeAndAppend(t *testing.T) {
 	runStroppy(t, time.Minute, append(append([]string{}, common...), "--steps", "drop_schema,create_schema")...)
 	fresh := append(append([]string{}, common...), "--load-id", "replacement", "--load-workers", "4", "--steps", "load_data")
 	runStroppy(t, 5*time.Minute, fresh...)
+}
+
+func TestPostgresRecoveryMetadataCannotHideFromTraffic(t *testing.T) {
+	pool := NewTmpfsPG(t)
+	ResetSchema(t, pool)
+	name := "stroppy_recovery_traffic_" + strings.ToLower(rand.Text())
+	_, err := pool.Exec(t.Context(), "CREATE ROLE "+name+" LOGIN PASSWORD 'recovery-test'")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, err := pool.Exec(context.Background(), "DROP OWNED BY "+name+"; DROP ROLE "+name)
+		require.NoError(t, err)
+	})
+	_, err = pool.Exec(t.Context(), "CREATE TABLE stroppy_meta (scope TEXT); GRANT USAGE ON SCHEMA public TO "+name)
+	require.NoError(t, err)
+	parsed, err := pgx.ParseConfig(envOr(envTmpfsURL, defaultTmpfsURL))
+	require.NoError(t, err)
+	parsed.User = name
+	parsed.Password = "recovery-test"
+	connection, err := pgx.ConnectConfig(t.Context(), parsed)
+	require.NoError(t, err)
+	defer connection.Close(context.Background())
+	var visible int
+	require.NoError(t, connection.QueryRow(t.Context(), "SELECT COUNT(*) FROM information_schema.tables WHERE table_name='stroppy_meta'").Scan(&visible))
+	require.Zero(t, visible)
+	_, err = connection.Exec(t.Context(), "SELECT 1 FROM pg_catalog.pg_class WHERE relname='stroppy_meta'")
+	require.NoError(t, err)
+	_, err = connection.Exec(t.Context(), "SELECT scope FROM stroppy_meta")
+	require.ErrorContains(t, err, "permission denied")
+	parsedURL, err := url.Parse(envOr(envTmpfsURL, defaultTmpfsURL))
+	require.NoError(t, err)
+	parsedURL.User = url.UserPassword(name, "recovery-test")
+	backend, err := driver.Dispatch(t.Context(), driver.Options{Config: &config.DriverConfig{DriverType: config.DriverTypePostgres, URL: parsedURL.String()}, Logger: zap.NewNop()})
+	require.NoError(t, err)
+	defer backend.Teardown(context.Background())
+	found, err := backend.(driver.LoadBackend).HasLoadMetadata(t.Context())
+	require.NoError(t, err)
+	require.True(t, found)
 }
 
 func TestTpchRefreshFitsRetainedPool(t *testing.T) {
@@ -92,7 +138,8 @@ func TestTpchRefreshFitsRetainedPool(t *testing.T) {
 			require.Equal(t, before, CountRows(t, pool, "orders"))
 			if durable {
 				var state string
-				require.NoError(t, pool.QueryRow(t.Context(), "SELECT value FROM stroppy_meta WHERE scope='load:tpch:refresh' AND record_key='state'").Scan(&state))
+				require.NoError(t, pool.QueryRow(t.Context(), "SELECT value FROM stroppy_meta WHERE scope=$1 AND record_key='state'",
+					fmt.Sprintf("load:%x", sha256.Sum256([]byte("tpch:refresh")))).Scan(&state))
 				require.Equal(t, "ready", state)
 			}
 			for _, mode := range []string{"legacy", "power"} {

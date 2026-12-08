@@ -6,8 +6,12 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
+	"unicode"
+
+	gomysql "github.com/go-sql-driver/mysql"
 
 	"github.com/stroppy-io/stroppy/v6/pkg/config"
 	"github.com/stroppy-io/stroppy/v6/pkg/driver"
@@ -18,12 +22,17 @@ import (
 )
 
 func (d *Driver) HasLoadMetadata(ctx context.Context) (bool, error) {
-	var count int
+	rows, err := d.db.QueryContext(ctx, "SELECT scope FROM stroppy_meta LIMIT 0")
+	if err != nil {
+		if databaseError, ok := errors.AsType[*gomysql.MySQLError](err); ok && databaseError.Number == 1146 {
+			return false, nil
+		}
 
-	err := d.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.TABLES
- WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='stroppy_meta'`).Scan(&count)
+		return false, fmt.Errorf("inspect recovery metadata: grant metadata access or verify stroppy_meta exists: %w", err)
+	}
+	defer rows.Close()
 
-	return count > 0, err
+	return true, rows.Err()
 }
 
 func (d *Driver) EnsureLoadMetadata(ctx context.Context) error {
@@ -68,6 +77,12 @@ func (d *Driver) FinalizeLoadDDL(ctx context.Context, query string) error {
 	}
 
 	_, err = d.db.ExecContext(ctx, query)
+	if err != nil && kind == "index" {
+		found, checkErr := d.loadIndexExists(ctx, table, name, columns)
+		if checkErr == nil && found {
+			return nil
+		}
+	}
 
 	return err
 }
@@ -155,6 +170,36 @@ func (t *loadTx) Insert(ctx context.Context, req *driver.InsertRequest) (*stats.
 	return &stats.Query{Rows: rows}, err
 }
 
+func loadFilename(name string) (string, error) {
+	var encoded strings.Builder
+
+	for _, character := range name {
+		switch {
+		case character >= 'a' && character <= 'z', character >= 'A' && character <= 'Z',
+			character >= '0' && character <= '9', character == '_':
+			encoded.WriteRune(character)
+		case unicode.ToLower(character) != unicode.ToUpper(character):
+			return "", fmt.Errorf("%w: non-ASCII cased database identifiers are not supported",
+				driver.ErrLoadRecoveryUnsupported)
+		default:
+			fmt.Fprintf(&encoded, "@%04x", character)
+		}
+	}
+
+	upper := strings.ToUpper(name)
+
+	reserved := upper == "CON" || upper == "PRN" || upper == "AUX" || upper == "NUL"
+	if len(upper) == 4 && (strings.HasPrefix(upper, "COM") || strings.HasPrefix(upper, "LPT")) {
+		reserved = upper[3] >= '1' && upper[3] <= '9'
+	}
+
+	if reserved {
+		encoded.WriteString("@@@")
+	}
+
+	return encoded.String(), nil
+}
+
 func (t *loadTx) InspectLoadTable(ctx context.Context, table string) (string, error) {
 	var engine string
 	if err := t.native.QueryRowContext(ctx, `SELECT ENGINE FROM information_schema.TABLES
@@ -166,9 +211,28 @@ func (t *loadTx) InspectLoadTable(ctx context.Context, table string) (string, er
 		return "", fmt.Errorf("%w: resumable loads require InnoDB table %q", driver.ErrLoadRecoveryUnsupported, table)
 	}
 
+	var database string
+	if err := t.native.QueryRowContext(ctx, "SELECT DATABASE()").Scan(&database); err != nil {
+		return "", err
+	}
+
+	encodedDatabase, err := loadFilename(database)
+	if err != nil {
+		return "", err
+	}
+
+	encodedTable, err := loadFilename(table)
+	if err != nil {
+		return "", err
+	}
+
 	var tableID string
 	if err := t.native.QueryRowContext(ctx, `SELECT CAST(TABLE_ID AS CHAR) FROM information_schema.INNODB_TABLES
- WHERE NAME=CONCAT(DATABASE(), '/', ?)`, table).Scan(&tableID); err != nil {
+ WHERE NAME=?`, encodedDatabase+"/"+encodedTable).Scan(&tableID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", fmt.Errorf("%w: no durable table identity for %q", driver.ErrLoadRecoveryUnsupported, table)
+		}
+
 		return "", fmt.Errorf("inspect durable identity for %q (requires PROCESS privilege): %w", table, err)
 	}
 

@@ -81,8 +81,13 @@ external corruption is not repaired.
 - CockroachDB uses explicit transactions around COPY and checkpoints. Recovery
   does not depend on implicit COPY batch-commit settings.
 - MySQL requires InnoDB targets and metadata, plus `PROCESS` privilege to inspect
-  `information_schema.INNODB_TABLES` durable table IDs. Native/bulk and plain-query
-  methods are supported; columnar is not.
+  `information_schema.INNODB_TABLES` durable table IDs. The traffic account also
+  needs `PROCESS` and read/update access to `stroppy_meta` when activating a durable
+  dataset, even without `--load-id`. A role with insufficient metadata access fails
+  with a hint to grant access or verify `stroppy_meta` exists. A confirmed absent
+  metadata table does not require recovery privileges. Native/bulk and plain-query methods are
+  supported; columnar is not. ASCII database names, including escaped punctuation
+  and reserved names, are supported; non-ASCII cased identifiers are refused.
 - Picodata, YDB, YugabyteDB, TiDB, CSV, noop, recording, and MPP recovery are not
   supported. Selecting recovery fails explicitly rather than weakening guarantees.
 - Finalization supports the built-in simple secondary indexes, single-column

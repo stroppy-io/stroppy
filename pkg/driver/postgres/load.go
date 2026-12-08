@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -19,8 +21,9 @@ import (
 )
 
 func (d *Driver) HasLoadMetadata(ctx context.Context) (bool, error) {
-	rows, err := d.pool.Query(ctx, `SELECT 1 FROM information_schema.tables
- WHERE table_schema=current_schema() AND table_name='stroppy_meta'`)
+	rows, err := d.pool.Query(ctx, `SELECT 1 FROM pg_catalog.pg_class c
+ JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+ WHERE n.nspname=current_schema() AND c.relname='stroppy_meta'`)
 	if err != nil {
 		return false, err
 	}
@@ -73,6 +76,11 @@ func (d *Driver) FinalizeLoadDDL(ctx context.Context, query string) error {
 		return err
 	}
 
+	table, name = strings.ToLower(table), strings.ToLower(name)
+	for index := range columns {
+		columns[index] = strings.ToLower(columns[index])
+	}
+
 	found := false
 
 	switch kind {
@@ -87,8 +95,51 @@ func (d *Driver) FinalizeLoadDDL(ctx context.Context, query string) error {
 	}
 
 	_, err = d.pool.Exec(ctx, query)
+	if err != nil && kind != "analyze" {
+		return d.reconcileLoadDDL(ctx, kind, table, name, columns, err)
+	}
 
 	return err
+}
+
+func (d *Driver) reconcileLoadDDL(
+	ctx context.Context, kind, table, name string, columns []string, original error,
+) error {
+	const (
+		attempts = 5
+		delay    = 50 * time.Millisecond
+	)
+	for attempt := range attempts {
+		var (
+			found bool
+			err   error
+		)
+		if kind == "index" {
+			found, err = d.loadIndexExists(ctx, table, name, columns)
+		} else {
+			found, err = d.loadConstraintExists(ctx, table, name, columns)
+		}
+
+		if err == nil && found {
+			return nil
+		}
+
+		backendError, duplicate := errors.AsType[*pgconn.PgError](original)
+		if !duplicate || backendError.Code != "42P07" || attempt == attempts-1 {
+			break
+		}
+
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+
+	return original
 }
 
 func (d *Driver) loadIndexExists(ctx context.Context, table, name string, columns []string) (bool, error) {

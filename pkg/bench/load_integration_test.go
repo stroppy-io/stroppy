@@ -4,12 +4,16 @@ package bench
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 
+	gomysql "github.com/go-sql-driver/mysql"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"go.uber.org/zap"
@@ -83,6 +87,7 @@ func TestDurableLoadRecovery(t *testing.T) {
 		t.Run(backend.name, func(t *testing.T) {
 			connection := os.Getenv(backend.env)
 			require.NotEmpty(t, connection, "set %s for the recovery backend", backend.env)
+			connection = isolateRecoveryDatabase(t, backend.kind, connection)
 			methods := []string{"native", "plain_bulk", "plain_query"}
 			if backend.kind == config.DriverTypePostgres {
 				methods = append(methods, "columnar")
@@ -120,7 +125,7 @@ func TestDurableLoadRecovery(t *testing.T) {
 						}), nil
 					}}}}
 					spec.Finalization = map[string][]string{"index": {"CREATE INDEX recovery_value ON " + name + " (value)"}}
-					options := LoadOptions{ID: "test", ChunkUnits: 10, MaxAttempts: 3}
+					options := LoadOptions{ID: "Test", ChunkUnits: 10, MaxAttempts: 3}
 					load, err := b.RecoverLoad(t.Context(), options, &spec)
 					require.NoError(t, err)
 					fault.insertFailures.Store(10)
@@ -134,6 +139,15 @@ func TestDurableLoadRecovery(t *testing.T) {
 					var data metricdata.ResourceMetrics
 					require.NoError(t, root.manualReader.Collect(t.Context(), &data))
 					require.Equal(t, float64(30), findSum(t, data, root.metricsPrefix+"insert_rows_total"))
+					require.ErrorContains(t, load.Run(t.Context(), 1), "source interrupted")
+					require.Equal(t, int64(30), load.inserted.Load())
+					require.NoError(t, root.manualReader.Collect(t.Context(), &data))
+					require.Equal(t, float64(30), findSum(t, data, root.metricsPrefix+"insert_rows_total"))
+					caseOnly := options
+					caseOnly.ID = "test"
+					caseOnly.Resume = true
+					_, err = b.RecoverLoad(t.Context(), caseOnly, &spec)
+					require.ErrorContains(t, err, "no durable manifest")
 					fail.Store(false)
 					options.Resume = true
 					load, err = b.RecoverLoad(t.Context(), options, &spec)
@@ -161,6 +175,18 @@ func TestDurableLoadRecovery(t *testing.T) {
 					require.NoError(t, <-results)
 					require.Equal(t, int64(100), first.recovered.Load())
 					require.Equal(t, int64(100), second.recovered.Load())
+					backend := d.(driver.LoadBackend)
+					for range 2 {
+						go func() {
+							results <- backend.FinalizeLoadDDL(t.Context(), "CREATE INDEX recovery_concurrent ON "+name+" (value)")
+						}()
+					}
+					require.NoError(t, <-results)
+					require.NoError(t, <-results)
+					if backendKind := cfg.DriverType; backendKind == config.DriverTypePostgres {
+						require.NoError(t, backend.FinalizeLoadDDL(t.Context(), "CREATE INDEX RECOVERY_UPPER ON RECOVERY_ROWS (VALUE)"))
+						require.NoError(t, backend.FinalizeLoadDDL(t.Context(), "CREATE INDEX RECOVERY_UPPER ON RECOVERY_ROWS (VALUE)"))
+					}
 					load = first
 					require.NoError(t, load.Finalize(t.Context(), "index", []string{"CREATE INDEX recovery_value ON " + name + " (value)"}))
 					require.NoError(t, load.Finalize(t.Context(), "index", []string{"CREATE INDEX recovery_value ON " + name + " (value)"}))
@@ -197,6 +223,42 @@ func TestDurableLoadRecovery(t *testing.T) {
 			}
 		})
 	}
+}
+
+func isolateRecoveryDatabase(t *testing.T, kind config.DriverType, connection string) string {
+	t.Helper()
+	admin, err := driver.Dispatch(t.Context(), driver.Options{Config: &config.DriverConfig{DriverType: kind, URL: connection}, Logger: zap.NewNop()})
+	require.NoError(t, err)
+	name := "stroppy_recovery_" + strings.ToLower(rand.Text())
+	quote := "\""
+	if kind == config.DriverTypeMySQL {
+		name += "-fixture"
+		quote = "`"
+	}
+	quoted := quote + name + quote
+	result, err := admin.RunQuery(t.Context(), "CREATE DATABASE "+quoted, nil)
+	require.NoError(t, err)
+	if result.Rows != nil {
+		require.NoError(t, result.Rows.Close())
+	}
+	t.Cleanup(func() {
+		result, err := admin.RunQuery(context.Background(), "DROP DATABASE "+quoted, nil)
+		require.NoError(t, err)
+		if result != nil && result.Rows != nil {
+			require.NoError(t, result.Rows.Close())
+		}
+		require.NoError(t, admin.Teardown(context.Background()))
+	})
+	if kind == config.DriverTypeMySQL {
+		parsed, err := gomysql.ParseDSN(connection)
+		require.NoError(t, err)
+		parsed.DBName = name
+		return parsed.FormatDSN()
+	}
+	parsed, err := url.Parse(connection)
+	require.NoError(t, err)
+	parsed.Path = "/" + name
+	return parsed.String()
 }
 
 func assertRecoveryCount(t *testing.T, d driver.Driver, table string, want int) {

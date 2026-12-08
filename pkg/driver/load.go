@@ -29,7 +29,8 @@ type LoadBackend interface {
 }
 
 var (
-	loadIndexDDL      = regexp.MustCompile(`(?i)^CREATE\s+INDEX\s+(\w+)\s+ON\s+(\w+)\s*\(([^)]+)\)\s*;?$`)
+	loadIndexDDL      = regexp.MustCompile(`(?i)^CREATE\s+INDEX\s+(\w+)\s+ON\s+(\w+)\s*\((\w+(?:\s*,\s*\w+)*)\)\s*;?$`)
+	loadAnalyzeDDL    = regexp.MustCompile(`(?i)^ANALYZE(?:\s+(?:TABLE\s+)?\w+(?:\s*,\s*\w+)*)?\s*;?$`)
 	loadConstraintDDL = regexp.MustCompile(`(?i)^ALTER\s+TABLE\s+(\w+)\s+ADD\s+CONSTRAINT\s+(\w+)` +
 		`\s+FOREIGN\s+KEY\s*\((\w+)\)\s+REFERENCES\s+(\w+)\s*\((\w+)\)\s*;?$`)
 )
@@ -49,7 +50,7 @@ func LoadDDL(query string) (kind, table, name string, columns []string, err erro
 		return "constraint", match[1], match[2], []string{match[3], match[4], match[5]}, nil
 	}
 
-	if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(query)), "ANALYZE") {
+	if loadAnalyzeDDL.MatchString(strings.TrimSpace(query)) {
 		return "analyze", "", "", nil, nil
 	}
 
