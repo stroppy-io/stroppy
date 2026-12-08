@@ -12,7 +12,7 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 
 ### Added
 
-- TPC-C and TPC-H loads can keep committed chunks in the target database and resume after interruption on PostgreSQL, CockroachDB, and MySQL, with bounded retries and explicit compatibility checks.
+- TPC-C and TPC-H loads can keep committed chunks in the target database and resume after interruption on PostgreSQL, CockroachDB, and MySQL, with bounded retries and explicit compatibility checks. ([#308](https://github.com/stroppy-io/stroppy/pull/308))
 
 - TPC-DS can run the complete power, throughput, and maintenance sequence on preloaded object-store tables; Trino maintenance uses the REST catalog directly and Impala maintenance provisions managed Iceberg v2 tables from committed source snapshots. ([#306](https://github.com/stroppy-io/stroppy/pull/306))
 - TPC-DS object-store runs use engine maintenance SQL (`maintenance.trino.sql`, `maintenance.impala.sql`), with persistent staging tables and explicit decimal/null handling for Trino and Impala. ([#306](https://github.com/stroppy-io/stroppy/pull/306))
