@@ -32,6 +32,8 @@ type workload struct {
 	needsEndDates     bool
 	scaleFactor       float64
 	loadWorkers       int
+	loadOptions       bench.LoadOptions
+	recovery          *bench.Load
 	useUnlogged       bool
 	ydbColumn         bool
 	ydbStoreMode      string
@@ -72,6 +74,16 @@ func define(d *bench.Def) error {
 	w.scaleFactor, _ = d.Param.Float64("scale-factor", 1, "TPC-H scale factor.")
 	w.loadWorkers, _ = d.Param.Int("load-workers", 0, "Workers used to load each table.")
 	w.useUnlogged, _ = d.Param.Bool("pg-unlogged", false, "Use unlogged tables while loading.")
+
+	w.loadOptions = bench.LoadParameters(&d.Param)
+	if err := w.loadOptions.Validate(); err != nil {
+		return err
+	}
+
+	if w.loadOptions.ID != "" && w.useUnlogged {
+		return fmt.Errorf("%w: durable load recovery cannot use pg-unlogged", bench.ErrLoadRecovery)
+	}
+
 	w.ydbStoreMode, _ = d.Param.String("ydb-store-mode", "column", "YDB table store mode.")
 
 	w.sqlFile, _ = d.Param.String("sql-file", "", "SQL dialect file override.")
@@ -84,7 +96,19 @@ func define(d *bench.Def) error {
 	}
 
 	db := d.Drivers.Declare("default", bench.DriverConfig{})
+
 	w.driverType = db.Kind()
+	if w.loadOptions.ID != "" {
+		switch w.driverType {
+		case bench.DriverPostgres, bench.DriverCRDB, bench.DriverMySQL:
+		default:
+			return fmt.Errorf("%w: durable load recovery supports PostgreSQL, CockroachDB and MySQL only", bench.ErrLoadRecovery)
+		}
+
+		if dialect == mpp.Dialect {
+			return fmt.Errorf("%w: durable load recovery does not support MPP tables", bench.ErrLoadRecovery)
+		}
+	}
 
 	dialectChoice, err := mpp.Select(mpp.Request{
 		Dialect: dialect, Driver: w.driverType, OwnSchema: w.sqlFile != "", Unlogged: w.useUnlogged,
@@ -235,6 +259,26 @@ type sqlSection struct {
 }
 
 func (s sqlSection) Run(ctx context.Context, b *bench.Bench) error {
+	if s.workload.loadOptions.ID != "" && s.name == "drop_schema" {
+		return nil
+	}
+
+	if s.workload.loadOptions.Resume && s.name == "create_schema" {
+		return nil
+	}
+
+	if s.workload.recovery != nil && (s.name == "create_indexes" || s.name == "analyze") {
+		if err := s.workload.recovery.Finalize(ctx, s.name, s.workload.schema.Section(s.name)); err != nil {
+			return err
+		}
+
+		if s.name == "analyze" {
+			return s.workload.recovery.Ready(ctx)
+		}
+
+		return nil
+	}
+
 	section := s.name
 	if section == "create_schema" && s.workload.ydbColumn {
 		section = "create_schema_column"
@@ -253,6 +297,10 @@ func (s sqlSection) Run(ctx context.Context, b *bench.Bench) error {
 }
 
 func (w *workload) load(ctx context.Context, b *bench.Bench) error {
+	if w.loadOptions.ID != "" {
+		return w.recoverLoad(ctx, b)
+	}
+
 	total := float64(len(tpchTables))
 	for index, table := range tpchTables {
 		b.Progress(ctx, bench.ProgressUpdate{Activity: table, Unit: "tables", Current: float64(index), Total: &total})

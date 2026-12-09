@@ -188,6 +188,13 @@ jobs:
           STROPPY_TIDB_URL: root:@tcp(127.0.0.1:4000)/test?parseTime=true&multiStatements=true
         run: make integration-engines
 
+      - name: Verify durable load recovery
+        env:
+          STROPPY_RECOVERY_PG_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
+          STROPPY_RECOVERY_MYSQL_URL: root:rootpassword@tcp(127.0.0.1:3306)/mydb?parseTime=true
+          STROPPY_RECOVERY_CRDB_URL: postgres://root@127.0.0.1:26257/defaultdb?sslmode=disable
+        run: make integration-load-recovery
+
       - name: Validate TPC-DS SF1 qualification answers
         env:
           STROPPY_TMPFS_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable

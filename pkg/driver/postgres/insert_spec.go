@@ -116,20 +116,25 @@ func (d *Driver) copyFromRuntime(
 
 	start := time.Now()
 
-	conn, err := d.pool.Acquire(stmtCtx)
-	if err != nil {
-		return fmt.Errorf("postgres: acquire conn for COPY %q: %w", table, statementContextError(stmtCtx, err))
+	conn := d.loadConn
+	if conn == nil {
+		pooled, err := d.pool.Acquire(stmtCtx)
+		if err != nil {
+			return fmt.Errorf("postgres: acquire conn for COPY %q: %w", table, statementContextError(stmtCtx, err))
+		}
+		defer pooled.Release()
+
+		conn = pooled.Conn()
 	}
-	defer conn.Release()
 
 	columns := src.Columns()
 
-	fields, err := describeColumns(stmtCtx, conn.Conn(), table, columns)
+	fields, err := describeColumns(stmtCtx, conn, table, columns)
 	if err != nil {
 		return err
 	}
 
-	typeMap := conn.Conn().TypeMap()
+	typeMap := conn.TypeMap()
 	numericType, _ := typeMap.TypeForOID(pgtype.NumericOID)
 
 	typeMap.RegisterType(&pgtype.Type{
@@ -150,7 +155,7 @@ func (d *Driver) copyFromRuntime(
 		numericValues:  make([]copyText, len(columns)),
 	}
 
-	rowsCopied, err := conn.Conn().CopyFrom(stmtCtx, pgx.Identifier{table}, columns, copySrc)
+	rowsCopied, err := conn.CopyFrom(stmtCtx, pgx.Identifier{table}, columns, copySrc)
 	copySrc.progress.Flush()
 
 	if err != nil {
@@ -269,7 +274,7 @@ func (d *Driver) execBulkBatch(
 	stmtCtx, cancel := d.statementCtx(ctx)
 	defer cancel()
 
-	if _, err := d.pool.Exec(stmtCtx, query, args...); err != nil {
+	if _, err := d.insertExec(stmtCtx, query, args...); err != nil {
 		return fmt.Errorf("postgres: bulk INSERT %q: %w", table, statementContextError(stmtCtx, err))
 	}
 
@@ -470,7 +475,7 @@ func (d *Driver) execProgressColumnarBatch(
 	stmtCtx, cancel := d.statementCtx(ctx)
 	defer cancel()
 
-	if _, err := d.pool.Exec(stmtCtx, query, args...); err != nil {
+	if _, err := d.insertExec(stmtCtx, query, args...); err != nil {
 		return fmt.Errorf("postgres: columnar INSERT %q: %w", table, statementContextError(stmtCtx, err))
 	}
 
@@ -494,22 +499,23 @@ func (d *Driver) describeColumnCastTypes(
 	stmtCtx, cancel := d.statementCtx(ctx)
 	defer cancel()
 
-	conn, err := d.pool.Acquire(stmtCtx)
-	if err != nil {
-		return nil, fmt.Errorf(
-			"postgres: acquire conn for describe %q: %w",
-			table,
-			statementContextError(stmtCtx, err),
-		)
-	}
-	defer conn.Release()
+	conn := d.loadConn
+	if conn == nil {
+		pooled, err := d.pool.Acquire(stmtCtx)
+		if err != nil {
+			return nil, fmt.Errorf("postgres: acquire conn for describe %q: %w", table, statementContextError(stmtCtx, err))
+		}
+		defer pooled.Release()
 
-	fields, err := describeColumns(stmtCtx, conn.Conn(), table, columns)
+		conn = pooled.Conn()
+	}
+
+	fields, err := describeColumns(stmtCtx, conn, table, columns)
 	if err != nil {
 		return nil, err
 	}
 
-	typeMap := conn.Conn().TypeMap()
+	typeMap := conn.TypeMap()
 	casts := make([]string, len(fields))
 
 	for i, field := range fields {

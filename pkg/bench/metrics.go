@@ -23,6 +23,7 @@ var frameworkMetricNames = map[string]bool{
 	"run_query_operations_total":        true,
 	"run_query_errors_total":            true,
 	"insert_rows_total":                 true,
+	"load_recovered_rows_total":         true,
 	"insert_progress_rows_total":        true,
 	"insert_progress_rows_per_second":   true,
 	"run_query_duration":                true,
@@ -59,31 +60,32 @@ type txMetrics struct {
 	mu         sync.Mutex
 	registered atomic.Bool
 
-	transactions     *metric
-	queryOperations  *metric
-	queryErrors      *metric
-	insertRows       *metric
-	progressRows     *metric
-	progressRPS      *metric
-	queryDuration    *metric
-	insertOperations *metric
-	insertErrors     *metric
-	insertDuration   *metric
-	iterationDur     *metric
-	iterations       *metric
-	terminalErrors   *metric
-	failedIterations *metric
-	failedQueries    *metric
-	retryAttempts    *metric
-	txTotalDuration  *metric
-	txCommits        *metric
-	txErrors         *metric
-	txQueriesPerTx   *metric
-	stepAttrs        attributeCache
-	tableAttrs       attributeCache
-	txAttrs          attributeCache
-	errorAttrs       attributeCache
-	progressAttrs    attributeCache
+	transactions      *metric
+	queryOperations   *metric
+	queryErrors       *metric
+	insertRows        *metric
+	loadRecoveredRows *metric
+	progressRows      *metric
+	progressRPS       *metric
+	queryDuration     *metric
+	insertOperations  *metric
+	insertErrors      *metric
+	insertDuration    *metric
+	iterationDur      *metric
+	iterations        *metric
+	terminalErrors    *metric
+	failedIterations  *metric
+	failedQueries     *metric
+	retryAttempts     *metric
+	txTotalDuration   *metric
+	txCommits         *metric
+	txErrors          *metric
+	txQueriesPerTx    *metric
+	stepAttrs         attributeCache
+	tableAttrs        attributeCache
+	txAttrs           attributeCache
+	errorAttrs        attributeCache
+	progressAttrs     attributeCache
 }
 
 type attributeCache struct {
@@ -134,6 +136,7 @@ func (m *txMetrics) ensureRegistered(vu *VU) {
 	m.queryOperations = newMetric("run_query_operations_total", Counter)
 	m.queryErrors = newMetric("run_query_errors_total", Counter)
 	m.insertRows = newMetric("insert_rows_total", Counter)
+	m.loadRecoveredRows = newMetric("load_recovered_rows_total", Counter)
 	m.progressRows = newMetric("insert_progress_rows_total", Counter)
 	m.progressRPS = newMetric("insert_progress_rows_per_second", Gauge)
 	m.queryDuration = newMetric("run_query_duration", Trend)

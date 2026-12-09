@@ -130,6 +130,10 @@ func (w *workload) runTerminalGraph(
 	defer func() { err = errors.Join(err, model.close()) }()
 
 	step("initialize_terminals", func(ctx context.Context, b *bench.Bench) error {
+		if err := w.activateLoad(ctx, b); err != nil {
+			return err
+		}
+
 		if err := w.initializeHistory(ctx, b); err != nil {
 			return err
 		}
