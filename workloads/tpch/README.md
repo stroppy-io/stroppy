@@ -174,11 +174,15 @@ SF 1/10/30/100/300/1000/3000/10000/30000/100000 need 2/3/4/5/6/7/8/9/10/11 strea
 At least S+1 pool connections are required. Refresh sets advance through power and
 throughput, then continue into the second run; execution supports sets 1..999.
 
-The `tpch.benchmark` report preserves every query's returned rows, stream ID/seed,
-rounded query and refresh intervals, committed refresh counts, phase windows, and
-validity reasons. Authored SQL results can contain authored data; review reports
-before sharing them. Power uses the geometric mean of 22 query and two refresh
-intervals, throughput uses `S*22*3600*SF/Ts`, and the composite is their geometric mean.
+The `tpch.benchmark` report preserves stream ID/seed, rounded query and refresh
+intervals, committed refresh counts, phase windows, validity reasons, and a sample
+of query output. Each query carries its full `row_count` but retains at most 10
+returned rows by default; `rows_truncated` marks a larger result set. Use
+`--report-rows full` to retain every returned row; the report then grows with the
+data. Qualification compares answers in memory and does not retain query rows in
+its report. Authored SQL results can contain authored data; review reports before
+sharing them. Power uses the geometric mean of 22 query and two refresh intervals,
+throughput uses `S*22*3600*SF/Ts`, and the composite is their geometric mean.
 Ts rounds up to 0.01 seconds; QI/RI round to the nearest 0.01 seconds with a 0.01-second
 minimum. Scores round to 0.1; the lower unrounded composite selects the reported run.
 Scores are withheld for incomplete, failed, skipped, simulated, nonstandard-scale,

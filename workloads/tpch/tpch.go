@@ -39,6 +39,7 @@ type workload struct {
 	ydbStoreMode      string
 	sqlFile           string
 	queryOptions      string
+	reportRows        string
 	selectedMode      string
 	modeLoadCompleted time.Time
 
@@ -87,6 +88,9 @@ func define(d *bench.Def) error {
 	w.ydbStoreMode, _ = d.Param.String("ydb-store-mode", "column", "YDB table store mode.")
 
 	w.sqlFile, _ = d.Param.String("sql-file", "", "SQL dialect file override.")
+	w.reportRows, _ = d.Param.String("report-rows", "sample",
+		"Retained query rows in performance-mode reports: sample caps evidence, full keeps every row.",
+		bench.OneOf("sample", "full"))
 	dialect, _ := d.Param.String("sql-dialect", "",
 		"Built-in SQL dialect: pg, or gp for Greenplum-family MPP servers; empty selects by driver.",
 		bench.OneOf("", "pg", mpp.Dialect))

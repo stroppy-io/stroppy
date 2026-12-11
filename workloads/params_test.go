@@ -72,6 +72,7 @@ func TestBuiltInWorkloadParameterSchemas(t *testing.T) {
 			boundedIntParam("query-stream", 0, "QUERY_STREAM", "queryStream", 0),
 			param("refresh-functions", bench.ParamTypeBool, false, "REFRESH_FUNCTIONS", "refreshFunctions"),
 			tpchRefreshSetParam(),
+			tpchReportRowsParam(),
 			param("resume-load", bench.ParamTypeBool, false, "RESUME_LOAD", "resumeLoad"),
 			param("scale-factor", bench.ParamTypeFloat64, float64(1), "SCALE_FACTOR", "scaleFactor"),
 			mppDialectParam(),
@@ -203,6 +204,13 @@ func tpchModeParam() bench.ParamSchema {
 	}}}
 
 	return value
+}
+
+func tpchReportRowsParam() bench.ParamSchema {
+	rows := param("report-rows", bench.ParamTypeString, "sample", "REPORT_ROWS", "reportRows")
+	rows.Constraints = []bench.Constraint{{Kind: "one-of", Value: []string{"sample", "full"}}}
+
+	return rows
 }
 
 func tpchSeedParam() bench.ParamSchema {
