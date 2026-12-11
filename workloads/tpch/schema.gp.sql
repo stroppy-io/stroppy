@@ -2,11 +2,17 @@
 -- WarehousePG, Cloudberry). Same columns and types as pg.sql; the queries come from
 -- pg.sql. What differs is physical design, following the pivotalguru/TPC-H
 -- Greenplum kit (03_ddl/distribution.txt, functions.sh):
---   * lineitem and orders: hash on the order key, so their join stays local;
+--   * lineitem and orders: heap tables, hash on the order key, so their join stays
+--     local. Heap rather than append-optimized because TPC-H RF2 deletes old orders
+--     and their lineitems in serializable transactions, and append-optimized tables
+--     reject DELETE there; heap keeps refresh-capable QphH@SF runs available.
+--     appendoptimized=false overrides gp_default_storage_options and
+--     default_table_access_method, which can otherwise create these tables
+--     append-optimized.
 --     customer, part and supplier: hash on their primary key; partsupp: hash on
 --     ps_partkey, co-located with part.
---   * lineitem, orders, partsupp, part, customer: append-optimized column-oriented,
---     zstd level 1. supplier is small and stays a heap.
+--   * partsupp, part, customer: append-optimized column-oriented, zstd level 1.
+--     supplier is small and stays a heap.
 --   * nation and region: DISTRIBUTED REPLICATED, a full copy on every segment.
 -- No constraints and no indexes (the kit has none): MPP uniqueness checks need a
 -- unique index on each segment and the planners prefer scans over index lookups.
@@ -70,6 +76,7 @@ CREATE TABLE supplier (
     s_acctbal    DECIMAL(12,2)    NOT NULL,
     s_comment    VARCHAR(101)     NOT NULL
 )
+WITH (appendoptimized=false)
 DISTRIBUTED BY (s_suppkey);
 --= create_partsupp
 CREATE TABLE partsupp (
@@ -106,7 +113,7 @@ CREATE TABLE orders (
     o_shippriority  INTEGER         NOT NULL,
     o_comment       VARCHAR(79)     NOT NULL
 )
-WITH (appendoptimized=true, orientation=column, compresstype=zstd, compresslevel=1)
+WITH (appendoptimized=false)
 DISTRIBUTED BY (o_orderkey);
 --= create_lineitem
 CREATE TABLE lineitem (
@@ -127,7 +134,7 @@ CREATE TABLE lineitem (
     l_shipmode      CHAR(10)        NOT NULL,
     l_comment       VARCHAR(44)     NOT NULL
 )
-WITH (appendoptimized=true, orientation=column, compresstype=zstd, compresslevel=1)
+WITH (appendoptimized=false)
 DISTRIBUTED BY (l_orderkey);
 
 --+ create_indexes
