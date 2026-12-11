@@ -19,7 +19,7 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 
 ### Changed
 
-- TPC-H performance-mode reports retain at most 10 rows per query by default, with the full row count and a truncation marker, so reports stay readable at large scale; `--report-rows full` keeps every returned row.
+- TPC-H performance-mode reports retain at most 10 rows per query by default, with the full row count and a truncation marker, so reports stay readable at large scale; `--report-rows full` keeps every returned row. ([#313](https://github.com/stroppy-io/stroppy/pull/313))
 - Impala registers TPC-DS tables through the `tpcds_rest` Iceberg catalog, so queries see committed snapshots rather than raw folders containing uncommitted files. ([#306](https://github.com/stroppy-io/stroppy/pull/306))
 - TPC-DS Impala maintenance stages each refresh set as external pipe-delimited text tables on the object store, avoiding the Impala 4.5 INSERT VALUES memory leak that blacklists the backend at large scale. ([#306](https://github.com/stroppy-io/stroppy/pull/306))
 
