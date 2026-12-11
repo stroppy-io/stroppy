@@ -25,7 +25,7 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 
 ### Fixed
 
-- Concurrent durable-load finalization retries a duplicate index until the other process's schema change completes, so concurrent resume no longer fails with `index already exists` on CockroachDB or PostgreSQL.
+- Concurrent durable-load finalization retries a duplicate index until the other process's schema change completes, so concurrent resume no longer fails with `index already exists` on CockroachDB or PostgreSQL. ([#314](https://github.com/stroppy-io/stroppy/pull/314))
 - TPC-H refresh functions run on Greenplum-family engines: `orders` and `lineitem` are created as heap tables there, so RF2 can delete old rows even when server storage defaults favor append-optimized tables; the other large tables stay append-optimized column-oriented. ([#310](https://github.com/stroppy-io/stroppy/pull/310))
 - PostgreSQL and MySQL stored-procedure workloads accept `--tx-isolation none` and `conn`, using the connection's configured default isolation without adding a client-side transaction. ([#307](https://github.com/stroppy-io/stroppy/pull/307))
 - TPC-DS full benchmark streams consume every query result before recording success, so timings include result production and late fetch errors stop the phase. ([#306](https://github.com/stroppy-io/stroppy/pull/306))
