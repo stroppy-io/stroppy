@@ -64,8 +64,10 @@ in place. Finalization verifies existing supported definitions before reusing
 them.
 
 Compatible processes may resume the same load concurrently: unique chunk records
-arbitrate ownership. Overlapping incompatible loads are rejected. Tables execute
-in workload dependency order; completed parent work survives child failures.
+arbitrate ownership. Overlapping incompatible loads are rejected. Concurrent
+finalization retries duplicate index creation until the other process's schema
+change completes. Tables execute in workload dependency order; completed parent
+work survives child failures.
 
 Datasets become ready only after required finalization. TPC-C transaction traffic
 and TPC-H refresh traffic mark owned datasets active, even when the traffic run
