@@ -4,8 +4,11 @@
 -- Greenplum kit (03_ddl/distribution.txt, functions.sh):
 --   * lineitem and orders: heap tables, hash on the order key, so their join stays
 --     local. Heap rather than append-optimized because TPC-H RF2 deletes old orders
---     and their lineitems, and every Greenplum-family version rejects DELETE on
---     append-optimized tables; heap keeps refresh-capable QphH@SF runs available.
+--     and their lineitems in serializable transactions, and append-optimized tables
+--     reject DELETE there; heap keeps refresh-capable QphH@SF runs available.
+--     appendoptimized=false overrides gp_default_storage_options and
+--     default_table_access_method, which can otherwise create these tables
+--     append-optimized.
 --     customer, part and supplier: hash on their primary key; partsupp: hash on
 --     ps_partkey, co-located with part.
 --   * partsupp, part, customer: append-optimized column-oriented, zstd level 1.
@@ -73,6 +76,7 @@ CREATE TABLE supplier (
     s_acctbal    DECIMAL(12,2)    NOT NULL,
     s_comment    VARCHAR(101)     NOT NULL
 )
+WITH (appendoptimized=false)
 DISTRIBUTED BY (s_suppkey);
 --= create_partsupp
 CREATE TABLE partsupp (
@@ -109,6 +113,7 @@ CREATE TABLE orders (
     o_shippriority  INTEGER         NOT NULL,
     o_comment       VARCHAR(79)     NOT NULL
 )
+WITH (appendoptimized=false)
 DISTRIBUTED BY (o_orderkey);
 --= create_lineitem
 CREATE TABLE lineitem (
@@ -129,6 +134,7 @@ CREATE TABLE lineitem (
     l_shipmode      CHAR(10)        NOT NULL,
     l_comment       VARCHAR(44)     NOT NULL
 )
+WITH (appendoptimized=false)
 DISTRIBUTED BY (l_orderkey);
 
 --+ create_indexes

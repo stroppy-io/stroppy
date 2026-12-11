@@ -42,10 +42,12 @@ the order key and `partsupp` on the part key, so those joins stay on one segment
 `customer`, `part` and `supplier` are hashed on their key; `nation` and `region`
 are `DISTRIBUTED REPLICATED`. `partsupp`, `part` and `customer` are
 append-optimized, column-oriented, zstd level 1. `lineitem` and `orders` are heap
-tables, because RF2 deletes from them and Greenplum-family engines reject DELETE
-on append-optimized tables. There are no constraints or indexes, as in the
-pivotalguru/TPC-H Greenplum kit, whose distribution keys these follow. SF=1
-answer comparison applies as on PostgreSQL.
+tables, because RF2 deletes from them in serializable transactions, where
+Greenplum-family engines reject DELETE on append-optimized tables; `supplier` is
+also heap. `lineitem`, `orders` and `supplier` declare `appendoptimized=false`, so
+server storage defaults cannot turn them append-optimized. There are no
+constraints or indexes, as in the pivotalguru/TPC-H Greenplum kit, whose
+distribution keys these follow. SF=1 answer comparison applies as on PostgreSQL.
 
 The server is checked before the first step: a Greenplum-family server without
 `--sql-dialect gp`, or `gp` against plain PostgreSQL, stops the run before any
