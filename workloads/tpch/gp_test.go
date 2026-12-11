@@ -52,6 +52,40 @@ func TestGreenplumSchemaPlacesEveryTable(t *testing.T) {
 	}
 }
 
+// TestGreenplumRefreshTablesAreHeap pins the schema property RF2 depends on: deleting
+// old orders and their lineitems needs heap storage, because append-optimized tables
+// reject DELETE on every Greenplum-family version.
+func TestGreenplumRefreshTablesAreHeap(t *testing.T) {
+	t.Parallel()
+
+	schema, err := files.ReadFile("schema.gp.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, table := range []string{"orders", "lineitem"} {
+		var statement string
+
+		for _, candidate := range strings.Split(string(schema), "CREATE TABLE ") {
+			if strings.HasPrefix(candidate, table+" ") {
+				statement = candidate
+
+				break
+			}
+		}
+
+		if statement == "" {
+			t.Errorf("schema.gp.sql does not create table %s", table)
+
+			continue
+		}
+
+		if strings.Contains(strings.ToLower(statement), "appendoptimized") {
+			t.Errorf("schema.gp.sql creates %s as append-optimized; RF2 cannot DELETE from it", table)
+		}
+	}
+}
+
 func TestDialectRequestsAreRefusedAtDefinition(t *testing.T) {
 	t.Parallel()
 
