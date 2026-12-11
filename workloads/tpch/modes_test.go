@@ -38,6 +38,55 @@ func TestModeQueryOnlyUsesSelectedStreamSchedule(t *testing.T) {
 	require.Nil(t, payload.QphHAtSize)
 }
 
+func TestReportRowsCapsRetainedSample(t *testing.T) {
+	sql, err := (bench.QueryFiles{}).Load(files, "pg.sql")
+	require.NoError(t, err)
+
+	for _, reportRows := range []string{"sample", "full"} {
+		recorder := &record.Recorder{}
+
+		rows := make([][]any, retainedReportRows+15)
+		for index := range rows {
+			rows[index] = []any{int64(index)}
+		}
+
+		for _, name := range queryNames {
+			body, ok := sql.Query(name, "body")
+			require.True(t, ok, name)
+			recorder.Reply(body, record.Response{Columns: []string{"value"}, Rows: rows})
+		}
+
+		result, err := testkit.Record(t.Context(), Test, recorder, bench.RunOptions{
+			Params: bench.ParamInputs{CLI: map[string]string{
+				"mode": "power-query-only", "query-seed": "19620718", "report-rows": reportRows,
+			}},
+			Steps: []string{"power-query-only/prepare_streams", "power-query-only/run_1/power_queries"},
+		})
+		require.NoError(t, err, reportRows)
+
+		var payload benchmarkReport
+
+		for _, contribution := range result.WorkloadReports {
+			if contribution.Kind == "tpch.benchmark" {
+				require.NoError(t, json.Unmarshal(contribution.Data, &payload), reportRows)
+			}
+		}
+
+		require.Len(t, payload.Runs, 1, reportRows)
+
+		wantRows, wantTruncated := retainedReportRows, true
+		if reportRows == "full" {
+			wantRows, wantTruncated = len(rows), false
+		}
+
+		for _, query := range payload.Runs[0].Power.Streams[0].Queries {
+			require.Len(t, query.Rows, wantRows, reportRows+"/"+query.Name)
+			require.Equal(t, len(rows), query.RowCount, reportRows+"/"+query.Name)
+			require.Equal(t, wantTruncated, query.RowsTruncated, reportRows+"/"+query.Name)
+		}
+	}
+}
+
 func TestFullModeDeclaresTwoJoinedRuns(t *testing.T) {
 	graphs, err := bench.DescribeGraphs(Test, bench.RunOptions{
 		Params:  bench.ParamInputs{CLI: map[string]string{"mode": "full", "streams": "2"}},

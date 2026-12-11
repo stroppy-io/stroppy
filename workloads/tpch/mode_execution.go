@@ -9,6 +9,19 @@ import (
 	"github.com/stroppy-io/stroppy/v6/workloads/tpch/dbgen"
 )
 
+// retainedReportRows bounds report evidence: query result sets grow with scale
+// factor while scoring needs only timings and completeness, so a sample keeps
+// the report readable at large SF.
+const retainedReportRows = 10
+
+func retainedRows(rows [][]any, full bool) ([][]any, bool) {
+	if full || len(rows) <= retainedReportRows {
+		return rows, false
+	}
+
+	return rows[:retainedReportRows], true
+}
+
 func modeSession(ctx context.Context, b *bench.Bench, dialect *mpp.Selection) (*bench.Session, error) {
 	check := dialect.Step(func(context.Context, *bench.Bench) error { return nil })
 	if err := check(ctx, b); err != nil {
@@ -83,8 +96,10 @@ func (w *workload) runModeQueries(
 
 		stream.finished = time.Now()
 		elapsed := stream.finished.Sub(started)
+		retained, truncated := retainedRows(rows, w.reportRows == "full")
 		stream.Queries = append(stream.Queries, benchmarkQuery{
-			Name: name, Seconds: elapsed.Seconds(), Failed: err != nil, Rows: rows,
+			Name: name, Seconds: elapsed.Seconds(), Failed: err != nil,
+			Rows: retained, RowCount: len(rows), RowsTruncated: truncated,
 		})
 		w.recordAttempt(ctx, name, float64(elapsed)/float64(time.Millisecond), err != nil)
 		b.Progress(ctx, bench.ProgressUpdate{

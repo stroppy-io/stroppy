@@ -34,10 +34,12 @@ type benchmarkStream struct {
 }
 
 type benchmarkQuery struct {
-	Name    string  `json:"name"`
-	Seconds float64 `json:"seconds"`
-	Failed  bool    `json:"failed"`
-	Rows    [][]any `json:"rows"`
+	Name          string  `json:"name"`
+	Seconds       float64 `json:"seconds"`
+	Failed        bool    `json:"failed"`
+	Rows          [][]any `json:"rows"`
+	RowCount      int     `json:"row_count"`
+	RowsTruncated bool    `json:"rows_truncated"`
 }
 
 type benchmarkRun struct {
