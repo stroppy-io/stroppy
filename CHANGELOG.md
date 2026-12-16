@@ -10,6 +10,8 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 
 ## [Unreleased]
 
+## [6.7.0] - 2026-12-16
+
 ### Added
 
 - TPC-C and TPC-H loads can keep committed chunks in the target database and resume after interruption on PostgreSQL, CockroachDB, and MySQL, with bounded retries and explicit compatibility checks. ([#308](https://github.com/stroppy-io/stroppy/pull/308))
