@@ -108,6 +108,7 @@ func TestResolvedProbeMasksSecretParameters(t *testing.T) {
 
 	catalog := decodeCatalog(t, output.Bytes())
 	workload := catalog.Workloads[0]
+
 	if got := workload.Values["catalog-credential"].Value; got != "<redacted>" {
 		t.Fatalf("catalog-credential = %#v, want <redacted>", got)
 	}

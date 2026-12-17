@@ -333,6 +333,7 @@ func (p ParamDeclarations) Declare[T any](
 
 	validateConstraints(&desc, value)
 	reported := reportParamValue(value)
+
 	if desc.secret {
 		reported = "<redacted>"
 	}

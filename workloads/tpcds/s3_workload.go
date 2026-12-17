@@ -614,31 +614,23 @@ func (w *s3Workload) resetTable(ctx context.Context, identifier table.Identifier
 	location := w.dataLocation(name)
 
 	tbl, err := w.catalog.LoadTable(ctx, identifier)
+	if err != nil && !errors.Is(err, catalog.ErrNoSuchTable) {
+		return fmt.Errorf("load %s: %w", name, err)
+	}
+
 	if err == nil {
 		if err := w.validateResetTableLocation(name, tbl.Location()); err != nil {
 			return err
 		}
 
-		err = w.catalog.DropTable(ctx, identifier)
-		if err == nil {
-			// Impala reads the table as a Hive external directory, so uncommitted
-			// or previous-run Parquet files must not survive a reset.
-			if purgeErr := purgeDataPrefix(ctx, w.properties(), location); purgeErr != nil {
-				// The catalog table is already dropped, so a later run cannot prove
-				// ownership of the remaining data. The operator must remove it
-				// explicitly before retrying.
-				return fmt.Errorf("reset %s data: %w (catalog table %s.%s was dropped; remove %s manually before retrying)",
-					name, purgeErr, w.namespace, name, location)
-			}
+		dropped, err := w.dropResetTable(ctx, identifier, name, location)
+		if err != nil {
+			return err
+		}
 
+		if dropped {
 			return nil
 		}
-
-		if !errors.Is(err, catalog.ErrNoSuchTable) {
-			return fmt.Errorf("drop %s: %w", name, err)
-		}
-	} else if !errors.Is(err, catalog.ErrNoSuchTable) {
-		return fmt.Errorf("load %s: %w", name, err)
 	}
 
 	empty, err := prefixEmpty(ctx, w.properties(), location)
@@ -655,9 +647,35 @@ func (w *s3Workload) resetTable(ctx context.Context, identifier table.Identifier
 	return nil
 }
 
+func (w *s3Workload) dropResetTable(
+	ctx context.Context, identifier table.Identifier, name, location string,
+) (bool, error) {
+	err := w.catalog.DropTable(ctx, identifier)
+	if err != nil {
+		if errors.Is(err, catalog.ErrNoSuchTable) {
+			return false, nil
+		}
+
+		return false, fmt.Errorf("drop %s: %w", name, err)
+	}
+
+	// Impala reads the table as a Hive external directory, so uncommitted
+	// or previous-run Parquet files must not survive a reset.
+	if purgeErr := purgeDataPrefix(ctx, w.properties(), location); purgeErr != nil {
+		// The catalog table is already dropped, so a later run cannot prove
+		// ownership of the remaining data. The operator must remove it
+		// explicitly before retrying.
+		return false, fmt.Errorf("reset %s data: %w (catalog table %s.%s was dropped; remove %s manually before retrying)",
+			name, purgeErr, w.namespace, name, location)
+	}
+
+	return true, nil
+}
+
 func (w *s3Workload) validateResetTableLocation(name, location string) error {
 	expected := strings.TrimRight(w.tableLocation(name), "/")
 	actual := strings.TrimRight(location, "/")
+
 	if actual != expected {
 		return fmt.Errorf("%w: catalog table %s.%s is at %s, not %s; refusing reset",
 			errS3Configuration, w.namespace, name, location, expected)
