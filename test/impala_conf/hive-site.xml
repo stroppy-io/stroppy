@@ -53,10 +53,10 @@
     <value>s3://warehouse/</value>
   </property>
   <!-- For an OAuth REST catalog such as Apache Polaris, set the catalog name
-       as warehouse and add:
+       as warehouse, point iceberg.catalog.tpcds_rest.uri at the catalog API
+       base (for example http://polaris:8181/api/catalog), and add:
        iceberg.catalog.tpcds_rest.credential = <client_id>:<client_secret>
-       iceberg.catalog.tpcds_rest.scope = PRINCIPAL_ROLE:ALL
-       and point iceberg.catalog.tpcds_rest.uri at the catalog API base. -->
+       iceberg.catalog.tpcds_rest.scope = PRINCIPAL_ROLE:ALL -->
   <property>
     <name>iceberg.catalog.tpcds_rest.io-impl</name>
     <value>org.apache.iceberg.aws.s3.S3FileIO</value>

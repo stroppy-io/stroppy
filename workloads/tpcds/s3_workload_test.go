@@ -2,8 +2,12 @@ package tpcds
 
 import (
 	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -27,20 +31,64 @@ func TestS3PropertiesCarryNoCredentials(t *testing.T) {
 	require.NotContains(t, props, "credential")
 }
 
-func TestS3CatalogPropertiesCarryAuth(t *testing.T) {
+func TestS3ConnectAuthenticatesCatalogConfig(t *testing.T) {
+	var tokenCalls atomic.Int32
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/custom/oauth/tokens", func(w http.ResponseWriter, r *http.Request) {
+		tokenCalls.Add(1)
+
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+
+			return
+		}
+
+		if r.FormValue("grant_type") != "client_credentials" ||
+			r.FormValue("client_id") != "client" ||
+			r.FormValue("client_secret") != "secret" ||
+			r.FormValue("scope") != "PRINCIPAL_ROLE:ALL" {
+			http.Error(w, "bad token request", http.StatusBadRequest)
+
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"access_token":"test-token","token_type":"Bearer","expires_in":3600}`)
+	})
+	mux.HandleFunc("/v1/config", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer test-token" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+
+			return
+		}
+
+		if r.URL.Query().Get("warehouse") != "polaris_catalog" {
+			http.Error(w, "wrong warehouse", http.StatusBadRequest)
+
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"defaults":{},"overrides":{}}`)
+	})
+
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
 	w := &s3Workload{
-		endpoint:               "https://s3.example.com",
+		catalogURI:             server.URL,
+		catalogWarehouse:       "polaris_catalog",
 		catalogCredential:      "client:secret",
 		catalogScope:           "PRINCIPAL_ROLE:ALL",
-		catalogOAuth2ServerURI: "https://polaris.example.com/api/catalog/v1/oauth/tokens",
+		catalogOAuth2ServerURI: server.URL + "/custom/oauth/tokens",
+		namespace:              "tpcds",
+		warehouse:              "s3://warehouse",
 	}
-	props := w.catalogProperties()
 
-	require.Equal(t, "https://s3.example.com", props["s3.endpoint"])
-	require.Equal(t, "client:secret", props["credential"])
-	require.Equal(t, "PRINCIPAL_ROLE:ALL", props["scope"])
-	require.Equal(t, "https://polaris.example.com/api/catalog/v1/oauth/tokens", props["oauth2-server-uri"])
-	require.NotContains(t, w.properties(), "credential")
+	require.NoError(t, w.connect(context.Background()))
+	require.NoError(t, w.closeCatalog(context.Background(), nil))
+	require.Equal(t, int32(1), tokenCalls.Load())
 }
 
 func TestS3CatalogWarehouseFallsBackToWarehouse(t *testing.T) {

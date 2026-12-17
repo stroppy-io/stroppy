@@ -428,25 +428,6 @@ func (w *s3Workload) properties() iceberg.Properties {
 	return props
 }
 
-// catalogProperties adds REST catalog auth to the S3 options. Auth stays out
-// of properties() so storage clients and reports never receive it.
-func (w *s3Workload) catalogProperties() iceberg.Properties {
-	props := w.properties()
-	if w.catalogCredential != "" {
-		props["credential"] = w.catalogCredential
-	}
-
-	if w.catalogScope != "" {
-		props["scope"] = w.catalogScope
-	}
-
-	if w.catalogOAuth2ServerURI != "" {
-		props["oauth2-server-uri"] = w.catalogOAuth2ServerURI
-	}
-
-	return props
-}
-
 func (w *s3Workload) catalogWarehouseName() string {
 	if w.catalogWarehouse != "" {
 		return w.catalogWarehouse
@@ -460,9 +441,29 @@ func (w *s3Workload) connect(ctx context.Context) error {
 		return nil
 	}
 
-	cat, err := rest.NewCatalog(ctx, w.namespace, w.catalogURI,
+	opts := []rest.Option{
 		rest.WithWarehouseLocation(w.catalogWarehouseName()),
-		rest.WithAdditionalProps(map[string]string(w.catalogProperties())))
+		rest.WithAdditionalProps(w.properties()),
+	}
+
+	if w.catalogCredential != "" {
+		opts = append(opts, rest.WithCredential(w.catalogCredential))
+	}
+
+	if w.catalogScope != "" {
+		opts = append(opts, rest.WithScope(w.catalogScope))
+	}
+
+	if w.catalogOAuth2ServerURI != "" {
+		authURI, err := url.Parse(w.catalogOAuth2ServerURI)
+		if err != nil {
+			return err
+		}
+
+		opts = append(opts, rest.WithAuthURI(authURI))
+	}
+
+	cat, err := rest.NewCatalog(ctx, w.namespace, w.catalogURI, opts...)
 	if err != nil {
 		return err
 	}

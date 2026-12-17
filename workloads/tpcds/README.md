@@ -341,14 +341,17 @@ AWS_ACCESS_KEY_ID=stroppy AWS_SECRET_ACCESS_KEY=stroppy-local-only \
 ```
 
 Trino needs the matching REST catalog settings in its catalog properties file:
+`iceberg.rest-catalog.uri` set to the catalog API base
+(`http://polaris:8181/api/catalog`), `iceberg.rest-catalog.security=OAUTH2`,
 `iceberg.rest-catalog.warehouse`, `iceberg.rest-catalog.oauth2.credential`,
 `iceberg.rest-catalog.oauth2.scope` (`PRINCIPAL_ROLE:ALL` for Polaris), and
 `iceberg.rest-catalog.oauth2.server-uri` when the token endpoint is not
 derived from the catalog URI. Impala uses the same catalog identifier and
 client credentials through `iceberg.catalog.tpcds_rest.warehouse`,
-`.credential`, and `.scope` in `hive-site.xml`. Impala 4.5.3 bundles Iceberg
-1.3.1, which derives the token endpoint from the catalog URI and has no
-`oauth2-server-uri` property.
+`.credential`, and `.scope` in `hive-site.xml`; point
+`iceberg.catalog.tpcds_rest.uri` at the catalog API base as well. Impala 4.5.3
+bundles Iceberg 1.3.1, which derives the token endpoint from the catalog URI
+and has no `oauth2-server-uri` property.
 
 Impala registers external Iceberg tables backed by the `tpcds_rest` catalog
 configured in `hive-site.xml`. The built-in schema maps each table to
