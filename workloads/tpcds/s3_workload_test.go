@@ -24,6 +24,31 @@ func TestS3PropertiesCarryNoCredentials(t *testing.T) {
 	require.Equal(t, "eu-west-1", props["s3.region"])
 	require.NotContains(t, props, "s3.access-key-id")
 	require.NotContains(t, props, "s3.secret-access-key")
+	require.NotContains(t, props, "credential")
+}
+
+func TestS3CatalogPropertiesCarryAuth(t *testing.T) {
+	w := &s3Workload{
+		endpoint:               "https://s3.example.com",
+		catalogCredential:      "client:secret",
+		catalogScope:           "PRINCIPAL_ROLE:ALL",
+		catalogOAuth2ServerURI: "https://polaris.example.com/api/catalog/v1/oauth/tokens",
+	}
+	props := w.catalogProperties()
+
+	require.Equal(t, "https://s3.example.com", props["s3.endpoint"])
+	require.Equal(t, "client:secret", props["credential"])
+	require.Equal(t, "PRINCIPAL_ROLE:ALL", props["scope"])
+	require.Equal(t, "https://polaris.example.com/api/catalog/v1/oauth/tokens", props["oauth2-server-uri"])
+	require.NotContains(t, w.properties(), "credential")
+}
+
+func TestS3CatalogWarehouseFallsBackToWarehouse(t *testing.T) {
+	w := &s3Workload{warehouse: "s3://warehouse/lakehouse"}
+	require.Equal(t, "s3://warehouse/lakehouse", w.catalogWarehouseName())
+
+	w.catalogWarehouse = "polaris_catalog"
+	require.Equal(t, "polaris_catalog", w.catalogWarehouseName())
 }
 
 func TestPurgeDataPrefixRemovesOnlyDatasetFiles(t *testing.T) {

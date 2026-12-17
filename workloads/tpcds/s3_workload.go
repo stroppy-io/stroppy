@@ -37,11 +37,15 @@ var (
 )
 
 type s3Workload struct {
-	catalogURI string
-	warehouse  string
-	namespace  string
-	endpoint   string
-	region     string
+	catalogURI             string
+	catalogWarehouse       string
+	catalogCredential      string
+	catalogScope           string
+	catalogOAuth2ServerURI string
+	warehouse              string
+	namespace              string
+	endpoint               string
+	region                 string
 
 	scaleFactor float64
 	workers     int
@@ -98,6 +102,14 @@ func defineS3(d *bench.Def) (err error) {
 	}()
 
 	w.catalogURI, _ = d.Param.String("catalog-uri", "http://localhost:8181", "Iceberg REST catalog URL.")
+	w.catalogWarehouse, _ = d.Param.String("catalog-warehouse", "",
+		"Iceberg REST catalog warehouse identifier; empty uses the warehouse location.")
+	w.catalogCredential, _ = d.Param.String("catalog-credential", "",
+		"Iceberg REST OAuth2 credential as client_id:client_secret.")
+	w.catalogScope, _ = d.Param.String("catalog-scope", "",
+		"Iceberg REST OAuth2 scope; empty uses the iceberg-go default.")
+	w.catalogOAuth2ServerURI, _ = d.Param.String("catalog-oauth2-server-uri", "",
+		"Iceberg REST OAuth2 token endpoint override.")
 	w.warehouse, _ = d.Param.String("warehouse", "s3://warehouse", "S3 warehouse location; the bucket must exist.")
 	w.namespace, _ = d.Param.String("namespace", "tpcds", "Iceberg namespace to create and load tables into.")
 	w.endpoint, _ = d.Param.String("s3-endpoint", "", "S3 endpoint override; empty uses AWS S3.")
@@ -130,6 +142,12 @@ func defineS3(d *bench.Def) (err error) {
 
 	if err := validateS3LoadTargets(w.catalogURI, w.warehouse, w.namespace, w.endpoint); err != nil {
 		return err
+	}
+
+	if w.catalogOAuth2ServerURI != "" {
+		if err := validateHTTPURL(w.catalogOAuth2ServerURI, "catalog-oauth2-server-uri"); err != nil {
+			return err
+		}
 	}
 
 	if w.scaleFactor <= 0 {
@@ -394,8 +412,9 @@ func redactURL(raw string) string {
 	return parsed.String()
 }
 
-// properties carries non-secret S3 options; credentials come from the default
-// AWS credential chain (environment or profile), never from workload parameters.
+// properties carries non-secret S3 options; S3 credentials come from the
+// default AWS credential chain (environment or profile), never from workload
+// parameters.
 func (w *s3Workload) properties() iceberg.Properties {
 	props := iceberg.Properties{}
 	if w.endpoint != "" {
@@ -409,13 +428,41 @@ func (w *s3Workload) properties() iceberg.Properties {
 	return props
 }
 
+// catalogProperties adds REST catalog auth to the S3 options. Auth stays out
+// of properties() so storage clients and reports never receive it.
+func (w *s3Workload) catalogProperties() iceberg.Properties {
+	props := w.properties()
+	if w.catalogCredential != "" {
+		props["credential"] = w.catalogCredential
+	}
+
+	if w.catalogScope != "" {
+		props["scope"] = w.catalogScope
+	}
+
+	if w.catalogOAuth2ServerURI != "" {
+		props["oauth2-server-uri"] = w.catalogOAuth2ServerURI
+	}
+
+	return props
+}
+
+func (w *s3Workload) catalogWarehouseName() string {
+	if w.catalogWarehouse != "" {
+		return w.catalogWarehouse
+	}
+
+	return w.warehouse
+}
+
 func (w *s3Workload) connect(ctx context.Context) error {
 	if w.catalog != nil {
 		return nil
 	}
 
 	cat, err := rest.NewCatalog(ctx, w.namespace, w.catalogURI,
-		rest.WithWarehouseLocation(w.warehouse), rest.WithAdditionalProps(map[string]string(w.properties())))
+		rest.WithWarehouseLocation(w.catalogWarehouseName()),
+		rest.WithAdditionalProps(map[string]string(w.catalogProperties())))
 	if err != nil {
 		return err
 	}
