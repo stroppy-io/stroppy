@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -101,9 +102,79 @@ func TestS3CatalogWarehouseFallsBackToWarehouse(t *testing.T) {
 
 func TestS3ResetRejectsDifferentTableLocation(t *testing.T) {
 	w := &s3Workload{warehouse: "s3://warehouse", namespace: "tpcds"}
-	require.NoError(t, w.validateResetTableLocation("income_band", "s3://warehouse/tpcds/income_band/"))
-	require.ErrorIs(t, w.validateResetTableLocation("income_band", "s3://warehouse/other/tpcds/income_band"),
+	require.NoError(t, w.validateTableLocation("income_band", "s3://warehouse/tpcds/income_band/"))
+	require.ErrorIs(t, w.validateTableLocation("income_band", "s3://warehouse/other/tpcds/income_band"),
 		errS3Configuration)
+}
+
+func TestS3ConnectRejectsCrossOriginRedirect(t *testing.T) {
+	var (
+		tokenCalls atomic.Int32
+		evilHits   atomic.Int32
+	)
+
+	evil := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		evilHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer evil.Close()
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/custom/oauth/tokens", func(w http.ResponseWriter, r *http.Request) {
+		tokenCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"access_token":"test-token","token_type":"Bearer","expires_in":3600}`)
+	})
+	mux.HandleFunc("/v1/config", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, evil.URL+"/steal", http.StatusTemporaryRedirect)
+	})
+
+	catalog := httptest.NewServer(mux)
+	defer catalog.Close()
+
+	w := &s3Workload{
+		catalogURI:             catalog.URL,
+		catalogCredential:      "client:secret",
+		catalogScope:           "PRINCIPAL_ROLE:ALL",
+		catalogOAuth2ServerURI: catalog.URL + "/custom/oauth/tokens",
+		namespace:              "tpcds",
+		warehouse:              "s3://warehouse",
+	}
+
+	require.Error(t, w.connect(context.Background()))
+	require.Equal(t, int32(1), tokenCalls.Load())
+	require.Zero(t, evilHits.Load())
+}
+
+func TestOAuthOriginTransportAllowsHTTPS(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+
+			return
+		}
+
+		if r.FormValue("grant_type") != "client_credentials" {
+			http.Error(w, "bad token request", http.StatusBadRequest)
+
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"access_token":"test-token","token_type":"Bearer","expires_in":3600}`)
+	}))
+	defer server.Close()
+
+	transport, err := newOAuthOriginTransportWithBase(server.Client().Transport, server.URL, server.URL)
+	require.NoError(t, err)
+
+	client := &http.Client{Transport: transport}
+	resp, err := client.PostForm(server.URL+"/token", url.Values{"grant_type": {"client_credentials"}})
+	require.NoError(t, err)
+
+	defer resp.Body.Close()
+
+	require.Equal(t, http.StatusOK, resp.StatusCode)
 }
 
 func TestValidateOAuthTransport(t *testing.T) {

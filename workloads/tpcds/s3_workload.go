@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"net"
+	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
@@ -445,6 +446,83 @@ func isLoopbackHost(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+// oauthOriginTransport keeps bearer tokens and configured header.* defaults
+// from following redirects or discovered endpoints to another origin.
+type oauthOriginTransport struct {
+	base    http.RoundTripper
+	allowed map[string]struct{}
+}
+
+func newOAuthOriginTransport(catalogURI, authURI string) (http.RoundTripper, error) {
+	return newOAuthOriginTransportWithBase(http.DefaultTransport, catalogURI, authURI)
+}
+
+func newOAuthOriginTransportWithBase(
+	base http.RoundTripper, catalogURI, authURI string,
+) (http.RoundTripper, error) {
+	allowed := map[string]struct{}{}
+
+	for _, raw := range []string{catalogURI, authURI} {
+		if raw == "" {
+			continue
+		}
+
+		origin, err := urlOrigin(raw)
+		if err != nil {
+			return nil, err
+		}
+
+		allowed[origin] = struct{}{}
+	}
+
+	return &oauthOriginTransport{base: base, allowed: allowed}, nil
+}
+
+func (t *oauthOriginTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Scheme != "https" && !isLoopbackHost(req.URL.Hostname()) {
+		return nil, fmt.Errorf("%w: refusing OAuth request to non-HTTPS host %s",
+			errS3Configuration, req.URL.Host)
+	}
+
+	origin, err := urlOrigin(req.URL.String())
+	if err != nil {
+		return nil, err
+	}
+
+	if _, ok := t.allowed[origin]; !ok {
+		return nil, fmt.Errorf("%w: refusing OAuth request to unexpected origin %s",
+			errS3Configuration, origin)
+	}
+
+	return t.base.RoundTrip(req)
+}
+
+func urlOrigin(raw string) (string, error) {
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return "", fmt.Errorf("%w: invalid OAuth URL %q", errS3Configuration, raw)
+	}
+
+	scheme := strings.ToLower(parsed.Scheme)
+	host := strings.ToLower(parsed.Hostname())
+
+	port := parsed.Port()
+	if port == "" {
+		switch scheme {
+		case "https":
+			port = "443"
+		case "http":
+			port = "80"
+		}
+	}
+
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+
+	return scheme + "://" + host + ":" + port, nil
+}
+
 // redactURL removes credentials and request metadata before report storage.
 func redactURL(raw string) string {
 	parsed, err := url.Parse(raw)
@@ -494,7 +572,12 @@ func (w *s3Workload) connect(ctx context.Context) error {
 	}
 
 	if w.catalogCredential != "" {
-		opts = append(opts, rest.WithCredential(w.catalogCredential))
+		transport, err := newOAuthOriginTransport(w.catalogURI, w.catalogOAuth2ServerURI)
+		if err != nil {
+			return err
+		}
+
+		opts = append(opts, rest.WithCredential(w.catalogCredential), rest.WithCustomTransport(transport))
 	}
 
 	if w.catalogScope != "" {
@@ -592,19 +675,32 @@ func (w *s3Workload) provisionTable(ctx context.Context, schema s3TableSchema) (
 	tbl, err := w.catalog.CreateTable(ctx, identifier, icebergSchema,
 		catalog.WithLocation(w.tableLocation(schema.name)),
 		catalog.WithProperties(iceberg.Properties{"format-version": "2"}))
-	if err != nil {
+	if err != nil && !w.reset && errors.Is(err, catalog.ErrTableAlreadyExists) {
 		// Without reset, reuse tables an earlier run or tpcds/s3 created
 		// instead of failing because create_tables was not selected.
-		if !w.reset && errors.Is(err, catalog.ErrTableAlreadyExists) {
-			tbl, err = w.catalog.LoadTable(ctx, identifier)
-		}
+		tbl, err = w.reuseTable(ctx, identifier, schema.name)
+	}
 
-		if err != nil {
-			return s3TableEntry{}, fmt.Errorf("create %s: %w", schema.name, err)
-		}
+	if err != nil {
+		return s3TableEntry{}, fmt.Errorf("create %s: %w", schema.name, err)
 	}
 
 	return s3TableEntry{schema: schema, iceberg: icebergSchema, tbl: tbl}, nil
+}
+
+func (w *s3Workload) reuseTable(
+	ctx context.Context, identifier table.Identifier, name string,
+) (*table.Table, error) {
+	tbl, err := w.catalog.LoadTable(ctx, identifier)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := w.validateTableLocation(name, tbl.Location()); err != nil {
+		return nil, err
+	}
+
+	return tbl, nil
 }
 
 // resetTable drops the catalog table and purges only a prefix the catalog
@@ -619,7 +715,7 @@ func (w *s3Workload) resetTable(ctx context.Context, identifier table.Identifier
 	}
 
 	if err == nil {
-		if err := w.validateResetTableLocation(name, tbl.Location()); err != nil {
+		if err := w.validateTableLocation(name, tbl.Location()); err != nil {
 			return err
 		}
 
@@ -672,12 +768,12 @@ func (w *s3Workload) dropResetTable(
 	return true, nil
 }
 
-func (w *s3Workload) validateResetTableLocation(name, location string) error {
+func (w *s3Workload) validateTableLocation(name, location string) error {
 	expected := strings.TrimRight(w.tableLocation(name), "/")
 	actual := strings.TrimRight(location, "/")
 
 	if actual != expected {
-		return fmt.Errorf("%w: catalog table %s.%s is at %s, not %s; refusing reset",
+		return fmt.Errorf("%w: catalog table %s.%s is at %s, not %s; refusing to reuse or reset it",
 			errS3Configuration, w.namespace, name, location, expected)
 	}
 
