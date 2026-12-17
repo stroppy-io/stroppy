@@ -54,7 +54,7 @@
   </property>
   <!-- For an OAuth REST catalog such as Apache Polaris, set the catalog name
        as warehouse, point iceberg.catalog.tpcds_rest.uri at the catalog API
-       base (for example http://polaris:8181/api/catalog), and add:
+       base (for example https://polaris:8181/api/catalog), and add:
        iceberg.catalog.tpcds_rest.credential = <client_id>:<client_secret>
        iceberg.catalog.tpcds_rest.scope = PRINCIPAL_ROLE:ALL -->
   <property>

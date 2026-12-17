@@ -60,6 +60,24 @@ func TestParameterValueAndProvenance(t *testing.T) {
 	require.Equal(t, ParamSourceProcessEnv, info.Source)
 }
 
+func TestSecretParameterMasksReportedValue(t *testing.T) {
+	clearParamEnv(t, "API_SECRET")
+	t.Setenv("API_SECRET", "real-secret")
+
+	d := newDef(ParamInputs{}, false)
+	value, _ := d.Param.String("api-secret", "", "", Secret())
+	require.Equal(t, "real-secret", value)
+	require.NoError(t, d.finish())
+	require.Equal(t, "<redacted>", d.resolved[0].value)
+
+	parameters := reportParameters(d.resolved)
+	require.Equal(t, "<redacted>", parameters.Workload["api-secret"].Value)
+
+	description := d.description("test")
+	require.Equal(t, "<redacted>", description.Values["api-secret"].Value)
+	require.Equal(t, "<redacted>", d.schema()[0].Default)
+}
+
 func TestParameterAliasesCanonicalPriority(t *testing.T) {
 	clearParamEnv(t, "ROWS", "OLD_ROWS")
 

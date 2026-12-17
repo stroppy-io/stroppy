@@ -454,7 +454,9 @@ then aliases in declaration order. Malformed winning input fails immediately;
 it never falls back to a lower-priority source.
 
 Optional `Min`, `Max`, and `OneOf` constraints apply to defaults and supplied
-values. Cross-parameter checks are ordinary Go. Invalid names, duplicate
+values. `Secret()` masks a parameter's resolved value as `<redacted>` in
+reports and probe output while returning the original value to the workload.
+Cross-parameter checks are ordinary Go. Invalid names, duplicate
 projections, nil destinations/options, and unknown supplied CLI/config keys
 fail before actions. Unrelated environment variables are ignored. Boolean CLI
 values are explicit, e.g. `--validate=false`. There is no `-e` or config `env`

@@ -326,13 +326,16 @@ empty, the catalog receives `--warehouse`. `--catalog-credential`
 `--catalog-oauth2-server-uri` enable OAuth2 client credentials; like other
 typed inputs they also read `CATALOG_CREDENTIAL`, `CATALOG_SCOPE`, and
 `CATALOG_OAUTH2_SERVER_URI` from the environment or the matching config keys.
-An Apache Polaris catalog, whose warehouse parameter is the catalog name,
-uses:
+The credential is masked as `<redacted>` in reports and resolved probe output.
+With OAuth enabled, the catalog and token URLs must use HTTPS; plain HTTP is
+accepted only for loopback hosts (`localhost`, `127.0.0.1`, `::1`) in local
+tests. An Apache Polaris catalog, whose warehouse parameter is the catalog
+name, uses:
 
 ```bash
 AWS_ACCESS_KEY_ID=stroppy AWS_SECRET_ACCESS_KEY=stroppy-local-only \
 ./build/stroppy run tpcds/s3 \
-  --catalog-uri http://polaris:8181/api/catalog \
+  --catalog-uri https://polaris:8181/api/catalog \
   --catalog-warehouse quickstart_catalog \
   --catalog-credential 'root:secret' \
   --catalog-scope 'PRINCIPAL_ROLE:ALL' \
@@ -342,7 +345,7 @@ AWS_ACCESS_KEY_ID=stroppy AWS_SECRET_ACCESS_KEY=stroppy-local-only \
 
 Trino needs the matching REST catalog settings in its catalog properties file:
 `iceberg.rest-catalog.uri` set to the catalog API base
-(`http://polaris:8181/api/catalog`), `iceberg.rest-catalog.security=OAUTH2`,
+(`https://polaris:8181/api/catalog`), `iceberg.rest-catalog.security=OAUTH2`,
 `iceberg.rest-catalog.warehouse`, `iceberg.rest-catalog.oauth2.credential`,
 `iceberg.rest-catalog.oauth2.scope` (`PRINCIPAL_ROLE:ALL` for Polaris), and
 `iceberg.rest-catalog.oauth2.server-uri` when the token endpoint is not

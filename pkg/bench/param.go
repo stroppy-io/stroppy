@@ -145,6 +145,12 @@ func OneOf[T comparable](values ...T) ParamOption {
 	return paramOption(func(d *paramDescriptor) { d.constraints = append(d.constraints, Constraint{"one-of", values}) })
 }
 
+// Secret masks the resolved value in reports and probe output while returning
+// the original value to the workload.
+func Secret() ParamOption {
+	return paramOption(func(d *paramDescriptor) { d.secret = true })
+}
+
 type paramDescriptor struct {
 	name               string
 	scope              ParamScope
@@ -154,6 +160,7 @@ type paramDescriptor struct {
 	defaultDescription string
 	aliases            []string
 	constraints        []Constraint
+	secret             bool
 }
 
 // Def scopes one observation or execution replay. Subspaces may be passed to
@@ -325,10 +332,15 @@ func (p ParamDeclarations) Declare[T any](
 	}
 
 	validateConstraints(&desc, value)
+	reported := reportParamValue(value)
+	if desc.secret {
+		reported = "<redacted>"
+	}
+
 	d.resolved = append(d.resolved, resolvedParam{
 		name,
 		desc.scope,
-		reportParamValue(value),
+		reported,
 		info.Source,
 		info.Spelling,
 	})
@@ -708,6 +720,10 @@ func (d *Def) schema() []ParamSchema {
 		desc := &d.descriptors[index]
 
 		fallback := reportParamValue(desc.defaultValue)
+		if desc.secret {
+			fallback = "<redacted>"
+		}
+
 		if desc.defaultDescription != "" {
 			fallback = nil
 		}

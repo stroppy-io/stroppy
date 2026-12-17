@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/url"
 	"regexp"
 	"strings"
@@ -105,7 +106,7 @@ func defineS3(d *bench.Def) (err error) {
 	w.catalogWarehouse, _ = d.Param.String("catalog-warehouse", "",
 		"Iceberg REST catalog warehouse identifier; empty uses the warehouse location.")
 	w.catalogCredential, _ = d.Param.String("catalog-credential", "",
-		"Iceberg REST OAuth2 credential as client_id:client_secret.")
+		"Iceberg REST OAuth2 credential as client_id:client_secret.", bench.Secret())
 	w.catalogScope, _ = d.Param.String("catalog-scope", "",
 		"Iceberg REST OAuth2 scope; empty uses the iceberg-go default.")
 	w.catalogOAuth2ServerURI, _ = d.Param.String("catalog-oauth2-server-uri", "",
@@ -148,6 +149,10 @@ func defineS3(d *bench.Def) (err error) {
 		if err := validateHTTPURL(w.catalogOAuth2ServerURI, "catalog-oauth2-server-uri"); err != nil {
 			return err
 		}
+	}
+
+	if err := validateOAuthTransport(w.catalogURI, w.catalogOAuth2ServerURI, w.catalogCredential); err != nil {
+		return err
 	}
 
 	if w.scaleFactor <= 0 {
@@ -398,6 +403,48 @@ func validateHTTPURL(raw, name string) error {
 	return nil
 }
 
+func validateOAuthTransport(catalogURI, authURI, credential string) error {
+	if credential == "" {
+		return nil
+	}
+
+	if err := requireSecureOAuthURL(catalogURI, "catalog-uri"); err != nil {
+		return err
+	}
+
+	if authURI != "" {
+		if err := requireSecureOAuthURL(authURI, "catalog-oauth2-server-uri"); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func requireSecureOAuthURL(raw, name string) error {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("%w: %s must be an HTTP or HTTPS URL", errS3Configuration, name)
+	}
+
+	if parsed.Scheme == "https" || isLoopbackHost(parsed.Hostname()) {
+		return nil
+	}
+
+	return fmt.Errorf("%w: %s must use https when catalog-credential is set "+
+		"(plain http is allowed only for loopback hosts)", errS3Configuration, name)
+}
+
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+
+	ip := net.ParseIP(host)
+
+	return ip != nil && ip.IsLoopback()
+}
+
 // redactURL removes credentials and request metadata before report storage.
 func redactURL(raw string) string {
 	parsed, err := url.Parse(raw)
@@ -566,23 +613,32 @@ func (w *s3Workload) provisionTable(ctx context.Context, schema s3TableSchema) (
 func (w *s3Workload) resetTable(ctx context.Context, identifier table.Identifier, name string) error {
 	location := w.dataLocation(name)
 
-	err := w.catalog.DropTable(ctx, identifier)
+	tbl, err := w.catalog.LoadTable(ctx, identifier)
 	if err == nil {
-		// Impala reads the table as a Hive external directory, so uncommitted
-		// or previous-run Parquet files must not survive a reset.
-		if purgeErr := purgeDataPrefix(ctx, w.properties(), location); purgeErr != nil {
-			// The catalog table is already dropped, so a later run cannot prove
-			// ownership of the remaining data. The operator must remove it
-			// explicitly before retrying.
-			return fmt.Errorf("reset %s data: %w (catalog table %s.%s was dropped; remove %s manually before retrying)",
-				name, purgeErr, w.namespace, name, location)
+		if err := w.validateResetTableLocation(name, tbl.Location()); err != nil {
+			return err
 		}
 
-		return nil
-	}
+		err = w.catalog.DropTable(ctx, identifier)
+		if err == nil {
+			// Impala reads the table as a Hive external directory, so uncommitted
+			// or previous-run Parquet files must not survive a reset.
+			if purgeErr := purgeDataPrefix(ctx, w.properties(), location); purgeErr != nil {
+				// The catalog table is already dropped, so a later run cannot prove
+				// ownership of the remaining data. The operator must remove it
+				// explicitly before retrying.
+				return fmt.Errorf("reset %s data: %w (catalog table %s.%s was dropped; remove %s manually before retrying)",
+					name, purgeErr, w.namespace, name, location)
+			}
 
-	if !errors.Is(err, catalog.ErrNoSuchTable) {
-		return fmt.Errorf("drop %s: %w", name, err)
+			return nil
+		}
+
+		if !errors.Is(err, catalog.ErrNoSuchTable) {
+			return fmt.Errorf("drop %s: %w", name, err)
+		}
+	} else if !errors.Is(err, catalog.ErrNoSuchTable) {
+		return fmt.Errorf("load %s: %w", name, err)
 	}
 
 	empty, err := prefixEmpty(ctx, w.properties(), location)
@@ -594,6 +650,17 @@ func (w *s3Workload) resetTable(ctx context.Context, identifier table.Identifier
 		return fmt.Errorf("%w: %s data exists but the catalog has no table %s.%s owning it; "+
 			"after a partial reset, remove %s with an S3 client before retrying",
 			errS3Configuration, name, w.namespace, name, location)
+	}
+
+	return nil
+}
+
+func (w *s3Workload) validateResetTableLocation(name, location string) error {
+	expected := strings.TrimRight(w.tableLocation(name), "/")
+	actual := strings.TrimRight(location, "/")
+	if actual != expected {
+		return fmt.Errorf("%w: catalog table %s.%s is at %s, not %s; refusing reset",
+			errS3Configuration, w.namespace, name, location, expected)
 	}
 
 	return nil

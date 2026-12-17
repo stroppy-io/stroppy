@@ -99,6 +99,25 @@ func TestS3CatalogWarehouseFallsBackToWarehouse(t *testing.T) {
 	require.Equal(t, "polaris_catalog", w.catalogWarehouseName())
 }
 
+func TestS3ResetRejectsDifferentTableLocation(t *testing.T) {
+	w := &s3Workload{warehouse: "s3://warehouse", namespace: "tpcds"}
+	require.NoError(t, w.validateResetTableLocation("income_band", "s3://warehouse/tpcds/income_band/"))
+	require.ErrorIs(t, w.validateResetTableLocation("income_band", "s3://warehouse/other/tpcds/income_band"),
+		errS3Configuration)
+}
+
+func TestValidateOAuthTransport(t *testing.T) {
+	require.NoError(t, validateOAuthTransport("https://polaris:8181/api/catalog", "", "client:secret"))
+	require.NoError(t, validateOAuthTransport("http://localhost:8181", "", "client:secret"))
+	require.NoError(t, validateOAuthTransport("http://127.0.0.1:8181", "", "client:secret"))
+	require.NoError(t, validateOAuthTransport("http://[::1]:8181", "", "client:secret"))
+	require.NoError(t, validateOAuthTransport("http://polaris:8181/api/catalog", "", ""))
+
+	require.ErrorIs(t, validateOAuthTransport("http://polaris:8181/api/catalog", "", "client:secret"), errS3Configuration)
+	require.ErrorIs(t, validateOAuthTransport(
+		"https://polaris:8181/api/catalog", "http://polaris:8181/token", "client:secret"), errS3Configuration)
+}
+
 func TestPurgeDataPrefixRemovesOnlyDatasetFiles(t *testing.T) {
 	root := t.TempDir()
 	data := filepath.Join(root, "data")
