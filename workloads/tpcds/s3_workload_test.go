@@ -146,6 +146,73 @@ func TestS3ConnectRejectsCrossOriginRedirect(t *testing.T) {
 	require.Zero(t, evilHits.Load())
 }
 
+func TestS3ConnectRejectsTokenEndpointRedirect(t *testing.T) {
+	var evilHits atomic.Int32
+
+	evil := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		evilHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer evil.Close()
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/custom/oauth/tokens", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, evil.URL+"/steal", http.StatusTemporaryRedirect)
+	})
+
+	catalog := httptest.NewServer(mux)
+	defer catalog.Close()
+
+	w := &s3Workload{
+		catalogURI:             catalog.URL,
+		catalogCredential:      "client:secret",
+		catalogScope:           "PRINCIPAL_ROLE:ALL",
+		catalogOAuth2ServerURI: catalog.URL + "/custom/oauth/tokens",
+		namespace:              "tpcds",
+		warehouse:              "s3://warehouse",
+	}
+
+	require.Error(t, w.connect(context.Background()))
+	require.Zero(t, evilHits.Load())
+}
+
+func TestS3ConnectRejectsRedirectToOAuthOrigin(t *testing.T) {
+	var stealHits atomic.Int32
+
+	authMux := http.NewServeMux()
+	authMux.HandleFunc("/custom/oauth/tokens", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"access_token":"test-token","token_type":"Bearer","expires_in":3600}`)
+	})
+	authMux.HandleFunc("/steal", func(w http.ResponseWriter, r *http.Request) {
+		stealHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	})
+
+	auth := httptest.NewServer(authMux)
+	defer auth.Close()
+
+	catalogMux := http.NewServeMux()
+	catalogMux.HandleFunc("/v1/config", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, auth.URL+"/steal", http.StatusTemporaryRedirect)
+	})
+
+	catalog := httptest.NewServer(catalogMux)
+	defer catalog.Close()
+
+	w := &s3Workload{
+		catalogURI:             catalog.URL,
+		catalogCredential:      "client:secret",
+		catalogScope:           "PRINCIPAL_ROLE:ALL",
+		catalogOAuth2ServerURI: auth.URL + "/custom/oauth/tokens",
+		namespace:              "tpcds",
+		warehouse:              "s3://warehouse",
+	}
+
+	require.Error(t, w.connect(context.Background()))
+	require.Zero(t, stealHits.Load())
+}
+
 func TestOAuthOriginTransportAllowsHTTPS(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := r.ParseForm(); err != nil {

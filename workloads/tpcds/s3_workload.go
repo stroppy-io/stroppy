@@ -494,7 +494,51 @@ func (t *oauthOriginTransport) RoundTrip(req *http.Request) (*http.Response, err
 			errS3Configuration, origin)
 	}
 
-	return t.base.RoundTrip(req)
+	resp, err := t.base.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := rejectCrossOriginRedirect(req, resp); err != nil {
+		resp.Body.Close()
+
+		return nil, err
+	}
+
+	return resp, nil
+}
+
+func rejectCrossOriginRedirect(req *http.Request, resp *http.Response) error {
+	if resp.StatusCode < http.StatusMultipleChoices || resp.StatusCode >= http.StatusBadRequest {
+		return nil
+	}
+
+	location := resp.Header.Get("Location")
+	if location == "" {
+		return nil
+	}
+
+	target, err := req.URL.Parse(location)
+	if err != nil {
+		return fmt.Errorf("%w: invalid OAuth redirect location %q: %w", errS3Configuration, location, err)
+	}
+
+	targetOrigin, err := urlOrigin(target.String())
+	if err != nil {
+		return err
+	}
+
+	sourceOrigin, err := urlOrigin(req.URL.String())
+	if err != nil {
+		return err
+	}
+
+	if targetOrigin != sourceOrigin {
+		return fmt.Errorf("%w: refusing cross-origin OAuth redirect from %s to %s",
+			errS3Configuration, sourceOrigin, targetOrigin)
+	}
+
+	return nil
 }
 
 func urlOrigin(raw string) (string, error) {
