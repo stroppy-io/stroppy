@@ -227,7 +227,8 @@ type InsertResult struct {
 func validateInsertLocation(location string) error {
 	parsed, err := url.Parse(location)
 	if err != nil || (parsed.Scheme != "s3" && parsed.Scheme != "s3a") || parsed.Host == "" ||
-		parsed.RawQuery != "" || parsed.Fragment != "" {
+		parsed.ForceQuery || parsed.RawQuery != "" || parsed.Fragment != "" ||
+		strings.ContainsAny(location, "?#") {
 		return errLocation
 	}
 

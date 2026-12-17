@@ -108,6 +108,7 @@ func TestValidateInsertLocationAcceptsS3Schemes(t *testing.T) {
 	for _, location := range []string{
 		"file:///tmp/test", "s3n://bucket/prefix", "s3://",
 		"s3://bucket/prefix?x=1", "s3://bucket/prefix#f",
+		"s3a://bucket/prefix?", "s3a://bucket/prefix#",
 	} {
 		require.ErrorIs(t, validateInsertLocation(location), errLocation)
 	}
