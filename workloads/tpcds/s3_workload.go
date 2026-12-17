@@ -450,29 +450,39 @@ func isLoopbackHost(host string) bool {
 // oauthOriginTransport keeps bearer tokens and configured header.* defaults
 // from following redirects or discovered endpoints to another origin.
 type oauthOriginTransport struct {
-	base    http.RoundTripper
-	allowed map[string]struct{}
+	base          http.RoundTripper
+	catalogOrigin string
+	authOrigin    string
+	authPath      string
 }
 
 func newOAuthOriginTransportWithBase(
 	base http.RoundTripper, catalogURI, authURI string,
 ) (http.RoundTripper, error) {
-	allowed := map[string]struct{}{}
+	catalogOrigin, err := urlOrigin(catalogURI)
+	if err != nil {
+		return nil, err
+	}
 
-	for _, raw := range []string{catalogURI, authURI} {
-		if raw == "" {
-			continue
-		}
+	authOrigin, authPath := catalogOrigin, ""
 
-		origin, err := urlOrigin(raw)
+	if authURI != "" {
+		parsed, err := url.Parse(authURI)
 		if err != nil {
 			return nil, err
 		}
 
-		allowed[origin] = struct{}{}
+		authOrigin, err = urlOrigin(authURI)
+		if err != nil {
+			return nil, err
+		}
+
+		authPath = parsed.Path
 	}
 
-	return &oauthOriginTransport{base: base, allowed: allowed}, nil
+	return &oauthOriginTransport{
+		base: base, catalogOrigin: catalogOrigin, authOrigin: authOrigin, authPath: authPath,
+	}, nil
 }
 
 func (t *oauthOriginTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -486,7 +496,7 @@ func (t *oauthOriginTransport) RoundTrip(req *http.Request) (*http.Response, err
 		return nil, err
 	}
 
-	if _, ok := t.allowed[origin]; !ok {
+	if !t.allows(req, origin) {
 		return nil, fmt.Errorf("%w: refusing OAuth request to unexpected origin %s",
 			errS3Configuration, origin)
 	}
@@ -503,6 +513,30 @@ func (t *oauthOriginTransport) RoundTrip(req *http.Request) (*http.Response, err
 	}
 
 	return resp, nil
+}
+
+func (t *oauthOriginTransport) allows(req *http.Request, origin string) bool {
+	if t.authOrigin == t.catalogOrigin {
+		return origin == t.catalogOrigin
+	}
+
+	if isOAuthTokenRequest(req) {
+		return origin == t.authOrigin && sameOAuthPath(req.URL.Path, t.authPath)
+	}
+
+	return origin == t.catalogOrigin
+}
+
+func isOAuthTokenRequest(req *http.Request) bool {
+	if req.Method != http.MethodPost {
+		return false
+	}
+
+	return strings.HasPrefix(strings.ToLower(req.Header.Get("Content-Type")), "application/x-www-form-urlencoded")
+}
+
+func sameOAuthPath(path, expected string) bool {
+	return strings.TrimSuffix(path, "/") == strings.TrimSuffix(expected, "/")
 }
 
 func rejectCrossOriginRedirect(req *http.Request, resp *http.Response) error {
@@ -607,9 +641,14 @@ func (w *s3Workload) connect(ctx context.Context) error {
 		return nil
 	}
 
+	catalogProps := w.properties()
+	if w.catalogScope != "" {
+		catalogProps["scope"] = w.catalogScope
+	}
+
 	opts := []rest.Option{
 		rest.WithWarehouseLocation(w.catalogWarehouseName()),
-		rest.WithAdditionalProps(w.properties()),
+		rest.WithAdditionalProps(catalogProps),
 	}
 
 	if w.catalogCredential != "" {
