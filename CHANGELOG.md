@@ -12,7 +12,7 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 
 ### Added
 
-- `tpcds/s3` can authenticate to an Iceberg REST catalog with OAuth2 client credentials and select a separate catalog warehouse identifier, so it can load into catalogs such as Apache Polaris and Lakekeeper.
+- `tpcds/s3` can authenticate to an Iceberg REST catalog with OAuth2 client credentials and select a separate catalog warehouse identifier, so it can load into catalogs such as Apache Polaris and Lakekeeper. ([#319](https://github.com/stroppy-io/stroppy/pull/319))
 
 ## [6.7.0] - 2026-12-16
 
