@@ -41,7 +41,7 @@ const (
 
 var (
 	errUnsupported = errors.New("s3: SQL queries and transactions are not supported")
-	errLocation    = errors.New("s3: insert table must be an s3://bucket/prefix location")
+	errLocation    = errors.New("s3: insert table must be an s3:// or s3a:// bucket/prefix location")
 	errValue       = errors.New("s3: generated value does not match Parquet column type")
 )
 
@@ -224,6 +224,16 @@ type InsertResult struct {
 	Prefix string
 }
 
+func validateInsertLocation(location string) error {
+	parsed, err := url.Parse(location)
+	if err != nil || (parsed.Scheme != "s3" && parsed.Scheme != "s3a") || parsed.Host == "" ||
+		parsed.RawQuery != "" || parsed.Fragment != "" {
+		return errLocation
+	}
+
+	return nil
+}
+
 // InsertTyped streams source batches as Parquet files under location and returns
 // the uploaded paths. It exists for workloads that need the files themselves
 // (Iceberg snapshot commits) or that emit canonical text rows rather than typed
@@ -236,9 +246,8 @@ func InsertTyped(
 	source gen.BatchSource,
 	options InsertOptions,
 ) (*InsertResult, error) {
-	parsed, err := url.Parse(location)
-	if err != nil || parsed.Scheme != "s3" || parsed.Host == "" || parsed.RawQuery != "" || parsed.Fragment != "" {
-		return nil, errLocation
+	if err := validateInsertLocation(location); err != nil {
+		return nil, err
 	}
 
 	workers := options.Workers

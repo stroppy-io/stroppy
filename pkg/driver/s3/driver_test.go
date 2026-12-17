@@ -100,6 +100,19 @@ func TestParquetRoundTrip(t *testing.T) {
 	require.Equal(t, int64(7), count)
 }
 
+func TestValidateInsertLocationAcceptsS3Schemes(t *testing.T) {
+	for _, location := range []string{"s3://bucket/prefix", "s3a://bucket/prefix"} {
+		require.NoError(t, validateInsertLocation(location))
+	}
+
+	for _, location := range []string{
+		"file:///tmp/test", "s3n://bucket/prefix", "s3://",
+		"s3://bucket/prefix?x=1", "s3://bucket/prefix#f",
+	} {
+		require.ErrorIs(t, validateInsertLocation(location), errLocation)
+	}
+}
+
 func TestInsertRejectsUnsupportedInputs(t *testing.T) {
 	d := &Driver{}
 	source := gen.FromRows(1, func(uint64) (struct{ ID int64 }, error) {

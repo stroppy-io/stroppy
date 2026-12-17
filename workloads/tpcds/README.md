@@ -319,6 +319,22 @@ AWS_ACCESS_KEY_ID=stroppy AWS_SECRET_ACCESS_KEY=stroppy-local-only \
   --scale-factor 0.01 --steps workload
 ```
 
+Impala 4.5.3 maps only `s3a://` paths to its S3 filesystem type; Iceberg
+metadata written with `s3://` file paths fails planning with a
+`NullPointerException` in `HdfsScanNode`. Load with an `s3a://` warehouse when
+Impala reads the dataset:
+
+```bash
+AWS_ACCESS_KEY_ID=stroppy AWS_SECRET_ACCESS_KEY=stroppy-local-only \
+./build/stroppy run tpcds/s3 --catalog-uri http://localhost:8181 \
+  --warehouse s3a://warehouse --s3-endpoint http://localhost:19000 \
+  --scale-factor 0.01
+```
+
+Polaris and Trino accept `s3a://` table paths. Lakekeeper v0.15.3 rejects them
+by default; enable `allow_alternative_protocols` on the S3 storage profile
+before loading `s3a://` tables. The local fixture catalog accepts both schemes.
+
 Impala registers external Iceberg tables backed by the `tpcds_rest` catalog
 configured in `hive-site.xml`. The built-in schema maps each table to
 `tpcds.<table>` in that catalog. Both engines read committed snapshots, never
