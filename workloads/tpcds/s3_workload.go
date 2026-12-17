@@ -44,6 +44,7 @@ type s3Workload struct {
 	catalogCredential      string
 	catalogScope           string
 	catalogOAuth2ServerURI string
+	transportBase          http.RoundTripper
 	warehouse              string
 	namespace              string
 	endpoint               string
@@ -453,10 +454,6 @@ type oauthOriginTransport struct {
 	allowed map[string]struct{}
 }
 
-func newOAuthOriginTransport(catalogURI, authURI string) (http.RoundTripper, error) {
-	return newOAuthOriginTransportWithBase(http.DefaultTransport, catalogURI, authURI)
-}
-
 func newOAuthOriginTransportWithBase(
 	base http.RoundTripper, catalogURI, authURI string,
 ) (http.RoundTripper, error) {
@@ -616,7 +613,12 @@ func (w *s3Workload) connect(ctx context.Context) error {
 	}
 
 	if w.catalogCredential != "" {
-		transport, err := newOAuthOriginTransport(w.catalogURI, w.catalogOAuth2ServerURI)
+		base := w.transportBase
+		if base == nil {
+			base = http.DefaultTransport
+		}
+
+		transport, err := newOAuthOriginTransportWithBase(base, w.catalogURI, w.catalogOAuth2ServerURI)
 		if err != nil {
 			return err
 		}

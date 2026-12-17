@@ -5,7 +5,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -177,10 +176,14 @@ func TestS3ConnectRejectsTokenEndpointRedirect(t *testing.T) {
 }
 
 func TestS3ConnectRejectsRedirectToOAuthOrigin(t *testing.T) {
-	var stealHits atomic.Int32
+	var (
+		tokenCalls atomic.Int32
+		stealHits  atomic.Int32
+	)
 
 	authMux := http.NewServeMux()
 	authMux.HandleFunc("/custom/oauth/tokens", func(w http.ResponseWriter, r *http.Request) {
+		tokenCalls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"access_token":"test-token","token_type":"Bearer","expires_in":3600}`)
 	})
@@ -210,18 +213,27 @@ func TestS3ConnectRejectsRedirectToOAuthOrigin(t *testing.T) {
 	}
 
 	require.Error(t, w.connect(context.Background()))
+	require.Equal(t, int32(1), tokenCalls.Load())
 	require.Zero(t, stealHits.Load())
 }
 
-func TestOAuthOriginTransportAllowsHTTPS(t *testing.T) {
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func TestS3ConnectAuthenticatesOverHTTPS(t *testing.T) {
+	var tokenCalls atomic.Int32
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/custom/oauth/tokens", func(w http.ResponseWriter, r *http.Request) {
+		tokenCalls.Add(1)
+
 		if err := r.ParseForm(); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 
 			return
 		}
 
-		if r.FormValue("grant_type") != "client_credentials" {
+		if r.FormValue("grant_type") != "client_credentials" ||
+			r.FormValue("client_id") != "client" ||
+			r.FormValue("client_secret") != "secret" ||
+			r.FormValue("scope") != "PRINCIPAL_ROLE:ALL" {
 			http.Error(w, "bad token request", http.StatusBadRequest)
 
 			return
@@ -229,19 +241,65 @@ func TestOAuthOriginTransportAllowsHTTPS(t *testing.T) {
 
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"access_token":"test-token","token_type":"Bearer","expires_in":3600}`)
-	}))
+	})
+	mux.HandleFunc("/v1/config", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer test-token" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"defaults":{},"overrides":{}}`)
+	})
+
+	server := httptest.NewTLSServer(mux)
 	defer server.Close()
 
-	transport, err := newOAuthOriginTransportWithBase(server.Client().Transport, server.URL, server.URL)
-	require.NoError(t, err)
+	w := &s3Workload{
+		catalogURI:             server.URL,
+		catalogCredential:      "client:secret",
+		catalogScope:           "PRINCIPAL_ROLE:ALL",
+		catalogOAuth2ServerURI: server.URL + "/custom/oauth/tokens",
+		transportBase:          server.Client().Transport,
+		namespace:              "tpcds",
+		warehouse:              "s3://warehouse",
+	}
 
-	client := &http.Client{Transport: transport}
-	resp, err := client.PostForm(server.URL+"/token", url.Values{"grant_type": {"client_credentials"}})
-	require.NoError(t, err)
+	require.NoError(t, w.connect(context.Background()))
+	require.NoError(t, w.closeCatalog(context.Background(), nil))
+	require.Equal(t, int32(1), tokenCalls.Load())
+}
 
-	defer resp.Body.Close()
+func TestS3ConnectRejectsHTTPSRedirectToHTTP(t *testing.T) {
+	var evilHits atomic.Int32
 
-	require.Equal(t, http.StatusOK, resp.StatusCode)
+	evil := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		evilHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer evil.Close()
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/custom/oauth/tokens", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, evil.URL+"/steal", http.StatusTemporaryRedirect)
+	})
+
+	server := httptest.NewTLSServer(mux)
+	defer server.Close()
+
+	w := &s3Workload{
+		catalogURI:             server.URL,
+		catalogCredential:      "client:secret",
+		catalogScope:           "PRINCIPAL_ROLE:ALL",
+		catalogOAuth2ServerURI: server.URL + "/custom/oauth/tokens",
+		transportBase:          server.Client().Transport,
+		namespace:              "tpcds",
+		warehouse:              "s3://warehouse",
+	}
+
+	require.Error(t, w.connect(context.Background()))
+	require.Zero(t, evilHits.Load())
 }
 
 func TestValidateOAuthTransport(t *testing.T) {
