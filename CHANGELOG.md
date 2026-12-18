@@ -10,10 +10,16 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 
 ## [Unreleased]
 
+## [6.7.1] - 2026-12-18
+
 ### Added
 
 - `tpcds/s3` can authenticate to an Iceberg REST catalog with OAuth2 client credentials and select a separate catalog warehouse identifier, so it can load into catalogs such as Apache Polaris and Lakekeeper. Catalog credentials are masked in reports and probe output, and OAuth URLs require HTTPS outside loopback tests. ([#319](https://github.com/stroppy-io/stroppy/pull/319))
 - `tpcds/s3` accepts `s3a://` warehouse locations and writes `s3a://` Iceberg paths so Impala 4.5.3 can scan loaded tables; Lakekeeper warehouses must enable `allow_alternative_protocols` for `s3a://` table locations. ([#320](https://github.com/stroppy-io/stroppy/pull/320))
+
+### Fixed
+
+- Concurrent durable-load finalization retries a duplicate index for a bounded window while the other process's schema change completes, reducing concurrent-resume failures with `index already exists` on CockroachDB or PostgreSQL; an index that stays invalid through the window still returns the original error. ([#314](https://github.com/stroppy-io/stroppy/pull/314))
 
 ## [6.7.0] - 2026-12-16
 
@@ -32,7 +38,6 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 
 ### Fixed
 
-- Concurrent durable-load finalization retries a duplicate index for a bounded window while the other process's schema change completes, reducing concurrent-resume failures with `index already exists` on CockroachDB or PostgreSQL; an index that stays invalid through the window still returns the original error. ([#314](https://github.com/stroppy-io/stroppy/pull/314))
 - TPC-H refresh functions run on Greenplum-family engines: `orders` and `lineitem` are created as heap tables there, so RF2 can delete old rows even when server storage defaults favor append-optimized tables; the other large tables stay append-optimized column-oriented. ([#310](https://github.com/stroppy-io/stroppy/pull/310))
 - PostgreSQL and MySQL stored-procedure workloads accept `--tx-isolation none` and `conn`, using the connection's configured default isolation without adding a client-side transaction. ([#307](https://github.com/stroppy-io/stroppy/pull/307))
 - TPC-DS full benchmark streams consume every query result before recording success, so timings include result production and late fetch errors stop the phase. ([#306](https://github.com/stroppy-io/stroppy/pull/306))
