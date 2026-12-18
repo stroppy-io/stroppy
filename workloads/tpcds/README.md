@@ -305,7 +305,7 @@ run does not drop them; remove tables through the catalog or a `tpcds/s3` reset.
 Load them first with the `tpcds/s3` workload, which writes typed Parquet through
 the S3 driver and commits Iceberg snapshots:
 
-Credentials are read from the AWS default chain (`AWS_ACCESS_KEY_ID`,
+S3 credentials are read from the AWS default chain (`AWS_ACCESS_KEY_ID`,
 `AWS_SECRET_ACCESS_KEY`, or a profile), not from workload flags:
 
 ```bash
@@ -318,6 +318,43 @@ AWS_ACCESS_KEY_ID=stroppy AWS_SECRET_ACCESS_KEY=stroppy-local-only \
   -D url='http://trino@localhost:8080?catalog=iceberg&schema=tpcds' \
   --scale-factor 0.01 --steps workload
 ```
+
+`--catalog-warehouse` selects the REST catalog warehouse identifier while
+`--warehouse` remains the table data location. When `--catalog-warehouse` is
+empty, the catalog receives `--warehouse`. `--catalog-credential`
+(`client_id:client_secret`), `--catalog-scope`, and
+`--catalog-oauth2-server-uri` enable OAuth2 client credentials; like other
+typed inputs they also read `CATALOG_CREDENTIAL`, `CATALOG_SCOPE`, and
+`CATALOG_OAUTH2_SERVER_URI` from the environment or the matching config keys.
+The credential is masked as `<redacted>` in reports and resolved probe output.
+With OAuth enabled, the catalog and token URLs must use HTTPS; plain HTTP is
+accepted only for loopback hosts (`localhost`, `127.0.0.1`, `::1`) in local
+tests. An Apache Polaris catalog, whose warehouse parameter is the catalog
+name, uses:
+
+```bash
+AWS_ACCESS_KEY_ID=stroppy AWS_SECRET_ACCESS_KEY=stroppy-local-only \
+./build/stroppy run tpcds/s3 \
+  --catalog-uri https://polaris:8181/api/catalog \
+  --catalog-warehouse quickstart_catalog \
+  --catalog-credential 'root:secret' \
+  --catalog-scope 'PRINCIPAL_ROLE:ALL' \
+  --warehouse s3://warehouse/lakehouse \
+  --s3-endpoint http://localhost:19000 --scale-factor 0.01
+```
+
+Trino needs the matching REST catalog settings in its catalog properties file:
+`iceberg.rest-catalog.uri` set to the catalog API base
+(`https://polaris:8181/api/catalog`), `iceberg.rest-catalog.security=OAUTH2`,
+`iceberg.rest-catalog.warehouse`, `iceberg.rest-catalog.oauth2.credential`,
+`iceberg.rest-catalog.oauth2.scope` (`PRINCIPAL_ROLE:ALL` for Polaris), and
+`iceberg.rest-catalog.oauth2.server-uri` when the token endpoint is not
+derived from the catalog URI. Impala uses the same catalog identifier and
+client credentials through `iceberg.catalog.tpcds_rest.warehouse`,
+`.credential`, and `.scope` in `hive-site.xml`; point
+`iceberg.catalog.tpcds_rest.uri` at the catalog API base as well. Impala 4.5.3
+bundles Iceberg 1.3.1, which derives the token endpoint from the catalog URI
+and has no `oauth2-server-uri` property.
 
 Impala 4.5.3 maps only `s3a://` paths to its S3 filesystem type; Iceberg
 metadata written with `s3://` file paths fails planning with a

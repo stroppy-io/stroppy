@@ -88,6 +88,32 @@ func TestSelectedAndResolvedProbe(t *testing.T) {
 	}
 }
 
+func TestResolvedProbeMasksSecretParameters(t *testing.T) {
+	t.Setenv("CATALOG_CREDENTIAL", "client:secret")
+
+	command := NewCommand(bench.RegisteredCatalog())
+
+	var output bytes.Buffer
+
+	command.SetOut(&output)
+	command.SetArgs([]string{"tpcds/s3", "--resolved", "-d", "noop", "-o", "json"})
+
+	if err := command.Execute(); err != nil {
+		t.Fatal(err)
+	}
+
+	if strings.Contains(output.String(), "client:secret") {
+		t.Fatalf("resolved probe leaked secret: %s", output.String())
+	}
+
+	catalog := decodeCatalog(t, output.Bytes())
+	workload := catalog.Workloads[0]
+
+	if got := workload.Values["catalog-credential"].Value; got != "<redacted>" {
+		t.Fatalf("catalog-credential = %#v, want <redacted>", got)
+	}
+}
+
 func TestProbeExposesNamedGraphsWithoutRunningActions(t *testing.T) {
 	for _, args := range [][]string{
 		{"tpch/tx", "-o", "json"},

@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
+	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
@@ -37,11 +39,16 @@ var (
 )
 
 type s3Workload struct {
-	catalogURI string
-	warehouse  string
-	namespace  string
-	endpoint   string
-	region     string
+	catalogURI             string
+	catalogWarehouse       string
+	catalogCredential      string
+	catalogScope           string
+	catalogOAuth2ServerURI string
+	transportBase          http.RoundTripper
+	warehouse              string
+	namespace              string
+	endpoint               string
+	region                 string
 
 	scaleFactor float64
 	workers     int
@@ -98,6 +105,14 @@ func defineS3(d *bench.Def) (err error) {
 	}()
 
 	w.catalogURI, _ = d.Param.String("catalog-uri", "http://localhost:8181", "Iceberg REST catalog URL.")
+	w.catalogWarehouse, _ = d.Param.String("catalog-warehouse", "",
+		"Iceberg REST catalog warehouse identifier; empty uses the warehouse location.")
+	w.catalogCredential, _ = d.Param.String("catalog-credential", "",
+		"Iceberg REST OAuth2 credential as client_id:client_secret.", bench.Secret())
+	w.catalogScope, _ = d.Param.String("catalog-scope", "",
+		"Iceberg REST OAuth2 scope; empty uses the iceberg-go default.")
+	w.catalogOAuth2ServerURI, _ = d.Param.String("catalog-oauth2-server-uri", "",
+		"Iceberg REST OAuth2 token endpoint override.")
 	w.warehouse, _ = d.Param.String("warehouse", "s3://warehouse", "S3 warehouse location; the bucket must exist.")
 	w.namespace, _ = d.Param.String("namespace", "tpcds", "Iceberg namespace to create and load tables into.")
 	w.endpoint, _ = d.Param.String("s3-endpoint", "", "S3 endpoint override; empty uses AWS S3.")
@@ -129,6 +144,16 @@ func defineS3(d *bench.Def) (err error) {
 	}
 
 	if err := validateS3LoadTargets(w.catalogURI, w.warehouse, w.namespace, w.endpoint); err != nil {
+		return err
+	}
+
+	if w.catalogOAuth2ServerURI != "" {
+		if err := validateHTTPURL(w.catalogOAuth2ServerURI, "catalog-oauth2-server-uri"); err != nil {
+			return err
+		}
+	}
+
+	if err := validateOAuthTransport(w.catalogURI, w.catalogOAuth2ServerURI, w.catalogCredential); err != nil {
 		return err
 	}
 
@@ -380,6 +405,199 @@ func validateHTTPURL(raw, name string) error {
 	return nil
 }
 
+func validateOAuthTransport(catalogURI, authURI, credential string) error {
+	if credential == "" {
+		return nil
+	}
+
+	if err := requireSecureOAuthURL(catalogURI, "catalog-uri"); err != nil {
+		return err
+	}
+
+	if authURI != "" {
+		if err := requireSecureOAuthURL(authURI, "catalog-oauth2-server-uri"); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func requireSecureOAuthURL(raw, name string) error {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("%w: %s must be an HTTP or HTTPS URL", errS3Configuration, name)
+	}
+
+	if parsed.Scheme == "https" || isLoopbackHost(parsed.Hostname()) {
+		return nil
+	}
+
+	return fmt.Errorf("%w: %s must use https when catalog-credential is set "+
+		"(plain http is allowed only for loopback hosts)", errS3Configuration, name)
+}
+
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+
+	ip := net.ParseIP(host)
+
+	return ip != nil && ip.IsLoopback()
+}
+
+// oauthOriginTransport keeps bearer tokens and configured header.* defaults
+// from following redirects or discovered endpoints to another origin.
+type oauthOriginTransport struct {
+	base          http.RoundTripper
+	catalogOrigin string
+	authOrigin    string
+	authPath      string
+}
+
+func newOAuthOriginTransportWithBase(
+	base http.RoundTripper, catalogURI, authURI string,
+) (http.RoundTripper, error) {
+	catalogOrigin, err := urlOrigin(catalogURI)
+	if err != nil {
+		return nil, err
+	}
+
+	authOrigin, authPath := catalogOrigin, ""
+
+	if authURI != "" {
+		parsed, err := url.Parse(authURI)
+		if err != nil {
+			return nil, err
+		}
+
+		authOrigin, err = urlOrigin(authURI)
+		if err != nil {
+			return nil, err
+		}
+
+		authPath = parsed.Path
+	}
+
+	return &oauthOriginTransport{
+		base: base, catalogOrigin: catalogOrigin, authOrigin: authOrigin, authPath: authPath,
+	}, nil
+}
+
+func (t *oauthOriginTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Scheme != "https" && !isLoopbackHost(req.URL.Hostname()) {
+		return nil, fmt.Errorf("%w: refusing OAuth request to non-HTTPS host %s",
+			errS3Configuration, req.URL.Host)
+	}
+
+	origin, err := urlOrigin(req.URL.String())
+	if err != nil {
+		return nil, err
+	}
+
+	if !t.allows(req, origin) {
+		return nil, fmt.Errorf("%w: refusing OAuth request to unexpected origin %s",
+			errS3Configuration, origin)
+	}
+
+	resp, err := t.base.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := rejectCrossOriginRedirect(req, resp); err != nil {
+		resp.Body.Close()
+
+		return nil, err
+	}
+
+	return resp, nil
+}
+
+func (t *oauthOriginTransport) allows(req *http.Request, origin string) bool {
+	if t.authOrigin == t.catalogOrigin {
+		return origin == t.catalogOrigin
+	}
+
+	if isOAuthTokenRequest(req) {
+		return origin == t.authOrigin && sameOAuthPath(req.URL.Path, t.authPath)
+	}
+
+	return origin == t.catalogOrigin
+}
+
+func isOAuthTokenRequest(req *http.Request) bool {
+	if req.Method != http.MethodPost {
+		return false
+	}
+
+	return strings.HasPrefix(strings.ToLower(req.Header.Get("Content-Type")), "application/x-www-form-urlencoded")
+}
+
+func sameOAuthPath(path, expected string) bool {
+	return strings.TrimSuffix(path, "/") == strings.TrimSuffix(expected, "/")
+}
+
+func rejectCrossOriginRedirect(req *http.Request, resp *http.Response) error {
+	if resp.StatusCode < http.StatusMultipleChoices || resp.StatusCode >= http.StatusBadRequest {
+		return nil
+	}
+
+	location := resp.Header.Get("Location")
+	if location == "" {
+		return nil
+	}
+
+	target, err := req.URL.Parse(location)
+	if err != nil {
+		return fmt.Errorf("%w: invalid OAuth redirect location %q: %w", errS3Configuration, location, err)
+	}
+
+	targetOrigin, err := urlOrigin(target.String())
+	if err != nil {
+		return err
+	}
+
+	sourceOrigin, err := urlOrigin(req.URL.String())
+	if err != nil {
+		return err
+	}
+
+	if targetOrigin != sourceOrigin {
+		return fmt.Errorf("%w: refusing cross-origin OAuth redirect from %s to %s",
+			errS3Configuration, sourceOrigin, targetOrigin)
+	}
+
+	return nil
+}
+
+func urlOrigin(raw string) (string, error) {
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return "", fmt.Errorf("%w: invalid OAuth URL %q", errS3Configuration, raw)
+	}
+
+	scheme := strings.ToLower(parsed.Scheme)
+	host := strings.ToLower(parsed.Hostname())
+
+	port := parsed.Port()
+	if port == "" {
+		switch scheme {
+		case "https":
+			port = "443"
+		case "http":
+			port = "80"
+		}
+	}
+
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+
+	return scheme + "://" + host + ":" + port, nil
+}
+
 // redactURL removes credentials and request metadata before report storage.
 func redactURL(raw string) string {
 	parsed, err := url.Parse(raw)
@@ -394,8 +612,9 @@ func redactURL(raw string) string {
 	return parsed.String()
 }
 
-// properties carries non-secret S3 options; credentials come from the default
-// AWS credential chain (environment or profile), never from workload parameters.
+// properties carries non-secret S3 options; S3 credentials come from the
+// default AWS credential chain (environment or profile), never from workload
+// parameters.
 func (w *s3Workload) properties() iceberg.Properties {
 	props := iceberg.Properties{}
 	if w.endpoint != "" {
@@ -409,13 +628,57 @@ func (w *s3Workload) properties() iceberg.Properties {
 	return props
 }
 
+func (w *s3Workload) catalogWarehouseName() string {
+	if w.catalogWarehouse != "" {
+		return w.catalogWarehouse
+	}
+
+	return w.warehouse
+}
+
 func (w *s3Workload) connect(ctx context.Context) error {
 	if w.catalog != nil {
 		return nil
 	}
 
-	cat, err := rest.NewCatalog(ctx, w.namespace, w.catalogURI,
-		rest.WithWarehouseLocation(w.warehouse), rest.WithAdditionalProps(map[string]string(w.properties())))
+	catalogProps := w.properties()
+	if w.catalogScope != "" {
+		catalogProps["scope"] = w.catalogScope
+	}
+
+	opts := []rest.Option{
+		rest.WithWarehouseLocation(w.catalogWarehouseName()),
+		rest.WithAdditionalProps(catalogProps),
+	}
+
+	if w.catalogCredential != "" {
+		base := w.transportBase
+		if base == nil {
+			base = http.DefaultTransport
+		}
+
+		transport, err := newOAuthOriginTransportWithBase(base, w.catalogURI, w.catalogOAuth2ServerURI)
+		if err != nil {
+			return err
+		}
+
+		opts = append(opts, rest.WithCredential(w.catalogCredential), rest.WithCustomTransport(transport))
+	}
+
+	if w.catalogScope != "" {
+		opts = append(opts, rest.WithScope(w.catalogScope))
+	}
+
+	if w.catalogOAuth2ServerURI != "" {
+		authURI, err := url.Parse(w.catalogOAuth2ServerURI)
+		if err != nil {
+			return err
+		}
+
+		opts = append(opts, rest.WithAuthURI(authURI))
+	}
+
+	cat, err := rest.NewCatalog(ctx, w.namespace, w.catalogURI, opts...)
 	if err != nil {
 		return err
 	}
@@ -497,19 +760,32 @@ func (w *s3Workload) provisionTable(ctx context.Context, schema s3TableSchema) (
 	tbl, err := w.catalog.CreateTable(ctx, identifier, icebergSchema,
 		catalog.WithLocation(w.tableLocation(schema.name)),
 		catalog.WithProperties(iceberg.Properties{"format-version": "2"}))
-	if err != nil {
+	if err != nil && !w.reset && errors.Is(err, catalog.ErrTableAlreadyExists) {
 		// Without reset, reuse tables an earlier run or tpcds/s3 created
 		// instead of failing because create_tables was not selected.
-		if !w.reset && errors.Is(err, catalog.ErrTableAlreadyExists) {
-			tbl, err = w.catalog.LoadTable(ctx, identifier)
-		}
+		tbl, err = w.reuseTable(ctx, identifier, schema.name)
+	}
 
-		if err != nil {
-			return s3TableEntry{}, fmt.Errorf("create %s: %w", schema.name, err)
-		}
+	if err != nil {
+		return s3TableEntry{}, fmt.Errorf("create %s: %w", schema.name, err)
 	}
 
 	return s3TableEntry{schema: schema, iceberg: icebergSchema, tbl: tbl}, nil
+}
+
+func (w *s3Workload) reuseTable(
+	ctx context.Context, identifier table.Identifier, name string,
+) (*table.Table, error) {
+	tbl, err := w.catalog.LoadTable(ctx, identifier)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := w.validateTableLocation(name, tbl.Location()); err != nil {
+		return nil, err
+	}
+
+	return tbl, nil
 }
 
 // resetTable drops the catalog table and purges only a prefix the catalog
@@ -518,23 +794,24 @@ func (w *s3Workload) provisionTable(ctx context.Context, schema s3TableSchema) (
 func (w *s3Workload) resetTable(ctx context.Context, identifier table.Identifier, name string) error {
 	location := w.dataLocation(name)
 
-	err := w.catalog.DropTable(ctx, identifier)
-	if err == nil {
-		// Impala reads the table as a Hive external directory, so uncommitted
-		// or previous-run Parquet files must not survive a reset.
-		if purgeErr := purgeDataPrefix(ctx, w.properties(), location); purgeErr != nil {
-			// The catalog table is already dropped, so a later run cannot prove
-			// ownership of the remaining data. The operator must remove it
-			// explicitly before retrying.
-			return fmt.Errorf("reset %s data: %w (catalog table %s.%s was dropped; remove %s manually before retrying)",
-				name, purgeErr, w.namespace, name, location)
-		}
-
-		return nil
+	tbl, err := w.catalog.LoadTable(ctx, identifier)
+	if err != nil && !errors.Is(err, catalog.ErrNoSuchTable) {
+		return fmt.Errorf("load %s: %w", name, err)
 	}
 
-	if !errors.Is(err, catalog.ErrNoSuchTable) {
-		return fmt.Errorf("drop %s: %w", name, err)
+	if err == nil {
+		if err := w.validateTableLocation(name, tbl.Location()); err != nil {
+			return err
+		}
+
+		dropped, err := w.dropResetTable(ctx, identifier, name, location)
+		if err != nil {
+			return err
+		}
+
+		if dropped {
+			return nil
+		}
 	}
 
 	empty, err := prefixEmpty(ctx, w.properties(), location)
@@ -546,6 +823,43 @@ func (w *s3Workload) resetTable(ctx context.Context, identifier table.Identifier
 		return fmt.Errorf("%w: %s data exists but the catalog has no table %s.%s owning it; "+
 			"after a partial reset, remove %s with an S3 client before retrying",
 			errS3Configuration, name, w.namespace, name, location)
+	}
+
+	return nil
+}
+
+func (w *s3Workload) dropResetTable(
+	ctx context.Context, identifier table.Identifier, name, location string,
+) (bool, error) {
+	err := w.catalog.DropTable(ctx, identifier)
+	if err != nil {
+		if errors.Is(err, catalog.ErrNoSuchTable) {
+			return false, nil
+		}
+
+		return false, fmt.Errorf("drop %s: %w", name, err)
+	}
+
+	// Impala reads the table as a Hive external directory, so uncommitted
+	// or previous-run Parquet files must not survive a reset.
+	if purgeErr := purgeDataPrefix(ctx, w.properties(), location); purgeErr != nil {
+		// The catalog table is already dropped, so a later run cannot prove
+		// ownership of the remaining data. The operator must remove it
+		// explicitly before retrying.
+		return false, fmt.Errorf("reset %s data: %w (catalog table %s.%s was dropped; remove %s manually before retrying)",
+			name, purgeErr, w.namespace, name, location)
+	}
+
+	return true, nil
+}
+
+func (w *s3Workload) validateTableLocation(name, location string) error {
+	expected := strings.TrimRight(w.tableLocation(name), "/")
+	actual := strings.TrimRight(location, "/")
+
+	if actual != expected {
+		return fmt.Errorf("%w: catalog table %s.%s is at %s, not %s; refusing to reuse or reset it",
+			errS3Configuration, w.namespace, name, location, expected)
 	}
 
 	return nil
