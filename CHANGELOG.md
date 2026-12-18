@@ -13,6 +13,7 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 ### Added
 
 - `tpcds/s3` can authenticate to an Iceberg REST catalog with OAuth2 client credentials and select a separate catalog warehouse identifier, so it can load into catalogs such as Apache Polaris and Lakekeeper. Catalog credentials are masked in reports and probe output, and OAuth URLs require HTTPS outside loopback tests. ([#319](https://github.com/stroppy-io/stroppy/pull/319))
+- `tpcds/s3` accepts `s3a://` warehouse locations and writes `s3a://` Iceberg paths so Impala 4.5.3 can scan loaded tables; Lakekeeper warehouses must enable `allow_alternative_protocols` for `s3a://` table locations. ([#320](https://github.com/stroppy-io/stroppy/pull/320))
 
 ## [6.7.0] - 2026-12-16
 

@@ -508,9 +508,11 @@ func TestLoadContributionSumsTableStats(t *testing.T) {
 }
 
 func TestValidateS3LoadTargetsRejectsUnsafeValues(t *testing.T) {
-	err := validateS3LoadTargets("http://localhost:8181", "s3://warehouse", "tpcds", "http://localhost:19000")
-	if err != nil {
-		t.Fatalf("valid targets rejected: %v", err)
+	for _, warehouse := range []string{"s3://warehouse", "s3a://warehouse"} {
+		err := validateS3LoadTargets("http://localhost:8181", warehouse, "tpcds", "http://localhost:19000")
+		if err != nil {
+			t.Fatalf("valid targets rejected: %v", err)
+		}
 	}
 
 	cases := []struct {
@@ -518,6 +520,7 @@ func TestValidateS3LoadTargetsRejectsUnsafeValues(t *testing.T) {
 	}{
 		{"http://localhost:8181", "/tmp/warehouse", "tpcds", ""},
 		{"http://localhost:8181", "s3://", "tpcds", ""},
+		{"http://localhost:8181", "s3n://warehouse", "tpcds", ""},
 		{"http://localhost:8181", "s3://warehouse", "../escape", ""},
 		{"http://localhost:8181", "s3://warehouse", "tpcds", "ftp://localhost"},
 		{"localhost:8181", "s3://warehouse", "tpcds", ""},

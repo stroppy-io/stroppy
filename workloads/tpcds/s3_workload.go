@@ -377,10 +377,10 @@ func validateS3LoadTargets(catalogURI, warehouse, namespace, endpoint string) er
 	}
 
 	parsed, err := url.Parse(warehouse)
-	if err != nil || parsed.Scheme != "s3" || parsed.Host == "" ||
+	if err != nil || (parsed.Scheme != "s3" && parsed.Scheme != "s3a") || parsed.Host == "" ||
 		parsed.ForceQuery || parsed.RawQuery != "" || parsed.Fragment != "" ||
 		parsed.User != nil || strings.ContainsAny(warehouse, "?#") {
-		return fmt.Errorf("%w: warehouse must be s3://bucket/prefix", errS3Configuration)
+		return fmt.Errorf("%w: warehouse must be s3:// or s3a://bucket/prefix", errS3Configuration)
 	}
 
 	if namespace == "" || !namespaceRE.MatchString(namespace) {
