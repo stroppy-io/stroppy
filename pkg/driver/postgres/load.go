@@ -105,9 +105,13 @@ func (d *Driver) FinalizeLoadDDL(ctx context.Context, query string) error {
 func (d *Driver) reconcileLoadDDL(
 	ctx context.Context, kind, table, name string, columns []string, original error,
 ) error {
+	// CockroachDB exposes a concurrently created index as invalid until its
+	// schema-change job finishes; measured 200–300 ms under a 0.5-CPU server.
+	// The bounded window lets the duplicate caller converge without accepting
+	// an unverified index.
 	const (
-		attempts = 5
-		delay    = 50 * time.Millisecond
+		attempts = 20
+		delay    = 100 * time.Millisecond
 	)
 	for attempt := range attempts {
 		var (
@@ -124,8 +128,7 @@ func (d *Driver) reconcileLoadDDL(
 			return nil
 		}
 
-		backendError, duplicate := errors.AsType[*pgconn.PgError](original)
-		if !duplicate || backendError.Code != "42P07" || attempt == attempts-1 {
+		if !duplicateLoadDDL(original) || attempt == attempts-1 {
 			break
 		}
 
@@ -140,6 +143,18 @@ func (d *Driver) reconcileLoadDDL(
 	}
 
 	return original
+}
+
+// duplicateLoadDDL recognizes the two catalog collisions a concurrent
+// idempotent finalization can hit: CRDB's duplicate index object and
+// PostgreSQL's duplicate pg_class name.
+func duplicateLoadDDL(err error) bool {
+	backendError, duplicate := errors.AsType[*pgconn.PgError](err)
+	if !duplicate {
+		return false
+	}
+
+	return backendError.Code == "42P07" || backendError.Code == "23505"
 }
 
 func (d *Driver) loadIndexExists(ctx context.Context, table, name string, columns []string) (bool, error) {
