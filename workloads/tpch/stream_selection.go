@@ -17,7 +17,7 @@ var (
 	errStreamSeed     = errors.New("query-seed plus stream ID must be less than 2147483647")
 	errStreamQuery    = errors.New("TPC-H generated stream needs all 22 query bodies")
 	errStreamDriver   = errors.New("TPC-H generated streams require retained sessions: " +
-		"use postgres, crdb, yugabyte, mysql or tidb")
+		"use postgres, crdb, yugabyte, mysql, tidb, trino or impala")
 )
 
 type streamSelection struct {
@@ -119,6 +119,17 @@ func (s streamSelection) validate(settings bench.RunSettings) error {
 }
 
 func streamDriverSupported(kind bench.DriverTypeName) bool {
+	switch kind {
+	case bench.DriverPostgres, bench.DriverCRDB, bench.DriverYugabyte,
+		bench.DriverMySQL, bench.DriverTiDB, bench.DriverRecording,
+		bench.DriverTrino, bench.DriverImpala:
+		return true
+	default:
+		return false
+	}
+}
+
+func refreshDriverSupported(kind bench.DriverTypeName) bool {
 	switch kind {
 	case bench.DriverPostgres, bench.DriverCRDB, bench.DriverYugabyte,
 		bench.DriverMySQL, bench.DriverTiDB, bench.DriverRecording:

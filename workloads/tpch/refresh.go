@@ -54,7 +54,7 @@ func (w *workload) configureRefresh(d *bench.Def, selection streamSelection) err
 		return nil
 	}
 
-	if !streamDriverSupported(w.driverType) || w.useUnlogged {
+	if !refreshDriverSupported(w.driverType) || w.useUnlogged {
 		return errRefreshDriver
 	}
 

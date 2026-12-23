@@ -1,0 +1,487 @@
+package icebergs3
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"time"
+
+	"github.com/apache/arrow-go/v18/arrow"
+	"github.com/apache/iceberg-go"
+	"github.com/apache/iceberg-go/catalog"
+	"github.com/apache/iceberg-go/catalog/rest"
+	iceio "github.com/apache/iceberg-go/io"
+	"github.com/apache/iceberg-go/table"
+
+	"github.com/stroppy-io/stroppy/v6/pkg/driver/s3"
+	"github.com/stroppy-io/stroppy/v6/pkg/gen"
+)
+
+// attemptCleanupTimeout bounds the detached cleanup of an uncommitted upload,
+// where the parent context is already canceled.
+const (
+	attemptCleanupTimeout = 30 * time.Second
+	retryBaseDelay        = 250 * time.Millisecond
+	retryMaxDelay         = 2 * time.Second
+	retryMaxShift         = 3
+)
+
+// PurgeAttempt removes only this attempt's uploaded files. The data directory
+// can hold committed files from earlier runs, so a failed insert or append
+// must not delete them.
+func PurgeAttempt(ctx context.Context, props iceberg.Properties, paths []string) error {
+	if len(paths) == 0 {
+		return nil
+	}
+
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), attemptCleanupTimeout)
+	defer cancel()
+
+	storage, err := iceio.LoadFS(cleanupCtx, props, paths[0])
+	if err != nil {
+		return err
+	}
+
+	if closer, ok := storage.(io.Closer); ok {
+		defer closer.Close()
+	}
+
+	var cleanupErr error
+
+	for _, path := range paths {
+		if err := storage.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("remove %s: %w", path, err))
+		}
+	}
+
+	return cleanupErr
+}
+
+// PrefixEmpty reports whether the location holds no objects. A reset may reuse
+// an empty prefix without catalog ownership, but must not delete files another
+// catalog sharing the warehouse may own.
+func PrefixEmpty(ctx context.Context, props iceberg.Properties, location string) (bool, error) {
+	storage, err := iceio.LoadFS(ctx, props, location)
+	if err != nil {
+		return false, err
+	}
+
+	if closer, ok := storage.(io.Closer); ok {
+		defer closer.Close()
+	}
+
+	listable, ok := storage.(iceio.ListableIO)
+	if !ok {
+		return false, fmt.Errorf("%w: storage cannot list %s", ErrConfiguration, location)
+	}
+
+	empty := true
+
+	err = listable.WalkDir(location, func(_ string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			if errors.Is(walkErr, fs.ErrNotExist) {
+				return fs.SkipAll
+			}
+
+			return walkErr
+		}
+
+		if !entry.IsDir() {
+			empty = false
+
+			return fs.SkipAll
+		}
+
+		return nil
+	})
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return false, err
+	}
+
+	return empty, nil
+}
+
+// PurgeDataPrefix removes Parquet files left by an earlier load. Regenerated
+// data must never mix with stale files because Impala scans this directory.
+func PurgeDataPrefix(ctx context.Context, props iceberg.Properties, location string) error {
+	storage, err := iceio.LoadFS(ctx, props, location)
+	if err != nil {
+		return err
+	}
+
+	if closer, ok := storage.(io.Closer); ok {
+		defer closer.Close()
+	}
+
+	if remover, ok := storage.(iceio.RemoveAllIO); ok {
+		if err := remover.RemoveAll(location); err != nil {
+			return fmt.Errorf("remove %s: %w", location, err)
+		}
+
+		return nil
+	}
+
+	listable, ok := storage.(iceio.ListableIO)
+	if !ok {
+		return fmt.Errorf("%w: storage cannot list %s", ErrConfiguration, location)
+	}
+
+	var paths []string
+
+	err = listable.WalkDir(location, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			if errors.Is(walkErr, fs.ErrNotExist) {
+				return fs.SkipDir
+			}
+
+			return walkErr
+		}
+
+		if !entry.IsDir() {
+			paths = append(paths, path)
+		}
+
+		return nil
+	})
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("walk %s: %w", location, err)
+	}
+
+	if len(paths) == 0 {
+		return nil
+	}
+
+	bulk, ok := storage.(iceio.BulkRemovableIO)
+	if !ok {
+		return fmt.Errorf("%w: storage cannot delete files in %s", ErrConfiguration, location)
+	}
+
+	if _, err := bulk.DeleteFiles(ctx, paths); err != nil {
+		return fmt.Errorf("delete %s: %w", location, err)
+	}
+
+	return nil
+}
+
+// ResetTable drops the catalog table and purges only a prefix the catalog
+// owned. Without a catalog table, a non-empty prefix may belong to another
+// catalog sharing the warehouse, so a reset refuses to delete it.
+func (c *Config) ResetTable(ctx context.Context, cat *rest.Catalog, name string) error {
+	location := c.DataLocation(name)
+	identifier := table.Identifier{c.Namespace, name}
+
+	tbl, err := cat.LoadTable(ctx, identifier)
+	if err != nil && !errors.Is(err, catalog.ErrNoSuchTable) {
+		return fmt.Errorf("load %s: %w", name, err)
+	}
+
+	if err == nil {
+		if err := c.ValidateTableLocation(name, tbl.Location()); err != nil {
+			return err
+		}
+
+		dropped, err := c.dropResetTable(ctx, cat, identifier, name, location)
+		if err != nil {
+			return err
+		}
+
+		if dropped {
+			return nil
+		}
+	}
+
+	empty, err := PrefixEmpty(ctx, c.Properties(), location)
+	if err != nil {
+		return fmt.Errorf("inspect %s data: %w", name, err)
+	}
+
+	if !empty {
+		return fmt.Errorf("%w: %s data exists but the catalog has no table %s.%s owning it; "+
+			"after a partial reset, remove %s with an S3 client before retrying",
+			ErrConfiguration, name, c.Namespace, name, location)
+	}
+
+	return nil
+}
+
+func (c *Config) dropResetTable(
+	ctx context.Context, cat *rest.Catalog, identifier table.Identifier, name, location string,
+) (bool, error) {
+	err := cat.DropTable(ctx, identifier)
+	if err != nil {
+		if errors.Is(err, catalog.ErrNoSuchTable) {
+			return false, nil
+		}
+
+		return false, fmt.Errorf("drop %s: %w", name, err)
+	}
+
+	// Impala reads the table as a Hive external directory, so uncommitted
+	// or previous-run Parquet files must not survive a reset.
+	if purgeErr := PurgeDataPrefix(ctx, c.Properties(), location); purgeErr != nil {
+		// The catalog table is already dropped, so a later run cannot prove
+		// ownership of the remaining data. The operator must remove it
+		// explicitly before retrying.
+		return false, fmt.Errorf("reset %s data: %w (catalog table %s.%s was dropped; remove %s manually before retrying)",
+			name, purgeErr, c.Namespace, name, location)
+	}
+
+	return true, nil
+}
+
+// ProvisionTable creates the table at its deterministic location, resetting or
+// reusing an existing catalog table as requested.
+func (c *Config) ProvisionTable(
+	ctx context.Context, cat *rest.Catalog, schema Schema, reset bool,
+) (Table, error) {
+	identifier := table.Identifier{c.Namespace, schema.Name}
+
+	if reset {
+		if err := c.ResetTable(ctx, cat, schema.Name); err != nil {
+			return Table{}, err
+		}
+	}
+
+	icebergSchema, err := table.ArrowSchemaToIcebergWithFreshIDs(schema.ArrowSchema(), false)
+	if err != nil {
+		return Table{}, fmt.Errorf("convert %s schema: %w", schema.Name, err)
+	}
+
+	tbl, err := cat.CreateTable(ctx, identifier, icebergSchema,
+		catalog.WithLocation(c.TableLocation(schema.Name)),
+		catalog.WithProperties(iceberg.Properties{"format-version": "2"}))
+	if err != nil && !reset && errors.Is(err, catalog.ErrTableAlreadyExists) {
+		// Without reset, reuse tables an earlier run created instead of
+		// failing because create_tables was not selected.
+		tbl, err = c.ReuseTable(ctx, cat, schema.Name)
+	}
+
+	if err != nil {
+		return Table{}, fmt.Errorf("create %s: %w", schema.Name, err)
+	}
+
+	return Table{Schema: schema, Iceberg: icebergSchema, Tbl: tbl}, nil
+}
+
+// ReuseTable loads an existing catalog table after verifying its location.
+func (c *Config) ReuseTable(ctx context.Context, cat *rest.Catalog, name string) (*table.Table, error) {
+	tbl, err := cat.LoadTable(ctx, table.Identifier{c.Namespace, name})
+	if err != nil {
+		return nil, err
+	}
+
+	if err := c.ValidateTableLocation(name, tbl.Location()); err != nil {
+		return nil, err
+	}
+
+	return tbl, nil
+}
+
+// VerifyTable refreshes the committed snapshot and scans every row.
+func (c *Config) VerifyTable(ctx context.Context, entry *Table) (int64, error) {
+	if entry == nil || entry.Tbl == nil {
+		return 0, fmt.Errorf("%w: no tables loaded; include create_tables and load_data", ErrConfiguration)
+	}
+
+	if err := entry.Tbl.Refresh(ctx); err != nil {
+		return 0, fmt.Errorf("refresh %s: %w", entry.Schema.Name, err)
+	}
+
+	scan := entry.Tbl.Scan(table.WithMaxConcurrency(1))
+
+	_, records, err := scan.ToArrowRecords(ctx)
+	if err != nil {
+		scan.Close()
+
+		return 0, fmt.Errorf("scan %s: %w", entry.Schema.Name, err)
+	}
+
+	var rows int64
+
+	for record, readErr := range records {
+		if readErr != nil {
+			scan.Close()
+
+			return 0, fmt.Errorf("read %s: %w", entry.Schema.Name, readErr)
+		}
+
+		rows += record.NumRows()
+		record.Release()
+	}
+
+	scan.Close()
+
+	if rows == 0 {
+		return 0, fmt.Errorf("%w: table %s is empty", ErrConfiguration, entry.Schema.Name)
+	}
+
+	return rows, nil
+}
+
+type loadStage string
+
+const (
+	loadStageInsert  loadStage = "insert"
+	loadStageAppend  loadStage = "append"
+	loadStageCatalog loadStage = "commit"
+)
+
+// tableLoadError marks the phase that failed so retries never purge objects a
+// catalog commit may already reference.
+type tableLoadError struct {
+	stage loadStage
+	err   error
+}
+
+func (e *tableLoadError) Error() string { return e.err.Error() }
+func (e *tableLoadError) Unwrap() error { return e.err }
+
+// LoadOptions configures one table load attempt loop.
+type LoadOptions struct {
+	Workers  int
+	FileRows int
+	Retries  int
+	Reset    bool
+	Source   func() (gen.BatchSource, error)
+	Convert  func(*arrow.Schema) s3.RowConverter
+	OnRetry  func(attempt int, table string)
+}
+
+// LoadTable writes one generated table into Parquet files and commits them as
+// a new Iceberg snapshot, retrying transient S3 insert failures when reset is
+// enabled. The entry's Tbl is updated after a successful commit.
+func (c *Config) LoadTable(
+	ctx context.Context, entry *Table, opts LoadOptions,
+) (*s3.InsertResult, error) {
+	location := c.DataLocation(entry.Schema.Name)
+	attempts := opts.Retries + 1
+
+	for attempt := range attempts {
+		if attempt > 0 {
+			if err := c.prepareRetry(ctx, entry.Schema.Name, location, attempt, opts); err != nil {
+				return nil, err
+			}
+		}
+
+		result, err := c.tryLoadTable(ctx, entry, location, opts)
+		if err == nil {
+			return result, nil
+		}
+
+		stageErr := &tableLoadError{}
+		if !errors.As(err, &stageErr) {
+			return nil, err
+		}
+
+		if stageErr.stage == loadStageCatalog {
+			// The commit may have succeeded; its files must not be purged.
+			return nil, err
+		}
+
+		if purgeErr := PurgeAttempt(ctx, c.Properties(), resultPaths(result)); purgeErr != nil {
+			return nil, errors.Join(err, purgeErr)
+		}
+
+		if opts.Reset && stageErr.stage == loadStageInsert && attempt+1 < attempts && s3.IsTransient(stageErr.err) {
+			continue
+		}
+
+		return nil, err
+	}
+
+	return nil, fmt.Errorf("%w: table load attempts exhausted", ErrConfiguration)
+}
+
+func resultPaths(result *s3.InsertResult) []string {
+	if result == nil {
+		return nil
+	}
+
+	return result.Paths
+}
+
+func (c *Config) prepareRetry(
+	ctx context.Context, name, location string, attempt int, opts LoadOptions,
+) error {
+	if !opts.Reset {
+		return fmt.Errorf("%w: retrying %s would require purging existing data",
+			ErrConfiguration, name)
+	}
+
+	if err := PurgeDataPrefix(ctx, c.Properties(), location); err != nil {
+		return fmt.Errorf("cleanup %s: %w", name, err)
+	}
+
+	if err := sleepContext(ctx, retryDelay(attempt)); err != nil {
+		return err
+	}
+
+	if opts.OnRetry != nil {
+		opts.OnRetry(attempt, name)
+	}
+
+	return nil
+}
+
+func (c *Config) tryLoadTable(
+	ctx context.Context, entry *Table, location string, opts LoadOptions,
+) (*s3.InsertResult, error) {
+	schema := entry.Schema.ArrowSchema()
+
+	source, err := opts.Source()
+	if err != nil {
+		return nil, err
+	}
+
+	var convert s3.RowConverter
+	if opts.Convert != nil {
+		convert = opts.Convert(schema)
+	}
+
+	result, err := s3.InsertTyped(ctx, c.Properties(), location, schema, source,
+		s3.InsertOptions{Workers: opts.Workers, FileRows: opts.FileRows, Convert: convert})
+	if err != nil {
+		return result, &tableLoadError{
+			stage: loadStageInsert, err: fmt.Errorf("load %s: %w", entry.Schema.Name, err),
+		}
+	}
+
+	txn := entry.Tbl.NewTransaction()
+	if err := txn.AddFiles(ctx, result.Paths, nil, false); err != nil {
+		return result, &tableLoadError{
+			stage: loadStageAppend, err: fmt.Errorf("add %s files: %w", entry.Schema.Name, err),
+		}
+	}
+
+	entry.Tbl, err = txn.Commit(ctx)
+	if err != nil {
+		return result, &tableLoadError{
+			stage: loadStageCatalog, err: fmt.Errorf("commit %s: %w", entry.Schema.Name, err),
+		}
+	}
+
+	return result, nil
+}
+
+func retryDelay(attempt int) time.Duration {
+	delay := retryBaseDelay << min(attempt, retryMaxShift)
+	if delay > retryMaxDelay {
+		return retryMaxDelay
+	}
+
+	return delay
+}
+
+func sleepContext(ctx context.Context, delay time.Duration) error {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -124,7 +125,7 @@ func define(d *bench.Def) error {
 	w.useUnlogged = w.useUnlogged && w.driverType == bench.DriverPostgres
 	w.ydbColumn = w.driverType == bench.DriverYDB && w.ydbStoreMode == "column"
 	w.isPicodata = w.driverType == bench.DriverPicodata
-	w.needsEndDates = w.isPicodata || w.driverType == bench.DriverYDB
+	w.needsEndDates = w.isPicodata || w.driverType == bench.DriverYDB || queryOnlyDriver(w.driverType)
 
 	if err := w.loadSQL(d, dialectChoice.GP()); err != nil {
 		return err
@@ -159,27 +160,35 @@ func (w *workload) executeLegacyGraph(
 
 		return node
 	}
-	for _, name := range []string{"drop_schema", "create_schema"} {
-		section := sqlSection{w, name}
-		step(name, section.Run)
-	}
 
-	if w.useUnlogged {
-		section := sqlSection{w, "set_unlogged"}
+	if queryOnlyDriver(w.driverType) {
+		setup = w.queryOnlySetup(g, dialectChoice)
+		if len(setup) > 0 {
+			previous = []bench.NodeRef{setup[len(setup)-1]}
+		}
+	} else {
+		for _, name := range []string{"drop_schema", "create_schema"} {
+			section := sqlSection{w, name}
+			step(name, section.Run)
+		}
+
+		if w.useUnlogged {
+			section := sqlSection{w, "set_unlogged"}
+			step(section.name, section.Run)
+		}
+
+		step("load_data", w.load)
+		section := sqlSection{w, "create_indexes"}
+		step(section.name, section.Run)
+
+		if w.useUnlogged {
+			loggedSection := sqlSection{w, "set_logged"}
+			step(loggedSection.name, loggedSection.Run)
+		}
+
+		section = sqlSection{w, "analyze"}
 		step(section.name, section.Run)
 	}
-
-	step("load_data", w.load)
-	section := sqlSection{w, "create_indexes"}
-	step(section.name, section.Run)
-
-	if w.useUnlogged {
-		loggedSection := sqlSection{w, "set_logged"}
-		step(loggedSection.name, loggedSection.Run)
-	}
-
-	section = sqlSection{w, "analyze"}
-	step(section.name, section.Run)
 
 	legacySetup := slices.Clone(setup)
 
@@ -254,12 +263,48 @@ func (w *workload) loadSQL(d *bench.Def, gp bool) error {
 		w.schema, err = d.Queries.Load(files, "schema.gp.sql")
 	}
 
+	if w.driverType == bench.DriverImpala && w.sqlFile == "" {
+		w.schema, err = d.Queries.Load(files, "schema.impala.sql")
+	}
+
 	return err
 }
 
 type sqlSection struct {
 	workload *workload
 	name     string
+}
+
+func (w *workload) queryOnlySetup(g *bench.Graph, dialect *mpp.Selection) []bench.NodeRef {
+	if w.driverType != bench.DriverImpala {
+		return nil
+	}
+
+	create := g.Node("create_schema", dialect.Step(sqlSection{w, "create_schema"}.Run))
+	refresh := g.Node("refresh_schema", dialect.Step(w.refreshSchema)).After(create)
+
+	return []bench.NodeRef{create, refresh}
+}
+
+func (w *workload) refreshSchema(ctx context.Context, b *bench.Bench) error {
+	for _, table := range tpchTables {
+		if w.sqlFile == "" {
+			rows, err := b.RawRows(ctx, "SHOW CREATE TABLE "+table, nil)
+			if err != nil {
+				return err
+			}
+
+			if !strings.Contains(strings.ToUpper(fmt.Sprint(rows)), "STORED AS ICEBERG") {
+				return fmt.Errorf("%w: %s must be registered as an Iceberg catalog table", errS3Schema, table)
+			}
+		}
+
+		if err := b.Exec(ctx, "REFRESH "+table, nil); err != nil {
+			return fmt.Errorf("refresh %s: %w", table, err)
+		}
+	}
+
+	return nil
 }
 
 func (s sqlSection) Run(ctx context.Context, b *bench.Bench) error {
@@ -359,7 +404,7 @@ func (w *workload) prepareParams(base map[string]map[string]any) map[string]map[
 		}
 
 		p = withEndDates(p, w.needsEndDates)
-		if name == "q1" && w.isPicodata {
+		if name == "q1" && (w.isPicodata || literalParamsDriver(w.driverType)) {
 			delta, _ := p["delta"].(int)
 			p["shipdate_cutoff"] = shiftDate("1998-12-01", -delta, 0, 0)
 		}
@@ -406,7 +451,14 @@ func (w *workload) runQueries(ctx context.Context, b *bench.Bench) error {
 			body = picodataSQL(body, w.queryOptions)
 		}
 
-		_, err := b.RawRows(ctx, body, w.params[name])
+		args := w.params[name]
+
+		body, args, renderErr := w.queryArgs(body, args)
+		if renderErr != nil {
+			return renderErr
+		}
+
+		_, err := b.RawRows(ctx, body, args)
 		elapsed := time.Since(start).Milliseconds()
 		finished++
 		b.Progress(ctx, bench.ProgressUpdate{Activity: name, Unit: "queries", Current: finished, Total: &total})

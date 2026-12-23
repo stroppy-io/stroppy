@@ -11,7 +11,7 @@ import (
 func (w *workload) declarePerformanceNodes(
 	g *bench.Graph, dialect *mpp.Selection, options modeOptions, setup []bench.NodeRef, state *benchmarkReport,
 ) {
-	previous := g.Node("prepare_streams", func(ctx context.Context, b *bench.Bench) error {
+	prepare := g.Node("prepare_streams", func(ctx context.Context, b *bench.Bench) error {
 		if options.name != "power-query-only" && options.name != "throughput-query-only" {
 			if err := b.ActivateLoads(ctx, "tpch", 0, 0); err != nil {
 				return err
@@ -19,7 +19,12 @@ func (w *workload) declarePerformanceNodes(
 		}
 
 		return w.prepareModeSeed(options, state)
-	}).After(setup[len(setup)-1])
+	})
+	if len(setup) > 0 {
+		prepare.After(setup[len(setup)-1])
+	}
+
+	previous := prepare
 
 	count := 1
 	if options.name == "full" {

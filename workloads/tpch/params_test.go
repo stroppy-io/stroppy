@@ -9,6 +9,17 @@ import (
 	"github.com/stroppy-io/stroppy/v6/pkg/driver/sqldriver"
 )
 
+func dialectDriver(dialect string) bench.DriverTypeName {
+	switch dialect {
+	case "trino.sql":
+		return bench.DriverTrino
+	case "impala.sql":
+		return bench.DriverImpala
+	default:
+		return ""
+	}
+}
+
 func TestQueryParametersMatchDialectSQL(t *testing.T) {
 	t.Parallel()
 
@@ -17,7 +28,7 @@ func TestQueryParametersMatchDialectSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, dialect := range []string{"pg.sql", "crdb.sql", "mysql.sql", "pico.sql", "ydb.sql"} {
+	for _, dialect := range []string{"pg.sql", "crdb.sql", "mysql.sql", "pico.sql", "ydb.sql", "trino.sql", "impala.sql"} {
 		t.Run(dialect, func(t *testing.T) {
 			t.Parallel()
 
@@ -28,7 +39,10 @@ func TestQueryParametersMatchDialectSQL(t *testing.T) {
 
 			sql := bench.ParseSQL(string(text))
 			w := &workload{
-				sql: sql, isPicodata: dialect == "pico.sql", needsEndDates: dialect == "pico.sql" || dialect == "ydb.sql",
+				sql: sql, isPicodata: dialect == "pico.sql",
+				needsEndDates: dialect == "pico.sql" || dialect == "ydb.sql" ||
+					dialect == "trino.sql" || dialect == "impala.sql",
+				driverType: dialectDriver(dialect),
 			}
 
 			for _, base := range []map[string]map[string]any{queryParams(1), generated} {

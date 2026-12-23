@@ -42,10 +42,20 @@ func sqlFile(dt bench.DriverTypeName, override string) string {
 		return "pico.sql"
 	case bench.DriverYDB:
 		return "ydb.sql"
+	case bench.DriverTrino:
+		return "trino.sql"
+	case bench.DriverImpala:
+		return "impala.sql"
 	default:
 		// postgres, and the engines that speak its protocol.
 		return "pg.sql"
 	}
+}
+
+// queryOnlyDriver reports whether the engine accepts queries but no inserts.
+// Its tables are created and loaded by tpch/s3, not by this workload.
+func queryOnlyDriver(dt bench.DriverTypeName) bool {
+	return dt == bench.DriverTrino || dt == bench.DriverImpala
 }
 
 func picodataQueryOptions(motionRows, opcodes uint64) string {

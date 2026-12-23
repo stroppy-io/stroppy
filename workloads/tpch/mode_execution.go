@@ -76,6 +76,12 @@ func (w *workload) runModeQueries(
 
 		name := queryNames[number-1]
 		body, _ := w.sql.Query(name, "body")
+
+		body, args, renderErr := w.queryArgs(body, parameters[name])
+		if renderErr != nil {
+			return bench.Fatal(renderErr)
+		}
+
 		b.Progress(ctx, bench.ProgressUpdate{Activity: name, Unit: "queries", Current: float64(index), Total: &total})
 
 		started := time.Now()
@@ -89,7 +95,7 @@ func (w *workload) runModeQueries(
 			stream.started = started
 		}
 
-		rows, err := session.RawRows(ctx, body, parameters[name])
+		rows, err := session.RawRows(ctx, body, args)
 		if err == nil {
 			err = ctx.Err()
 		}
