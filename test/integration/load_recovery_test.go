@@ -92,6 +92,21 @@ func TestTpccLoadRecoveryOptOut(t *testing.T) {
 	traffic := append(append([]string{}, common...), "--load-recovery=false", "--steps", "workload",
 		"--executor", "shared-iterations", "--iterations", "1")
 	runStroppy(t, time.Minute, traffic...)
+
+	_, err := pool.Exec(t.Context(), "CREATE TABLE stroppy_meta (scope TEXT)")
+	require.NoError(t, err)
+	runStroppy(t, time.Minute, traffic...)
+
+	repoRoot, binary := stroppyBinary(t)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	defaultTraffic := append(append([]string{}, common...), "--steps", "workload",
+		"--executor", "shared-iterations", "--iterations", "1")
+	command := exec.CommandContext(ctx, binary, defaultTraffic...)
+	command.Dir = repoRoot
+	output, err := command.CombinedOutput()
+	require.Error(t, err, string(output))
+	require.Contains(t, string(output), "column \"value\" does not exist")
 }
 
 func TestPostgresRecoveryMetadataCannotHideFromTraffic(t *testing.T) {
