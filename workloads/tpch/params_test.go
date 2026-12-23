@@ -1,6 +1,7 @@
 package tpch
 
 import (
+	"os"
 	"reflect"
 	"testing"
 
@@ -10,6 +11,8 @@ import (
 )
 
 func TestLoadRecoveryOptOut(t *testing.T) {
+	unsetEnv(t, "LOAD_RECOVERY", "LOAD_ID", "RESUME_LOAD")
+
 	catalog, err := bench.NewCatalog(Test)
 	if err != nil {
 		t.Fatal(err)
@@ -26,6 +29,25 @@ func TestLoadRecoveryOptOut(t *testing.T) {
 		"load-recovery": "false", "load-id": "population-a",
 	}}, drivers); err == nil {
 		t.Fatal("tpch/tx accepted load-recovery=false with load-id")
+	}
+}
+
+func unsetEnv(t *testing.T, names ...string) {
+	t.Helper()
+
+	for _, name := range names {
+		value, present := os.LookupEnv(name)
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
+
+		t.Cleanup(func() {
+			if present {
+				_ = os.Setenv(name, value)
+			} else {
+				_ = os.Unsetenv(name)
+			}
+		})
 	}
 }
 
