@@ -2,7 +2,11 @@
 
 TPC-C and TPC-H support opt-in load recovery on PostgreSQL, CockroachDB, and
 MySQL. The target database stores the manifest and committed source ranges in
-`stroppy_meta`. Ordinary loading without `--load-id` keeps its existing behavior.
+`stroppy_meta`. Ordinary loading without `--load-id` keeps its existing behavior,
+but transaction traffic still checks for a durable activation fence. Pass
+`--load-recovery=false` to disable durable load recovery and that fence when the
+target does not keep metadata rows, such as pg-noop. The flag cannot be combined
+with `--load-id` or `--resume-load`.
 
 ## Start and resume
 
