@@ -15,25 +15,51 @@ import (
 var _ driver.SessionProvider = (*Driver)(nil)
 
 func (d *Driver) SessionCapacity() int {
-	if d.sessionPool == nil {
+	if d.sessionConfig == nil {
 		return 0
 	}
 
-	return int(d.sessionPool.Config().MaxConns)
+	return int(d.sessionConfig.MaxConns)
 }
 
 func (d *Driver) OpenSession(ctx context.Context) (driver.Session, error) {
-	if d.sessionPool == nil {
-		return nil, driver.ErrSessionUnsupported
+	pool, err := d.sessionPoolFor(ctx)
+	if err != nil {
+		return nil, err
 	}
 
-	conn, err := d.sessionPool.Acquire(ctx)
+	conn, err := pool.Acquire(ctx)
 	if err != nil {
 		return nil, err
 	}
 
 	return sqldriver.NewSession(&sessionConnection{conn: conn}, postgres.NewRows,
 		PicoDialect{}, d.logger, d.queryTimeout), nil
+}
+
+// picodata-go does not expose connection acquisition, so retained sessions use
+// a pool created on first use from the configured endpoint without idle
+// minimums. Keeping it lazy avoids extra connections for runs without sessions.
+func (d *Driver) sessionPoolFor(ctx context.Context) (*pgxpool.Pool, error) {
+	d.sessionMu.Lock()
+	defer d.sessionMu.Unlock()
+
+	if d.sessionPool != nil {
+		return d.sessionPool, nil
+	}
+
+	if d.sessionConfig == nil {
+		return nil, driver.ErrSessionUnsupported
+	}
+
+	pool, err := pgxpool.NewWithConfig(ctx, d.sessionConfig.Copy())
+	if err != nil {
+		return nil, err
+	}
+
+	d.sessionPool = pool
+
+	return pool, nil
 }
 
 type sessionConnection struct{ conn *pgxpool.Conn }

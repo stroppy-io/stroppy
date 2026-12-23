@@ -11,7 +11,12 @@ import (
 	"github.com/stroppy-io/stroppy/v6/pkg/driver/sqldriver"
 )
 
-var _ driver.SessionProvider = (*Driver)(nil)
+var (
+	_ driver.SessionProvider = (*Driver)(nil)
+	// Raw treats driver.ErrBadConn as a request to close the Conn; during an
+	// active transaction or cursor that close blocks on the Conn's closemu.
+	errInvalidSessionConnection = errors.New("session connection is invalid")
+)
 
 func (d *Driver) SessionCapacity() int { return d.db.Stats().MaxOpenConnections }
 
@@ -74,7 +79,7 @@ func (c *sessionConnection) Close(context.Context) error {
 func (c *sessionConnection) Valid() bool {
 	return c.conn.Raw(func(conn any) error {
 		if validator, ok := conn.(sqldriverapi.Validator); ok && !validator.IsValid() {
-			return sqldriverapi.ErrBadConn
+			return errInvalidSessionConnection
 		}
 
 		return nil

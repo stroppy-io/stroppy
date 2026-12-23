@@ -135,6 +135,20 @@ func TestFullModeDeclaresTwoJoinedRunsForYDBAndPicodata(t *testing.T) {
 	}
 }
 
+func TestModeExecutesRefresh(t *testing.T) {
+	for _, mode := range []string{"power-query-only", "throughput-query-only"} {
+		if modeExecutesRefresh(mode) {
+			t.Errorf("%s does not execute refresh functions", mode)
+		}
+	}
+
+	for _, mode := range []string{"power", "throughput", "full"} {
+		if !modeExecutesRefresh(mode) {
+			t.Errorf("%s executes refresh functions", mode)
+		}
+	}
+}
+
 func syntheticPhase(name string, streams, pairs int, seconds float64, firstSet int64) *benchmarkPhase {
 	start := time.Date(2026, 11, 26, 17, 0, 0, 0, time.UTC)
 	phase := &benchmarkPhase{Name: name}

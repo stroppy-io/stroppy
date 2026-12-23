@@ -18,6 +18,7 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 ### Fixed
 
 - TPC-H named modes and generated streams apply `--pico-motion-row-max` and `--pico-vdbe-opcode-max` options to measured Picodata queries, matching legacy query runs.
+- Retained-session connection validation no longer deadlocks when a YDB or MySQL session loses its connection during an active transaction or result set.
 
 ## [6.7.1] - 2026-12-18
 

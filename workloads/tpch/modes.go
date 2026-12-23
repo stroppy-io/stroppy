@@ -94,6 +94,10 @@ func selectMode(selection streamSelection) modeOptions {
 	}
 }
 
+func modeExecutesRefresh(name string) bool {
+	return name != "power-query-only" && name != "throughput-query-only"
+}
+
 func (w *workload) executeMode(d *bench.Def, dialect *mpp.Selection, options modeOptions) error {
 	if !options.streamsExplicit {
 		options.streams = max(1, minimumStreams(w.scaleFactor))
@@ -170,7 +174,8 @@ func (w *workload) declarePerformance(
 		Mode: options.name, ScaleFactor: w.scaleFactor, Streams: options.streams,
 		Seed: options.seed, SeedSource: "explicit", FirstSet: options.firstSet, Reason: benchmarkScope,
 		Backend: string(w.driverType), OwnSQL: w.sqlFile != "", Unlogged: w.useUnlogged,
-		NonAtomicRefresh: !refreshAtomic(w.driverType), nextSet: options.firstSet,
+		NonAtomicRefresh: !refreshAtomic(w.driverType) && modeExecutesRefresh(options.name),
+		nextSet:          options.firstSet,
 	}
 	if !options.seedExplicit {
 		state.SeedSource = "load_completion"

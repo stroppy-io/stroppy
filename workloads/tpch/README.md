@@ -245,7 +245,9 @@ RF mode supports retained-session drivers used by generated streams: PostgreSQL
 (including the GP dialect), CockroachDB, YugabyteDB, MySQL, TiDB, and YDB run
 refresh writes in transactions. Picodata uses retained sessions but executes RF1/RF2
 non-atomically because its server does not roll back writes; see the named modes
-note above. Noop is rejected. `--pg-unlogged` is rejected. SQL overrides must
+note above. Noop is rejected. `--pg-unlogged` applies only to PostgreSQL; RF mode
+rejects it on PostgreSQL, GP dialect selection rejects it, and other drivers
+ignore it. SQL overrides must
 preserve the canonical writable `orders`/`lineitem` schema and all 22 query bodies.
 Run qualification validation separately on an unmodified database, not after RFs.
 
