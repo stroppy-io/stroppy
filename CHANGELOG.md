@@ -12,9 +12,9 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 
 ### Added
 
-- `tpch/s3` loads all eight TPC-H tables as Iceberg v2 tables on S3 with the same catalog and S3 flags as `tpcds/s3`.
-- TPC-H query-only modes run on Trino and Impala over Iceberg tables, with engine-specific query assets; RF1/RF2 refresh functions and `full` mode remain unavailable on those engines.
-- The `trino` driver supports retained query sessions for TPC-H query streams and marks dead connections invalidated so streams reopen them.
+- `tpch/s3` loads all eight TPC-H tables as Iceberg v2 tables on S3 with the same catalog and S3 flags as `tpcds/s3`. ([#326](https://github.com/stroppy-io/stroppy/pull/326))
+- TPC-H query-only modes run on Trino and Impala over Iceberg tables, with engine-specific query assets; RF1/RF2 refresh functions and `full` mode remain unavailable on those engines. ([#326](https://github.com/stroppy-io/stroppy/pull/326))
+- The `trino` driver supports retained query sessions for TPC-H query streams and marks dead connections invalidated so streams reopen them. ([#326](https://github.com/stroppy-io/stroppy/pull/326))
 
 ## [6.7.1] - 2026-12-18
 
