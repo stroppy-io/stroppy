@@ -65,6 +65,7 @@ func (p *PoolX) QueryContext(ctx context.Context, sql string, args ...any) (pgx.
 type Driver struct {
 	logger       *zap.Logger
 	pool         Executor
+	sessionPool  *pgxpool.Pool
 	bulkSize     int
 	queryTimeout time.Duration
 }
@@ -157,9 +158,20 @@ func NewDriver(
 
 	d.pool = &PoolX{conn}
 
+	sessionPool, err := pgxpool.NewWithConfig(ctx, conn.Config().Copy())
+	if err != nil {
+		conn.Close()
+
+		return nil, fmt.Errorf("failed to create picodata session pool: %w", err)
+	}
+
+	d.sessionPool = sessionPool
+
 	d.logger.Debug("Checking db connection...", zap.String("url", logger.RedactDSN(cfg.URL)))
 
 	if err := sqldriver.WaitForDB(ctx, d.logger, d.pool, dbConnectionTimeout); err != nil {
+		d.sessionPool.Close()
+
 		return nil, err
 	}
 
@@ -171,6 +183,10 @@ func NewDriver(
 // Teardown closes the connection to Picodata.
 func (d *Driver) Teardown(_ context.Context) error {
 	d.logger.Debug("Driver Teardown Start")
+
+	if d.sessionPool != nil {
+		d.sessionPool.Close()
+	}
 
 	if d.pool != nil {
 		d.pool.Close()

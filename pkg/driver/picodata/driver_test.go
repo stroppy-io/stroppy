@@ -10,6 +10,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/stroppy-io/stroppy/v6/pkg/common/logger"
+	"github.com/stroppy-io/stroppy/v6/pkg/config"
+	"github.com/stroppy-io/stroppy/v6/pkg/driver"
 )
 
 type mockPool struct {
@@ -74,5 +76,24 @@ func TestDriver_Teardown(t *testing.T) {
 
 		err := drv.Teardown(context.Background())
 		require.NoError(t, err)
+	})
+}
+
+func TestSessionProviderRequiresPool(t *testing.T) {
+	t.Run("capacity without session pool", func(t *testing.T) {
+		drv := &Driver{}
+		require.Zero(t, drv.SessionCapacity())
+	})
+
+	t.Run("open without session pool", func(t *testing.T) {
+		drv := &Driver{}
+		_, err := drv.OpenSession(context.Background())
+		require.ErrorIs(t, err, driver.ErrSessionUnsupported)
+	})
+
+	t.Run("sessions reject transactions", func(t *testing.T) {
+		session := &sessionConnection{}
+		_, err := session.Begin(context.Background(), config.TxIsolationLevelSerializable)
+		require.ErrorIs(t, err, ErrTransactionsUnsupported)
 	})
 }

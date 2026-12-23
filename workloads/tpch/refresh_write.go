@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/stroppy-io/stroppy/v6/pkg/bench"
 	"github.com/stroppy-io/stroppy/v6/workloads/tpch/dbgen"
@@ -23,27 +24,67 @@ var (
 	}
 )
 
-func refreshRows(order *dbgen.Order) (row []any, lines [][]any) {
+func refreshRows(order *dbgen.Order, driverType bench.DriverTypeName) (row []any, lines [][]any, err error) {
+	date := func(value string) (any, error) {
+		if driverType != bench.DriverYDB {
+			return value, nil
+		}
+
+		parsed, parseErr := time.Parse("2006-01-02", value)
+		if parseErr != nil {
+			return nil, parseErr
+		}
+
+		return parsed, nil
+	}
+
+	orderDate, err := date(order.Date)
+	if err != nil {
+		return nil, nil, fmt.Errorf("refresh order %d date: %w", order.OKey, err)
+	}
+
 	row = []any{
 		int64(order.OKey), int64(order.CustKey), order.Status, dbgen.Money(int64(order.TotalPrice)),
-		order.Date, order.OrderPriority, order.Clerk, order.ShipPriority, order.Comment,
+		orderDate, order.OrderPriority, order.Clerk, order.ShipPriority, order.Comment,
 	}
 
 	lines = make([][]any, 0, len(order.Lines))
 	for i := range order.Lines {
 		line := &order.Lines[i]
+
+		shipDate, err := date(line.SDate)
+		if err != nil {
+			return nil, nil, fmt.Errorf("refresh line %d/%d shipdate: %w", line.OKey, line.LCnt, err)
+		}
+
+		commitDate, err := date(line.CDate)
+		if err != nil {
+			return nil, nil, fmt.Errorf("refresh line %d/%d commitdate: %w", line.OKey, line.LCnt, err)
+		}
+
+		receiptDate, err := date(line.RDate)
+		if err != nil {
+			return nil, nil, fmt.Errorf("refresh line %d/%d receiptdate: %w", line.OKey, line.LCnt, err)
+		}
+
 		lines = append(lines, []any{
 			int64(line.OKey), int64(line.PartKey), int64(line.SuppKey), int64(line.LCnt), int64(line.Quantity),
 			dbgen.Money(int64(line.EPrice)), dbgen.Money(int64(line.Discount)), dbgen.Money(int64(line.Tax)),
-			line.RFlag, line.LStatus, line.SDate, line.CDate, line.RDate, line.ShipInstruct, line.ShipMode, line.Comment,
+			line.RFlag, line.LStatus, shipDate, commitDate, receiptDate, line.ShipInstruct, line.ShipMode, line.Comment,
 		})
 	}
 
-	return row, lines
+	return row, lines, nil
+}
+
+type refreshExecutor interface {
+	Exec(ctx context.Context, sql string, args map[string]any) error
+	RawRow(ctx context.Context, sql string, args map[string]any) ([]any, error)
 }
 
 func insertRefresh(
-	ctx context.Context, session *bench.Session, generator *tpchgen.RefreshGenerator, attempt *refreshAttempt,
+	ctx context.Context, session *bench.Session, generator *tpchgen.RefreshGenerator,
+	attempt *refreshAttempt, driverType bench.DriverTypeName,
 ) error {
 	for {
 		orders, lines := make([][]any, 0, refreshBatchOrders), make([][]any, 0, refreshBatchOrders*4)
@@ -57,7 +98,11 @@ func insertRefresh(
 				break
 			}
 
-			row, detail := refreshRows(order)
+			row, detail, err := refreshRows(order, driverType)
+			if err != nil {
+				return err
+			}
+
 			orders, lines = append(orders, row), append(lines, detail...)
 		}
 
@@ -65,24 +110,50 @@ func insertRefresh(
 			return nil
 		}
 
-		err := session.BeginTx(ctx, bench.BeginOpts{Isolation: bench.IsoSerializable, Name: "tpch_rf1"},
+		if err := insertRefreshBatch(ctx, session, orders, lines, driverType, attempt); err != nil {
+			return fmt.Errorf("RF1 set %d: %w", attempt.Set, err)
+		}
+	}
+}
+
+func insertRefreshBatch(
+	ctx context.Context, session *bench.Session, orders, lines [][]any,
+	driverType bench.DriverTypeName, attempt *refreshAttempt,
+) error {
+	if refreshAtomic(driverType) {
+		if err := session.BeginTx(ctx, bench.BeginOpts{Isolation: bench.IsoSerializable, Name: "tpch_rf1"},
 			func(tx *bench.Tx) error {
 				if err := insertRefreshRows(ctx, tx, "orders", refreshOrderColumns, orders); err != nil {
 					return err
 				}
 
 				return insertRefreshRows(ctx, tx, "lineitem", refreshLineColumns, lines)
-			})
-		if err != nil {
-			return fmt.Errorf("RF1 set %d: %w", attempt.Set, err)
+			}); err != nil {
+			return err
 		}
 
 		attempt.Orders += int64(len(orders))
 		attempt.Lineitems += int64(len(lines))
+
+		return nil
 	}
+
+	if err := insertRefreshRows(ctx, session, "orders", refreshOrderColumns, orders); err != nil {
+		return err
+	}
+
+	attempt.Orders += int64(len(orders))
+
+	if err := insertRefreshRows(ctx, session, "lineitem", refreshLineColumns, lines); err != nil {
+		return err
+	}
+
+	attempt.Lineitems += int64(len(lines))
+
+	return nil
 }
 
-func insertRefreshRows(ctx context.Context, tx *bench.Tx, table string, columns []string, rows [][]any) error {
+func insertRefreshRows(ctx context.Context, exec refreshExecutor, table string, columns []string, rows [][]any) error {
 	groups := make([]string, len(rows))
 
 	args := make(map[string]any, len(rows)*len(columns))
@@ -96,11 +167,12 @@ func insertRefreshRows(ctx context.Context, tx *bench.Tx, table string, columns 
 		groups[i] = "(" + strings.Join(parameters, ", ") + ")"
 	}
 
-	return tx.Exec(ctx, "INSERT INTO "+table+" ("+strings.Join(columns, ",")+") VALUES "+strings.Join(groups, ","), args)
+	return exec.Exec(ctx, "INSERT INTO "+table+" ("+strings.Join(columns, ",")+") VALUES "+strings.Join(groups, ","), args)
 }
 
 func deleteRefresh(
-	ctx context.Context, session *bench.Session, generator *tpchgen.RefreshGenerator, attempt *refreshAttempt,
+	ctx context.Context, session *bench.Session, generator *tpchgen.RefreshGenerator,
+	attempt *refreshAttempt, driverType bench.DriverTypeName,
 ) error {
 	for start := int64(0); start < generator.Count(); start += refreshBatchOrders {
 		count := min(int64(refreshBatchOrders), generator.Count()-start)
@@ -113,29 +185,49 @@ func deleteRefresh(
 
 		predicate := " IN (" + strings.Join(keys, ", ") + ")"
 
-		var lines int64
+		var (
+			lines int64
+			err   error
+		)
 
-		err := session.BeginTx(ctx, bench.BeginOpts{Isolation: bench.IsoSerializable, Name: "tpch_rf2"},
-			func(tx *bench.Tx) error {
-				var err error
+		if refreshAtomic(driverType) {
+			err = session.BeginTx(ctx, bench.BeginOpts{Isolation: bench.IsoSerializable, Name: "tpch_rf2"},
+				func(tx *bench.Tx) error {
+					var deleteErr error
 
-				lines, err = deleteRefreshBatch(ctx, tx, predicate, args, count)
+					lines, deleteErr = deleteRefreshBatch(ctx, tx, predicate, args, count)
 
-				return err
-			})
+					return deleteErr
+				})
+			if err != nil {
+				return fmt.Errorf("RF2 set %d: %w", attempt.Set, err)
+			}
+
+			attempt.Orders += count
+			attempt.Lineitems += lines
+
+			continue
+		}
+
+		lines, err = deleteRefreshBatch(ctx, session, predicate, args, count)
+		if lines > 0 {
+			attempt.Lineitems += lines
+		}
+
+		if err == nil {
+			attempt.Orders += count
+		}
+
 		if err != nil {
 			return fmt.Errorf("RF2 set %d: %w", attempt.Set, err)
 		}
-
-		attempt.Orders += count
-		attempt.Lineitems += lines
 	}
 
 	return nil
 }
 
-func refreshCount(ctx context.Context, tx *bench.Tx, query string, args map[string]any) (int64, error) {
-	row, err := tx.RawRow(ctx, query, args)
+func refreshCount(ctx context.Context, exec refreshExecutor, query string, args map[string]any) (int64, error) {
+	row, err := exec.RawRow(ctx, query, args)
 	if err != nil {
 		return 0, err
 	}
@@ -148,9 +240,9 @@ func refreshCount(ctx context.Context, tx *bench.Tx, query string, args map[stri
 }
 
 func deleteRefreshBatch(
-	ctx context.Context, tx *bench.Tx, predicate string, args map[string]any, count int64,
+	ctx context.Context, exec refreshExecutor, predicate string, args map[string]any, count int64,
 ) (int64, error) {
-	orders, err := refreshCount(ctx, tx, "SELECT COUNT(*) FROM orders WHERE o_orderkey"+predicate, args)
+	orders, err := refreshCount(ctx, exec, "SELECT COUNT(*) FROM orders WHERE o_orderkey"+predicate, args)
 	if err != nil {
 		return 0, err
 	}
@@ -159,7 +251,7 @@ func deleteRefreshBatch(
 		return 0, fmt.Errorf("%w: expected %d old orders, got %d", errRefreshData, count, orders)
 	}
 
-	matched, err := refreshCount(ctx, tx,
+	matched, err := refreshCount(ctx, exec,
 		"SELECT COUNT(DISTINCT l_orderkey) FROM lineitem WHERE l_orderkey"+predicate, args)
 	if err != nil {
 		return 0, err
@@ -169,14 +261,14 @@ func deleteRefreshBatch(
 		return 0, fmt.Errorf("%w: missing old lineitems", errRefreshData)
 	}
 
-	lines, err := refreshCount(ctx, tx, "SELECT COUNT(*) FROM lineitem WHERE l_orderkey"+predicate, args)
+	lines, err := refreshCount(ctx, exec, "SELECT COUNT(*) FROM lineitem WHERE l_orderkey"+predicate, args)
 	if err != nil {
 		return 0, err
 	}
 
-	if err := tx.Exec(ctx, "DELETE FROM lineitem WHERE l_orderkey"+predicate, args); err != nil {
+	if err := exec.Exec(ctx, "DELETE FROM lineitem WHERE l_orderkey"+predicate, args); err != nil {
 		return 0, err
 	}
 
-	return lines, tx.Exec(ctx, "DELETE FROM orders WHERE o_orderkey"+predicate, args)
+	return lines, exec.Exec(ctx, "DELETE FROM orders WHERE o_orderkey"+predicate, args)
 }

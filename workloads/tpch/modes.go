@@ -53,27 +53,28 @@ type benchmarkRun struct {
 }
 
 type benchmarkReport struct {
-	Mode            string     `json:"mode"`
-	Status          string     `json:"status"`
-	ScaleFactor     float64    `json:"scale_factor"`
-	Streams         int        `json:"streams"`
-	Seed            int64      `json:"seed"`
-	SeedSource      string     `json:"seed_source"`
-	LoadCompletedAt *time.Time `json:"load_completed_at,omitempty"`
-	InvalidReasons  []string   `json:"invalid_reasons,omitempty"`
-	Eligible        bool       `json:"eligible"`
-	Backend         string     `json:"backend"`
-	OwnSQL          bool       `json:"own_sql"`
-	Unlogged        bool       `json:"unlogged"`
-	loadComplete    bool
-	loadCompleted   time.Time
-	nextSet         int64
-	FirstSet        int64           `json:"first_set"`
-	NextSet         int64           `json:"next_set,omitempty"`
-	Reason          string          `json:"reason"`
-	Runs            []*benchmarkRun `json:"runs"`
-	SelectedRun     int             `json:"selected_run,omitempty"`
-	QphHAtSize      *float64        `json:"qphh_at_size,omitempty"`
+	Mode             string     `json:"mode"`
+	Status           string     `json:"status"`
+	ScaleFactor      float64    `json:"scale_factor"`
+	Streams          int        `json:"streams"`
+	Seed             int64      `json:"seed"`
+	SeedSource       string     `json:"seed_source"`
+	LoadCompletedAt  *time.Time `json:"load_completed_at,omitempty"`
+	InvalidReasons   []string   `json:"invalid_reasons,omitempty"`
+	Eligible         bool       `json:"eligible"`
+	Backend          string     `json:"backend"`
+	OwnSQL           bool       `json:"own_sql"`
+	Unlogged         bool       `json:"unlogged"`
+	NonAtomicRefresh bool       `json:"non_atomic_refresh,omitempty"`
+	loadComplete     bool
+	loadCompleted    time.Time
+	nextSet          int64
+	FirstSet         int64           `json:"first_set"`
+	NextSet          int64           `json:"next_set,omitempty"`
+	Reason           string          `json:"reason"`
+	Runs             []*benchmarkRun `json:"runs"`
+	SelectedRun      int             `json:"selected_run,omitempty"`
+	QphHAtSize       *float64        `json:"qphh_at_size,omitempty"`
 }
 
 type modeOptions struct {
@@ -168,7 +169,8 @@ func (w *workload) declarePerformance(
 	state := &benchmarkReport{
 		Mode: options.name, ScaleFactor: w.scaleFactor, Streams: options.streams,
 		Seed: options.seed, SeedSource: "explicit", FirstSet: options.firstSet, Reason: benchmarkScope,
-		Backend: string(w.driverType), OwnSQL: w.sqlFile != "", Unlogged: w.useUnlogged, nextSet: options.firstSet,
+		Backend: string(w.driverType), OwnSQL: w.sqlFile != "", Unlogged: w.useUnlogged,
+		NonAtomicRefresh: !refreshAtomic(w.driverType), nextSet: options.firstSet,
 	}
 	if !options.seedExplicit {
 		state.SeedSource = "load_completion"

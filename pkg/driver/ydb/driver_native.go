@@ -27,6 +27,8 @@ func toYDBValue(val any) (types.Value, error) {
 		return types.TextValue(typed), nil
 	case *string:
 		return types.TextValue(*typed), nil
+	case time.Time:
+		return types.TimestampValueFromTime(typed), nil
 	case *time.Time:
 		return types.TimestampValueFromTime(*typed), nil
 	case *uuid.UUID:

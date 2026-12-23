@@ -195,7 +195,7 @@ func sessionMatchingFlow(capacity [][]int, source, sink int) int {
 
 func (c *DriverConfig) sessionLimit() int {
 	switch c.Kind {
-	case DriverPostgres, DriverCRDB, DriverYugabyte:
+	case DriverPostgres, DriverPicodata, DriverCRDB, DriverYugabyte:
 		if c.Postgres != nil && c.Postgres.MaxConns != nil {
 			return int(*c.Postgres.MaxConns)
 		}
@@ -205,11 +205,11 @@ func (c *DriverConfig) sessionLimit() int {
 
 			return limit
 		}
-	case DriverMySQL, DriverTiDB, DriverTrino, DriverImpala:
+	case DriverMySQL, DriverTiDB, DriverYDB, DriverTrino, DriverImpala:
 		if c.SQL != nil && c.SQL.MaxOpenConns != nil {
 			return int(*c.SQL.MaxOpenConns)
 		}
-	case DriverPicodata, DriverYDB, DriverNoop, DriverCSV, DriverRecording, DriverS3:
+	case DriverNoop, DriverCSV, DriverRecording, DriverS3:
 		return 0
 	}
 

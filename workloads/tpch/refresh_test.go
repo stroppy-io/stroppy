@@ -11,6 +11,7 @@ import (
 	"github.com/stroppy-io/stroppy/v6/pkg/bench/testkit"
 	"github.com/stroppy-io/stroppy/v6/pkg/record"
 	"github.com/stroppy-io/stroppy/v6/pkg/report"
+	"github.com/stroppy-io/stroppy/v6/workloads/tpch/dbgen"
 	"github.com/stroppy-io/stroppy/v6/workloads/tpch/tpchgen"
 )
 
@@ -180,7 +181,7 @@ func recordRefreshInsert(t *testing.T, recorder *record.Recorder) (*refreshAttem
 					return bench.Fatal(err)
 				}
 
-				return bench.Fatal(insertRefresh(ctx, session, generator, attempt))
+				return bench.Fatal(insertRefresh(ctx, session, generator, attempt, bench.DriverRecording))
 			}, nil
 		}, bench.OncePerWorker(1))
 
@@ -211,6 +212,68 @@ func TestRefreshExecutionRange(t *testing.T) {
 	w := &workload{}
 	if !errors.Is(w.runRefresh(t.Context(), nil, 1000, "rf1"), errRefreshRange) {
 		t.Fatal("unsupported set reached database writes")
+	}
+}
+
+func TestRefreshRowsConvertDatesForYDB(t *testing.T) {
+	t.Parallel()
+
+	order := &dbgen.Order{
+		OKey: 1, CustKey: 2, Status: "F", TotalPrice: 12345, Date: "1995-03-04",
+		OrderPriority: "1-URGENT", Clerk: "Clerk#000000001", ShipPriority: 0, Comment: "order",
+		Lines: []dbgen.LineItem{{
+			OKey: 1, PartKey: 2, SuppKey: 3, LCnt: 1, Quantity: 5, EPrice: 100, Discount: 2, Tax: 1,
+			RFlag: "R", LStatus: "O", CDate: "1995-03-05", SDate: "1995-03-06", RDate: "1995-03-07",
+			ShipInstruct: "DELIVER IN PERSON", ShipMode: "AIR", Comment: "line",
+		}},
+	}
+
+	row, lines, err := refreshRows(order, bench.DriverYDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	orderDate, ok := row[4].(time.Time)
+	if !ok || orderDate.Format("2006-01-02") != "1995-03-04" {
+		t.Fatalf("order date = %#v (%T)", row[4], row[4])
+	}
+
+	for index, want := range []string{"1995-03-06", "1995-03-05", "1995-03-07"} {
+		value, isTime := lines[0][10+index].(time.Time)
+		if !isTime || value.Format("2006-01-02") != want {
+			t.Fatalf("line date %d = %#v (%T), want %s", index, lines[0][10+index], lines[0][10+index], want)
+		}
+	}
+
+	row, lines, err = refreshRows(order, bench.DriverPostgres)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if row[4] != "1995-03-04" || lines[0][10] != "1995-03-06" {
+		t.Fatalf("postgres dates changed: order=%#v line=%#v", row[4], lines[0][10])
+	}
+
+	order.Date = "not-a-date"
+	if _, _, err := refreshRows(order, bench.DriverYDB); err == nil {
+		t.Fatal("invalid YDB date was accepted")
+	}
+}
+
+func TestRefreshAtomicDriverSelection(t *testing.T) {
+	t.Parallel()
+
+	if refreshAtomic(bench.DriverPicodata) {
+		t.Fatal("Picodata refresh cannot be atomic")
+	}
+
+	for _, driver := range []bench.DriverTypeName{
+		bench.DriverPostgres, bench.DriverCRDB, bench.DriverYugabyte,
+		bench.DriverMySQL, bench.DriverTiDB, bench.DriverYDB, bench.DriverRecording,
+	} {
+		if !refreshAtomic(driver) {
+			t.Errorf("driver %s refresh should use transactions", driver)
+		}
 	}
 }
 

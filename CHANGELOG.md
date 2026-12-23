@@ -10,6 +10,15 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 
 ## [Unreleased]
 
+### Added
+
+- TPC-H generated streams, power/throughput modes, and RF1/RF2 refresh functions now run on YDB and Picodata with retained sessions; YDB refresh writes use serializable transactions, while Picodata reports `non_atomic_refresh`/`non_atomic` because its server accepts `BEGIN`/`COMMIT` but does not roll back writes.
+- YDB and Picodata drivers now provide dedicated retained sessions for query streams and refresh workers.
+
+### Fixed
+
+- TPC-H named modes and generated streams apply `--pico-motion-row-max` and `--pico-vdbe-opcode-max` options to measured Picodata queries, matching legacy query runs.
+
 ## [6.7.1] - 2026-12-18
 
 ### Added
