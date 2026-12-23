@@ -107,10 +107,12 @@ fixture only defines `tpcds_rest`, so Impala verification there used a
 When the driver is `trino` or `impala`, `tpch/tx` expects the tables to already
 exist. It does not run `drop_schema`, `load_data`, `create_indexes`, or `analyze`;
 Impala runs `create_schema` and `refresh_schema` to register or refresh the
-external Iceberg tables. Use `--steps create_schema,refresh_schema,workload` to
-register tables, or `--steps refresh_schema,workload` to refresh existing
-snapshot-aware registrations. Trino tables live in the Iceberg catalog, so no
-schema step is declared.
+external Iceberg tables. In legacy mode, use `--steps create_schema,refresh_schema,workload`
+to register tables, or `--steps refresh_schema,workload` to refresh existing
+snapshot-aware registrations. Named query-only modes include setup automatically;
+selecting their nodes by hand uses mode-prefixed names such as
+`power-query-only/prepare_streams` and `power-query-only/run_1/power_queries`.
+Trino tables live in the Iceberg catalog, so no schema step is declared.
 
 Query-only engines support `--mode power-query-only` and
 `--mode throughput-query-only`, plus legacy query runs and generated streams.

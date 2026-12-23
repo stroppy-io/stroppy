@@ -41,9 +41,23 @@ func (s *sqlSession) RunQuery(
 ) (*driver.QueryResult, error) {
 	result, err := sqldriver.RunQuery(ctx, s.conn, sqldriver.NewRows, dialect{}, s.lg,
 		trimStatement(sqlStr), args, s.timeout)
+	if err != nil {
+		return result, sessionError(err)
+	}
 
-	return result, sessionError(err)
+	if result != nil && result.Rows != nil {
+		result.Rows = &sessionRows{Rows: result.Rows}
+	}
+
+	return result, nil
 }
+
+type sessionRows struct {
+	driver.Rows
+}
+
+func (r *sessionRows) Err() error   { return sessionError(r.Rows.Err()) }
+func (r *sessionRows) Close() error { return sessionError(r.Rows.Close()) }
 
 func sessionError(err error) error {
 	if errors.Is(err, sql.ErrConnDone) || errors.Is(err, sqldriverapi.ErrBadConn) {
@@ -69,8 +83,11 @@ func (s *sqlSession) Begin(
 }
 
 func (s *sqlSession) Close(context.Context) error {
-	err := s.conn.Close()
-	if errors.Is(err, sql.ErrConnDone) {
+	return sessionCloseError(s.conn.Close())
+}
+
+func sessionCloseError(err error) error {
+	if errors.Is(err, sql.ErrConnDone) || errors.Is(err, sqldriverapi.ErrBadConn) {
 		return nil
 	}
 

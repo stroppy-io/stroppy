@@ -150,30 +150,14 @@ func defineS3(d *bench.Def) error {
 
 	d.Drivers.Declare("default", bench.DriverConfig{Kind: bench.DriverS3, URL: w.endpointOrS3()})
 
-	steps := []struct {
-		name   string
-		action bench.Action
-	}{
-		{"create_tables", w.createTables},
-		{"load_data", w.load},
-		{"verify", w.verify},
-	}
-	closeEnabled := d.Execution.Enabled("close_catalog")
-	lastEnabled := ""
+	steps := icebergs3.WrapCloseSteps([]icebergs3.CloseStep{
+		{Name: "create_tables", Action: w.createTables},
+		{Name: "load_data", Action: w.load},
+		{Name: "verify", Action: w.verify},
+	}, d.Execution.Enabled, d.Execution.Enabled("close_catalog"), w.closeCatalog)
 
 	for _, step := range steps {
-		if d.Execution.Enabled(step.name) {
-			lastEnabled = step.name
-		}
-	}
-
-	for _, step := range steps {
-		action := step.action
-		if !closeEnabled && step.name == lastEnabled {
-			action = icebergs3.CloseAfter(action, w.closeCatalog)
-		}
-
-		d.Execution.Step(step.name, action)
+		d.Execution.Step(step.Name, step.Action)
 	}
 
 	d.Execution.Step("close_catalog", w.closeCatalog, bench.Always(30*time.Second))
