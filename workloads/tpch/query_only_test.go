@@ -77,6 +77,7 @@ func TestQueryOnlyEnginesDeclareQueryOnlySetup(t *testing.T) {
 
 			require.True(t, nodes["prepare_streams"].Selected, driver)
 			require.True(t, nodes["run_1/power_queries"].Selected, driver)
+			require.False(t, hasMode(graphs[0].Modes, "qualification"), driver)
 
 			if driver == bench.DriverImpala {
 				require.True(t, nodes["create_schema"].Selected, driver)
@@ -109,6 +110,8 @@ func TestLegacyQueryOnlyEnginesSkipLoadSetup(t *testing.T) {
 			}
 
 			require.True(t, nodes["workload"].Selected, driver)
+			require.False(t, hasMode(graphs[0].Modes, "qualification"), driver)
+			require.NotContains(t, nodes, "validate_answers", driver)
 
 			if driver == bench.DriverImpala {
 				require.True(t, nodes["create_schema"].Selected, driver)
@@ -116,4 +119,14 @@ func TestLegacyQueryOnlyEnginesSkipLoadSetup(t *testing.T) {
 			}
 		})
 	}
+}
+
+func hasMode(modes []bench.ModeDescription, name string) bool {
+	for _, mode := range modes {
+		if mode.Name == name {
+			return true
+		}
+	}
+
+	return false
 }

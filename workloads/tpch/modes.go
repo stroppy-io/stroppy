@@ -144,13 +144,15 @@ func (w *workload) declareModes(d *bench.Def, dialect *mpp.Selection, options mo
 		}
 	}
 
-	qualify := g.Node("validate_answers", dialect.Step(w.validate))
-	if len(setup) > 0 {
-		qualify.After(setup[len(setup)-1])
-	}
+	if !queryOnlyDriver(w.driverType) {
+		qualify := g.Node("validate_answers", dialect.Step(w.validate))
+		if len(setup) > 0 {
+			qualify.After(setup[len(setup)-1])
+		}
 
-	g.Mode("qualification", "Qualification on unmodified data; no performance score",
-		append(slices.Clone(setup), qualify)...)
+		g.Mode("qualification", "Qualification on unmodified data; no performance score",
+			append(slices.Clone(setup), qualify)...)
+	}
 
 	w.declarePerformanceModes(d, g, dialect, options, setup)
 

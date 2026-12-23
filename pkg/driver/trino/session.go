@@ -3,6 +3,7 @@ package trino
 import (
 	"context"
 	"database/sql"
+	sqldriverapi "database/sql/driver"
 	"errors"
 	"fmt"
 	"time"
@@ -38,8 +39,18 @@ var _ driver.Session = (*sqlSession)(nil)
 func (s *sqlSession) RunQuery(
 	ctx context.Context, sqlStr string, args map[string]any,
 ) (*driver.QueryResult, error) {
-	return sqldriver.RunQuery(ctx, s.conn, sqldriver.NewRows, dialect{}, s.lg,
+	result, err := sqldriver.RunQuery(ctx, s.conn, sqldriver.NewRows, dialect{}, s.lg,
 		trimStatement(sqlStr), args, s.timeout)
+
+	return result, sessionError(err)
+}
+
+func sessionError(err error) error {
+	if errors.Is(err, sql.ErrConnDone) || errors.Is(err, sqldriverapi.ErrBadConn) {
+		return errors.Join(err, driver.ErrSessionInvalidated)
+	}
+
+	return err
 }
 
 func (*sqlSession) Prepare(context.Context, string, string) (driver.Prepared, error) {

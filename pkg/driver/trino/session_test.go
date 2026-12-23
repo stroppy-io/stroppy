@@ -2,6 +2,9 @@ package trino
 
 import (
 	"context"
+	"database/sql"
+	sqldriverapi "database/sql/driver"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -39,4 +42,15 @@ func TestSessionRejectsManagedTransactionsAndPreparedStatements(t *testing.T) {
 		_, err = tx.RunPrepared(context.Background(), nil, nil)
 		require.ErrorIs(t, err, driver.ErrSessionUnsupported)
 	}
+}
+
+func TestSessionErrorMarksDeadConnectionsInvalidated(t *testing.T) {
+	for _, err := range []error{sql.ErrConnDone, sqldriverapi.ErrBadConn} {
+		require.ErrorIs(t, sessionError(err), driver.ErrSessionInvalidated)
+		require.ErrorIs(t, sessionError(err), err)
+	}
+
+	other := errors.New("query failed")
+	require.ErrorIs(t, sessionError(other), other)
+	require.NotErrorIs(t, sessionError(other), driver.ErrSessionInvalidated)
 }

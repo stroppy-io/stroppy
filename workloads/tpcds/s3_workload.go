@@ -88,14 +88,8 @@ type s3TableStat struct {
 
 func init() { bench.Register(S3) }
 
-func defineS3(d *bench.Def) (err error) {
+func defineS3(d *bench.Def) error {
 	w := &s3Workload{}
-
-	// Close the workload-owned catalog even when step filters exclude the
-	// close_catalog step; a filtered run still opens it for load or verify.
-	defer func() {
-		err = errors.Join(err, w.closeCatalog(context.Background(), nil))
-	}()
 
 	w.catalogURI, _ = d.Param.String("catalog-uri", "http://localhost:8181", "Iceberg REST catalog URL.")
 	w.catalogWarehouse, _ = d.Param.String("catalog-warehouse", "",
@@ -153,9 +147,33 @@ func defineS3(d *bench.Def) (err error) {
 	d.Report.Render("tpcds.s3_load", renderS3Load)
 
 	d.Drivers.Declare("default", bench.DriverConfig{Kind: bench.DriverS3, URL: w.endpointOrS3()})
-	d.Execution.Step("create_tables", w.createTables)
-	d.Execution.Step("load_data", w.load)
-	d.Execution.Step("verify", w.verify)
+
+	steps := []struct {
+		name   string
+		action bench.Action
+	}{
+		{"create_tables", w.createTables},
+		{"load_data", w.load},
+		{"verify", w.verify},
+	}
+	closeEnabled := d.Execution.Enabled("close_catalog")
+	lastEnabled := ""
+
+	for _, step := range steps {
+		if d.Execution.Enabled(step.name) {
+			lastEnabled = step.name
+		}
+	}
+
+	for _, step := range steps {
+		action := step.action
+		if !closeEnabled && step.name == lastEnabled {
+			action = icebergs3.CloseAfter(action, w.closeCatalog)
+		}
+
+		d.Execution.Step(step.name, action)
+	}
+
 	d.Execution.Step("close_catalog", w.closeCatalog, bench.Always(30*time.Second))
 
 	return d.Execution.Err()

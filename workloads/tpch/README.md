@@ -75,6 +75,20 @@ AWS_ACCESS_KEY_ID=stroppy AWS_SECRET_ACCESS_KEY=stroppy-local-only \
   --scale-factor 0.01 --mode power-query-only --query-seed 19620718
 ```
 
+For Impala, load with an `s3a://` warehouse and select the Hive database that
+holds the external registrations (create it once if needed):
+
+```bash
+AWS_ACCESS_KEY_ID=stroppy AWS_SECRET_ACCESS_KEY=stroppy-local-only \
+./build/stroppy run tpch/s3 --catalog-uri http://localhost:8181 \
+  --warehouse s3a://warehouse --s3-endpoint http://localhost:19000 \
+  --scale-factor 0.01
+
+./build/stroppy run tpch/tx -d impala \
+  -D url='impala://localhost:21050/tpch?auth=NOSASL' \
+  --scale-factor 0.01 --mode power-query-only --query-seed 19620718
+```
+
 Trino needs the matching Iceberg REST catalog settings in its catalog properties
 file (see the `tpcds/s3` documentation for OAuth2/Polaris examples). Impala
 registers external Iceberg tables through the REST catalog configured as
@@ -82,7 +96,13 @@ registers external Iceberg tables through the REST catalog configured as
 `tpch.<table>` in that catalog. Impala 4.5.3 maps only `s3a://` paths to its S3
 filesystem, so load with an `s3a://` warehouse when Impala reads the dataset.
 The local fixture (`test/impala_conf/hive-site.xml`) defines both `tpcds_rest`
-and `tpch_rest` against the same REST catalog.
+and `tpch_rest` against the same REST catalog. Existing deployments whose
+`hive-site.xml` predates `tpch_rest` must either add that catalog (copy the
+`tpcds_rest` properties with the new name) or pass a `--sql-file` override whose
+schema uses the catalog identifier they configured. The shared stroppy-vm
+fixture only defines `tpcds_rest`, so Impala verification there used a
+`--sql-file` override mapping the built-in schema to `tpcds_rest`; the built-in
+`tpch_rest` path was not exercised on that VM.
 
 When the driver is `trino` or `impala`, `tpch/tx` expects the tables to already
 exist. It does not run `drop_schema`, `load_data`, `create_indexes`, or `analyze`;
@@ -94,11 +114,14 @@ schema step is declared.
 
 Query-only engines support `--mode power-query-only` and
 `--mode throughput-query-only`, plus legacy query runs and generated streams.
-Those modes require an explicit `--query-seed` because no load or analyze step
-supplies one. Query parameters are rendered as literal SQL for both engines
-(Impala rejects bound parameters). RF1/RF2 refresh functions and the `power`,
-`throughput`, and `full` modes are rejected on Trino and Impala: those engines
-lack managed transactions, and `tpch/tx` does not load or mutate Iceberg tables.
+The named query-only modes require an explicit `--query-seed` because no load or
+analyze step supplies one; legacy query runs and generated streams use the
+default or explicit seed as usual. Query parameters are rendered as literal SQL
+for both engines (Impala rejects bound parameters). RF1/RF2 refresh functions
+and the `power`, `throughput`, and `full` modes are rejected on Trino and
+Impala: those engines lack managed transactions, and `tpch/tx` does not load or
+mutate Iceberg tables. `qualification` is also rejected because it compares
+PostgreSQL SF=1 answers and these engines do not run that load/validation path.
 This is a documented limitation; use the query-only modes until Iceberg refresh
 support is implemented.
 
@@ -201,8 +224,9 @@ The explicit graph modes are:
 - `full`: fresh load followed by two power/throughput runs on the evolving database.
 
 On Trino and Impala only `power-query-only` and `throughput-query-only` are
-available; `qualification`, `power`, `throughput`, and `full` are rejected
-before setup because those engines cannot run RF1/RF2.
+available; `qualification` is rejected because it requires the PostgreSQL SF=1
+answer-validation path, and `power`, `throughput`, and `full` are rejected
+because those engines cannot run RF1/RF2.
 
 ```bash
 # Complete two-run schedule; SF=1 defaults to two throughput streams.

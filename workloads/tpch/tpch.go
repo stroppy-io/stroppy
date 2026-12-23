@@ -198,6 +198,8 @@ func (w *workload) executeLegacyGraph(
 	)
 
 	switch {
+	case !selection.enabled && queryOnlyDriver(w.driverType):
+		legacy = append(legacy, step("workload", w.runQueries, settings.Policy()))
 	case !selection.enabled:
 		qualification = step("validate_answers", w.validate)
 		legacy = append(legacy, qualification, step("workload", w.runQueries, settings.Policy()))
@@ -210,7 +212,7 @@ func (w *workload) executeLegacyGraph(
 
 	g.Mode("legacy", "Preserve existing run and stream flags", append(legacySetup, legacy...)...)
 
-	if !selection.enabled {
+	if !selection.enabled && !queryOnlyDriver(w.driverType) {
 		g.Mode("qualification", "Qualification on unmodified data; no performance score",
 			append(slices.Clone(legacySetup), qualification)...)
 	}
