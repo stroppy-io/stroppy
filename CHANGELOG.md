@@ -12,7 +12,7 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 
 ### Added
 
-- TPC-C and TPC-H accept `--load-recovery=false` to skip durable load metadata checks and the load activation fence, so ordinary loads and traffic can run on servers that do not keep metadata rows such as pg-noop; the flag cannot be combined with `--load-id` or `--resume-load`.
+- TPC-C and TPC-H accept `--load-recovery=false` to skip durable load metadata checks and the load activation fence, so ordinary loads and traffic can run on servers that do not keep metadata rows such as pg-noop; the flag cannot be combined with `--load-id` or `--resume-load`. ([#325](https://github.com/stroppy-io/stroppy/pull/325))
 
 ## [6.7.1] - 2026-12-18
 
