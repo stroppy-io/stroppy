@@ -288,6 +288,12 @@ func isResetTempName(name, tableName string) bool {
 // never dropped. Without a catalog table, a non-empty prefix may belong to
 // another catalog sharing the warehouse, so a reset refuses to delete it.
 func (c *Config) ResetTable(ctx context.Context, cat *rest.Catalog, name string) error {
+	return c.resetTable(ctx, cat, name, nil)
+}
+
+func (c *Config) resetTable(
+	ctx context.Context, cat *rest.Catalog, name string, expected *iceberg.Schema,
+) error {
 	location := c.DataLocation(name)
 	identifier := table.Identifier{c.Namespace, name}
 
@@ -301,24 +307,7 @@ func (c *Config) ResetTable(ctx context.Context, cat *rest.Catalog, name string)
 	}
 
 	if err == nil {
-		if err := c.ValidateTableLocation(name, tbl.Location()); err != nil {
-			return err
-		}
-
-		if err := c.ensureResetListing(ctx, cat, identifier, name); err != nil {
-			return err
-		}
-
-		files, listErr := listPrefixFiles(ctx, c.Properties(), location)
-		if listErr != nil {
-			return fmt.Errorf("list %s data files: %w", name, listErr)
-		}
-
-		if err := c.resetOwnedTable(ctx, cat, identifier, name, IdentityOf(tbl), files); err != nil {
-			return err
-		}
-
-		return nil
+		return c.resetExistingTable(ctx, cat, identifier, name, tbl, expected)
 	}
 
 	empty, err := PrefixEmpty(ctx, c.Properties(), location)
@@ -330,6 +319,103 @@ func (c *Config) ResetTable(ctx context.Context, cat *rest.Catalog, name string)
 		return fmt.Errorf("%w: %s data exists but the catalog has no table %s.%s owning it; "+
 			"after a partial reset, remove %s with an S3 client before retrying",
 			ErrConfiguration, name, c.Namespace, name, location)
+	}
+
+	return nil
+}
+
+func (c *Config) resetExistingTable(
+	ctx context.Context, cat *rest.Catalog, identifier table.Identifier, name string,
+	tbl *table.Table, expected *iceberg.Schema,
+) error {
+	if err := c.ValidateTableLocation(name, tbl.Location()); err != nil {
+		return err
+	}
+
+	if expected != nil && !schemaMatches(tbl.Schema(), expected) {
+		return fmt.Errorf("%w: existing table %s.%s schema does not match the workload schema",
+			ErrConfiguration, c.Namespace, name)
+	}
+
+	if err := c.ensureResetListing(ctx, cat, identifier, name); err != nil {
+		return err
+	}
+
+	files, err := listPrefixFiles(ctx, c.Properties(), c.DataLocation(name))
+	if err != nil {
+		return fmt.Errorf("list %s data files: %w", name, err)
+	}
+
+	return c.resetOwnedTable(ctx, cat, identifier, name, IdentityOf(tbl), files)
+}
+
+func schemaMatches(existing, expected *iceberg.Schema) bool {
+	if existing == nil || expected == nil {
+		return false
+	}
+
+	existingFields, expectedFields := existing.Fields(), expected.Fields()
+	if len(existingFields) != len(expectedFields) {
+		return false
+	}
+
+	for index := range existingFields {
+		actual, want := existingFields[index], expectedFields[index]
+		if actual.Name != want.Name || actual.Required != want.Required || !actual.Type.Equals(want.Type) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// PreflightReset validates existing reset targets before any table is moved or
+// deleted. A catalog that omits listing or a table with an unexpected schema
+// fails here rather than after earlier targets were already replaced.
+func (c *Config) PreflightReset(ctx context.Context, cat *rest.Catalog, schemas []Schema) error {
+	listed := make(map[string]bool)
+
+	for identifier, err := range cat.ListTables(ctx, table.Identifier{c.Namespace}) {
+		if err != nil {
+			return fmt.Errorf("list reset targets in %s: %w", c.Namespace, err)
+		}
+
+		if len(identifier) == 2 && identifier[0] == c.Namespace {
+			listed[identifier[1]] = true
+		}
+	}
+
+	for _, schema := range schemas {
+		identifier := table.Identifier{c.Namespace, schema.Name}
+
+		existing, err := cat.LoadTable(ctx, identifier)
+		if errors.Is(err, catalog.ErrNoSuchTable) {
+			continue
+		}
+
+		if err != nil {
+			return fmt.Errorf("load %s: %w", schema.Name, err)
+		}
+
+		expected, convertErr := table.ArrowSchemaToIcebergWithFreshIDs(schema.ArrowSchema(), false)
+		if convertErr != nil {
+			return fmt.Errorf("convert %s schema: %w", schema.Name, convertErr)
+		}
+
+		if err := c.ValidateTableLocation(schema.Name, existing.Location()); err != nil {
+			return err
+		}
+
+		if !schemaMatches(existing.Schema(), expected) {
+			return fmt.Errorf("%w: existing table %s.%s schema does not match the workload schema",
+				ErrConfiguration, c.Namespace, schema.Name)
+		}
+
+		if !listed[schema.Name] {
+			return fmt.Errorf("%w: catalog does not list table %s.%s; reset needs table listing "+
+				"to recover an interrupted temporary registration",
+				ErrConfiguration, c.Namespace, schema.Name)
+		}
 	}
 
 	return nil
@@ -547,15 +633,15 @@ func (c *Config) ProvisionTable(
 ) (Table, error) {
 	identifier := table.Identifier{c.Namespace, schema.Name}
 
-	if reset {
-		if err := c.ResetTable(ctx, cat, schema.Name); err != nil {
-			return Table{}, err
-		}
-	}
-
 	icebergSchema, err := table.ArrowSchemaToIcebergWithFreshIDs(schema.ArrowSchema(), false)
 	if err != nil {
 		return Table{}, fmt.Errorf("convert %s schema: %w", schema.Name, err)
+	}
+
+	if reset {
+		if err := c.resetTable(ctx, cat, schema.Name, icebergSchema); err != nil {
+			return Table{}, err
+		}
 	}
 
 	tbl, err := cat.CreateTable(ctx, identifier, icebergSchema,

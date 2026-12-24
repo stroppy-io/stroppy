@@ -400,9 +400,11 @@ created by the first, so concurrent operations can fail without purging captured
 files or remove a replacement registration; stop it and retry. Reset requires
 REST catalog table listing and rename operations in addition to load and drop;
 catalogs or credentials that cannot list or rename tables now fail before moving
-the table. If a reset drops the catalog table but its purge then fails, remove
-the remaining prefix with an S3 client before retrying: the next run cannot
-prove that the prefix belongs to it. Selecting `load_data`
+the table. Reset refuses an existing table whose schema does not match the
+workload and preflights all target tables before resetting any; use a dedicated
+namespace per workload. If a reset drops the catalog table but its purge then
+fails, remove the remaining prefix with an S3 client before retrying: the next
+run cannot prove that the prefix belongs to it. Selecting `load_data`
 without `create_tables` requires an explicit `--reset=false` to append to the
 existing tables; otherwise the run is refused rather than silently duplicating
 the generated set. A failed insert or append clears just that attempt's upload;

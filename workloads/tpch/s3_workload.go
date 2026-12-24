@@ -244,6 +244,12 @@ func (w *s3Workload) ensureTables(ctx context.Context, reset bool) error {
 	}
 
 	cfg := w.config()
+	if reset {
+		if err := cfg.PreflightReset(ctx, w.catalog, tables); err != nil {
+			return err
+		}
+	}
+
 	w.tables = make([]icebergs3.Table, 0, len(tables))
 
 	for _, schema := range tables {

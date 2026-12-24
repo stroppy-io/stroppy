@@ -19,6 +19,7 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 ### Fixed
 
 - Retried and reset `tpcds/s3` and `tpch/s3` loads delete only failed-attempt or pre-reset files, and reset drops only the verified old table instance under a unique temporary registration, so a pending drop cannot remove a successor's distinct registration; concurrent resets remain unsupported. ([#326](https://github.com/stroppy-io/stroppy/pull/326))
+- `tpcds/s3` and `tpch/s3` reset refuses existing tables whose schema does not match the workload and validates reset targets before replacing any table. ([#326](https://github.com/stroppy-io/stroppy/pull/326))
 - `tpcds/s3` and `tpch/s3` reset recovers temporary registrations from interrupted runs, including older unsuffixed names, and requires catalog table listing and rename operations before moving a table. ([#326](https://github.com/stroppy-io/stroppy/pull/326))
 - `tpcds/s3` and `tpch/s3` preserve the provisioned table identity and snapshot across steps, and verification reopens tables without provisioning replacements. ([#326](https://github.com/stroppy-io/stroppy/pull/326))
 - Trino and Impala execute literal-rendered SQL without rescanning it for bind parameters, so queries containing comments or quoted colons such as `/* :USD */` run unchanged. ([#326](https://github.com/stroppy-io/stroppy/pull/326))

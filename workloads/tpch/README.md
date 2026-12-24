@@ -139,7 +139,9 @@ temporary registration to the public name or reset the replacement created by th
 first, so concurrent operations can fail without purging captured files or remove
 a replacement registration. Reset requires REST catalog table listing and rename
 operations in addition to load and drop; catalogs or credentials that cannot list
-or rename tables fail before moving the table.
+or rename tables fail before moving the table. Reset refuses an existing table
+whose schema does not match the workload and preflights all target tables before
+resetting any; use a dedicated namespace per workload.
 
 ## Setup and execution
 

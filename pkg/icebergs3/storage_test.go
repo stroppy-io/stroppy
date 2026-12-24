@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/apache/iceberg-go"
 	"github.com/stretchr/testify/require"
 )
 
@@ -65,4 +66,36 @@ func TestResetTempNamesAreUniqueAndMatchOnlyTheirTable(t *testing.T) {
 	require.True(t, isResetTempName(resetTempPrefix+"lineitem", "lineitem"))
 	require.False(t, isResetTempName(resetTempPrefix+"lineitem_short", "lineitem"))
 	require.False(t, isResetTempName(resetTempPrefix+"lineitem_"+strings.Repeat("z", resetTempTokenLen), "lineitem"))
+}
+
+func TestSchemaMatchesComparesNamesTypesAndRequired(t *testing.T) {
+	existing := iceberg.NewSchema(0,
+		iceberg.NestedField{ID: 10, Name: "id", Type: iceberg.Int32Type{}, Required: true},
+		iceberg.NestedField{ID: 11, Name: "name", Type: iceberg.StringType{}},
+	)
+	sameShape := iceberg.NewSchema(0,
+		iceberg.NestedField{ID: 1, Name: "id", Type: iceberg.Int32Type{}, Required: true},
+		iceberg.NestedField{ID: 2, Name: "name", Type: iceberg.StringType{}},
+	)
+	require.True(t, schemaMatches(existing, sameShape))
+
+	changedType := iceberg.NewSchema(0,
+		iceberg.NestedField{ID: 1, Name: "id", Type: iceberg.Int64Type{}, Required: true},
+		iceberg.NestedField{ID: 2, Name: "name", Type: iceberg.StringType{}},
+	)
+	require.False(t, schemaMatches(existing, changedType))
+
+	changedRequired := iceberg.NewSchema(0,
+		iceberg.NestedField{ID: 1, Name: "id", Type: iceberg.Int32Type{}},
+		iceberg.NestedField{ID: 2, Name: "name", Type: iceberg.StringType{}},
+	)
+	require.False(t, schemaMatches(existing, changedRequired))
+
+	changedName := iceberg.NewSchema(0,
+		iceberg.NestedField{ID: 1, Name: "key", Type: iceberg.Int32Type{}, Required: true},
+		iceberg.NestedField{ID: 2, Name: "name", Type: iceberg.StringType{}},
+	)
+	require.False(t, schemaMatches(existing, changedName))
+	require.False(t, schemaMatches(nil, sameShape))
+	require.False(t, schemaMatches(existing, nil))
 }
