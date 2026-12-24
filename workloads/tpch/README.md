@@ -128,7 +128,9 @@ This is a documented limitation; use the query-only modes until Iceberg refresh
 support is implemented. `tpch/s3` reset uses the shared TPC-DS table-reset
 procedure; if a reset is interrupted after moving a table to its unique
 `__stroppy_reset_<table>_<token>` registration, retry with the current binary so
-recovery reconciles it before downgrading or removing S3 data.
+recovery reconciles it before downgrading or removing S3 data. Do not run resets
+or recovery for the same table concurrently; one fails without purging captured
+files.
 
 ## Setup and execution
 

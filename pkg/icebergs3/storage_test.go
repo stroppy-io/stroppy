@@ -62,7 +62,7 @@ func TestResetTempNamesAreUniqueAndMatchOnlyTheirTable(t *testing.T) {
 	require.True(t, isResetTempName(secondTemp, "lineitem"))
 	require.False(t, isResetTempName(firstTemp, "orders"))
 	require.False(t, isResetTempName(resetTempName("orders", first), "lineitem"))
-	require.False(t, isResetTempName(resetTempPrefix+"lineitem", "lineitem"))
+	require.True(t, isResetTempName(resetTempPrefix+"lineitem", "lineitem"))
 	require.False(t, isResetTempName(resetTempPrefix+"lineitem_short", "lineitem"))
 	require.False(t, isResetTempName(resetTempPrefix+"lineitem_"+strings.Repeat("z", resetTempTokenLen), "lineitem"))
 }

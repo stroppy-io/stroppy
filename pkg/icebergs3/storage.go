@@ -264,6 +264,10 @@ func newResetTempToken() (string, error) {
 func resetTempPrefixFor(name string) string { return resetTempPrefix + name + "_" }
 
 func isResetTempName(name, tableName string) bool {
+	if name == resetTempPrefix+tableName {
+		return true
+	}
+
 	prefix := resetTempPrefixFor(tableName)
 	if !strings.HasPrefix(name, prefix) {
 		return false
@@ -298,6 +302,10 @@ func (c *Config) ResetTable(ctx context.Context, cat *rest.Catalog, name string)
 
 	if err == nil {
 		if err := c.ValidateTableLocation(name, tbl.Location()); err != nil {
+			return err
+		}
+
+		if err := c.ensureResetListing(ctx, cat, identifier, name); err != nil {
 			return err
 		}
 
@@ -343,6 +351,24 @@ func (c *Config) resetTempIdentifiers(
 	}
 
 	return identifiers, nil
+}
+
+func (c *Config) ensureResetListing(
+	ctx context.Context, cat *rest.Catalog, identifier table.Identifier, name string,
+) error {
+	for listed, err := range cat.ListTables(ctx, table.Identifier{c.Namespace}) {
+		if err != nil {
+			return fmt.Errorf("list reset registrations for %s: %w", name, err)
+		}
+
+		if len(listed) == 2 && listed[0] == c.Namespace && listed[1] == identifier[1] {
+			return nil
+		}
+	}
+
+	return fmt.Errorf("%w: catalog does not list table %s.%s; reset needs table listing "+
+		"to recover an interrupted temporary registration",
+		ErrConfiguration, c.Namespace, name)
 }
 
 // recoverInterruptedReset reconciles previous resets that stopped after moving
