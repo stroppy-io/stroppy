@@ -105,7 +105,8 @@ func defineS3(d *bench.Def) error {
 	w.catalogOAuth2ServerURI, _ = d.Param.String("catalog-oauth2-server-uri", "",
 		"Iceberg REST OAuth2 token endpoint override.")
 	w.warehouse, _ = d.Param.String("warehouse", "s3://warehouse", "S3 warehouse location; the bucket must exist.")
-	w.namespace, _ = d.Param.String("namespace", "tpch", "Iceberg namespace to create and load tables into.")
+	w.namespace, _ = d.Param.String("namespace", "tpch",
+		"Iceberg namespace to create and load tables into; built-in Impala registrations expect tpch.")
 	w.endpoint, _ = d.Param.String("s3-endpoint", "", "S3 endpoint override; empty uses AWS S3.")
 	w.region, _ = d.Param.String("s3-region", "", "S3 region; empty uses the AWS default region.")
 	w.scaleFactor, _ = d.Param.Float64("scale-factor", 1, "TPC-H scale factor.")

@@ -98,7 +98,11 @@ Trino needs the matching Iceberg REST catalog settings in its catalog properties
 file (see the `tpcds/s3` documentation for OAuth2/Polaris examples). Impala
 registers external Iceberg tables through the REST catalog configured as
 `tpch_rest` in `hive-site.xml`; `schema.impala.sql` maps each table to
-`tpch.<table>` in that catalog. Impala 4.5.3 maps only `s3a://` paths to its S3
+`tpch.<table>` in that catalog. Because the built-in schema hardcodes both the
+catalog and namespace, load with `tpch/s3 --namespace tpch` (the default) for
+built-in Impala queries; another namespace requires a `--sql-file` override whose
+`create_schema` maps the tables to that namespace. Impala 4.5.3 maps only
+`s3a://` paths to its S3
 filesystem, so load with an `s3a://` warehouse when Impala reads the dataset.
 The local fixture (`test/impala_conf/hive-site.xml`) defines both `tpcds_rest`
 and `tpch_rest` against the same REST catalog. Existing deployments whose
