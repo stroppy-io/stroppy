@@ -28,6 +28,7 @@ import (
 // where the parent context is already canceled.
 const (
 	attemptCleanupTimeout = 30 * time.Second
+	resetPurgeTimeout     = 5 * time.Minute
 	retryBaseDelay        = 250 * time.Millisecond
 	retryMaxDelay         = 2 * time.Second
 	retryMaxShift         = 3
@@ -399,6 +400,11 @@ func (c *Config) planResetTables(
 	for _, schema := range schemas {
 		identifier := table.Identifier{c.Namespace, schema.Name}
 
+		expected, err := table.ArrowSchemaToIcebergWithFreshIDs(schema.ArrowSchema(), false)
+		if err != nil {
+			return nil, fmt.Errorf("convert %s schema: %w", schema.Name, err)
+		}
+
 		tbl, err := cat.LoadTable(ctx, identifier)
 		if errors.Is(err, catalog.ErrNoSuchTable) {
 			continue
@@ -410,6 +416,11 @@ func (c *Config) planResetTables(
 
 		if err := c.ValidateTableLocation(schema.Name, tbl.Location()); err != nil {
 			return nil, err
+		}
+
+		if !schemaMatches(tbl.Schema(), expected) {
+			return nil, fmt.Errorf("%w: existing table %s.%s schema does not match the workload schema",
+				ErrConfiguration, c.Namespace, schema.Name)
 		}
 
 		files, err := listPrefixFiles(ctx, c.Properties(), c.DataLocation(schema.Name))
@@ -512,22 +523,38 @@ func (c *Config) dropAndPurgeResetTables(
 		}
 
 		if err := cat.DropTable(ctx, plan.tempIdentifier); err != nil {
-			rollbackErr := c.rollbackResetTables(ctx, cat, plans[:index], plans[index:])
+			dropped := plans[:index]
+
+			remaining := plans[index:]
+			if _, loadErr := cat.LoadTable(ctx, plan.tempIdentifier); errors.Is(loadErr, catalog.ErrNoSuchTable) {
+				dropped = plans[:index+1]
+				remaining = plans[index+1:]
+			}
+
+			rollbackErr := c.rollbackResetTables(ctx, cat, dropped, remaining)
 
 			return errors.Join(fmt.Errorf("drop reset table %s: %w", plan.tempIdentifier[1], err),
 				rollbackErr)
 		}
 	}
 
+	var purgeErr error
+
 	for index := range plans {
 		plan := &plans[index]
-		if err := PurgePaths(ctx, c.Properties(), plan.files); err != nil {
-			return fmt.Errorf("reset %s data: %w (catalog table %s.%s was dropped; remove %s manually before retrying)",
-				plan.schemaName, err, c.Namespace, plan.schemaName, c.DataLocation(plan.schemaName))
+		purgeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), resetPurgeTimeout)
+		err := PurgePaths(purgeCtx, c.Properties(), plan.files)
+
+		cancel()
+
+		if err != nil {
+			purgeErr = errors.Join(purgeErr, fmt.Errorf(
+				"reset %s data: %w (catalog table %s.%s was dropped; remove %s manually before retrying)",
+				plan.schemaName, err, c.Namespace, plan.schemaName, c.DataLocation(plan.schemaName)))
 		}
 	}
 
-	return nil
+	return purgeErr
 }
 
 func (c *Config) rollbackResetTables(
@@ -535,9 +562,12 @@ func (c *Config) rollbackResetTables(
 ) error {
 	var errs error
 
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), attemptCleanupTimeout)
+	defer cancel()
+
 	for index := range dropped {
 		plan := &dropped[index]
-		if _, err := cat.RegisterTable(ctx, plan.identifier, plan.metadataLocation); err != nil {
+		if _, err := cat.RegisterTable(cleanupCtx, plan.identifier, plan.metadataLocation); err != nil {
 			errs = errors.Join(errs, fmt.Errorf("restore dropped table %s.%s: %w",
 				c.Namespace, plan.schemaName, err))
 		}
@@ -947,8 +977,6 @@ func restoreRenamedTable(ctx context.Context, cat *rest.Catalog, from, to table.
 func (c *Config) ProvisionTable(
 	ctx context.Context, cat *rest.Catalog, schema Schema, reset bool,
 ) (Table, error) {
-	identifier := table.Identifier{c.Namespace, schema.Name}
-
 	icebergSchema, err := table.ArrowSchemaToIcebergWithFreshIDs(schema.ArrowSchema(), false)
 	if err != nil {
 		return Table{}, fmt.Errorf("convert %s schema: %w", schema.Name, err)
@@ -960,10 +988,31 @@ func (c *Config) ProvisionTable(
 		}
 	}
 
+	return c.createTable(ctx, cat, schema, icebergSchema, !reset)
+}
+
+// CreateTable creates a new table without reusing an existing registration.
+func (c *Config) CreateTable(
+	ctx context.Context, cat *rest.Catalog, schema Schema,
+) (Table, error) {
+	icebergSchema, err := table.ArrowSchemaToIcebergWithFreshIDs(schema.ArrowSchema(), false)
+	if err != nil {
+		return Table{}, fmt.Errorf("convert %s schema: %w", schema.Name, err)
+	}
+
+	return c.createTable(ctx, cat, schema, icebergSchema, false)
+}
+
+func (c *Config) createTable(
+	ctx context.Context, cat *rest.Catalog, schema Schema,
+	icebergSchema *iceberg.Schema, reuse bool,
+) (Table, error) {
+	identifier := table.Identifier{c.Namespace, schema.Name}
+
 	tbl, err := cat.CreateTable(ctx, identifier, icebergSchema,
 		catalog.WithLocation(c.TableLocation(schema.Name)),
 		catalog.WithProperties(iceberg.Properties{"format-version": "2"}))
-	if err != nil && !reset && errors.Is(err, catalog.ErrTableAlreadyExists) {
+	if err != nil && reuse && errors.Is(err, catalog.ErrTableAlreadyExists) {
 		// Without reset, reuse tables an earlier run created instead of
 		// failing because create_tables was not selected.
 		tbl, err = c.ReuseTable(ctx, cat, schema.Name)
