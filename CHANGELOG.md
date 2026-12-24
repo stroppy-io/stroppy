@@ -12,7 +12,7 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 
 ### Added
 
-- TPC-DS generated query streams and read-only `--query-benchmark` now run on YDB, rendering YQL for YDB cross joins, date-string comparisons, builtins, and CTE column aliases. Full `--benchmark=true` maintenance on YDB remains unavailable.
+- TPC-DS generated query streams and read-only `--query-benchmark` now run on YDB, rendering YQL for YDB cross joins, date-string comparisons, builtins, and CTE column aliases. Full `--benchmark=true` maintenance on YDB remains unavailable. ([#329](https://github.com/stroppy-io/stroppy/pull/329))
 
 ## [6.7.1] - 2026-12-18
 
