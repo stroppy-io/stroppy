@@ -62,7 +62,10 @@ catalog and S3 flags of `tpcds/s3`: `--catalog-uri`, `--catalog-warehouse`,
 `--warehouse`, `--namespace`, `--s3-endpoint`, `--s3-region`, `--scale-factor`,
 `--load-workers`, `--file-rows`, `--load-retries`, and `--reset`. S3 credentials
 come from the AWS default chain (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, or
-a profile), not from workload flags.
+a profile), not from workload flags. `--reset` defaults to true: for an existing
+matching dataset, reset drops catalog registrations and purges captured files
+before loading replacements. `--reset=false` reuses existing tables and may
+append duplicate data.
 
 ```bash
 AWS_ACCESS_KEY_ID=stroppy AWS_SECRET_ACCESS_KEY=stroppy-local-only \
@@ -102,7 +105,10 @@ and `tpch_rest` against the same REST catalog. Existing deployments whose
 containing all 22 query bodies and a schema that uses the catalog identifier
 they configured (copy `impala.sql`, add the `create_schema` section from
 `schema.impala.sql`, and change the catalog identifier; `schema.impala.sql`
-alone is not a valid override). The shared stroppy-vm
+alone is not a valid override). Before running queries with an override, verify
+every existing table registration references the intended catalog and tables
+(for example with `SHOW CREATE TABLE`), because the override replaces the
+built-in schema validation. The shared stroppy-vm
 fixture only defines `tpcds_rest`, so Impala verification there used a
 `--sql-file` override mapping the built-in schema to `tpcds_rest`; the built-in
 `tpch_rest` path was not exercised on that VM.
@@ -141,8 +147,10 @@ first, so concurrent operations can fail without purging captured files or remov
 a replacement registration. Reset requires REST catalog table listing and rename
 operations in addition to load and drop; catalogs or credentials that cannot list
 or rename tables fail before moving the table. Reset refuses an existing table
-whose schema does not match the workload and preflights all target tables before
-resetting any; use a dedicated namespace per workload.
+whose schema does not match the workload, preflights all target tables, moves
+every existing target aside before dropping any, and verifies temporary
+registrations are listed; a rename refusal aborts without purging earlier
+tables. Use a dedicated namespace per workload.
 
 ## Setup and execution
 

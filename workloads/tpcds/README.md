@@ -386,9 +386,12 @@ Run `test/impala_conf/prepare.sh` first: it extracts the `hadoop-aws` and AWS
 SDK v2 jars the Hive metastore image does not ship.
 
 `--file-rows` controls rows per Parquet file (default 65536); `--load-retries`
-retries a table from a fresh source after a transient S3 error. A reset captures
-the table's data prefix and validates the catalog, warehouse, namespace, and
-endpoint first, then moves the catalog table aside before dropping it and
+retries a table from a fresh source after a transient S3 error. `--reset`
+defaults to true: for an existing matching dataset, reset drops catalog
+registrations and purges captured files before loading replacements;
+`--reset=false` reuses existing tables and may append duplicate data. A reset
+captures the table's data prefix and validates the catalog, warehouse, namespace,
+and endpoint first, then moves the catalog table aside before dropping it and
 purging only the captured files. If the catalog has no table there, a non-empty
 prefix is refused so a shared warehouse is never purged. A reset interrupted
 after moving the table leaves a unique `__stroppy_reset_<table>_<token>`
@@ -401,10 +404,12 @@ files or remove a replacement registration; stop it and retry. Reset requires
 REST catalog table listing and rename operations in addition to load and drop;
 catalogs or credentials that cannot list or rename tables now fail before moving
 the table. Reset refuses an existing table whose schema does not match the
-workload and preflights all target tables before resetting any; use a dedicated
-namespace per workload. If a reset drops the catalog table but its purge then
-fails, remove the remaining prefix with an S3 client before retrying: the next
-run cannot prove that the prefix belongs to it. Selecting `load_data`
+workload, preflights all target tables, moves every existing target aside before
+dropping any, and verifies temporary registrations are listed; a rename refusal
+aborts without purging earlier tables. Use a dedicated namespace per workload.
+If a reset drops the catalog table but its purge then fails, remove the remaining
+prefix with an S3 client before retrying: the next run cannot prove that the
+prefix belongs to it. Selecting `load_data`
 without `create_tables` requires an explicit `--reset=false` to append to the
 existing tables; otherwise the run is refused rather than silently duplicating
 the generated set. A failed insert or append clears just that attempt's upload;

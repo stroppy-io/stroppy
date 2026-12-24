@@ -351,6 +351,216 @@ func (c *Config) resetExistingTable(
 	return c.resetOwnedTable(ctx, cat, identifier, name, IdentityOf(tbl), files)
 }
 
+type resetPlan struct {
+	schemaName       string
+	identifier       table.Identifier
+	tempIdentifier   table.Identifier
+	expected         TableIdentity
+	files            []string
+	metadataLocation string
+}
+
+// ResetTables resets all existing target tables as one batch: every target is
+// validated and moved aside before any table is dropped or files are purged, so
+// a catalog that refuses a later rename aborts without replacing earlier tables.
+func (c *Config) ResetTables(ctx context.Context, cat *rest.Catalog, schemas []Schema) error {
+	if err := c.PreflightReset(ctx, cat, schemas); err != nil {
+		return err
+	}
+
+	for _, schema := range schemas {
+		identifier := table.Identifier{c.Namespace, schema.Name}
+		if err := c.recoverInterruptedReset(ctx, cat, identifier, schema.Name); err != nil {
+			return err
+		}
+	}
+
+	plans, err := c.planResetTables(ctx, cat, schemas)
+	if err != nil || len(plans) == 0 {
+		return err
+	}
+
+	if err := c.renameResetTables(ctx, cat, plans); err != nil {
+		return err
+	}
+
+	if err := c.verifyResetTempsListed(ctx, cat, plans); err != nil {
+		return errors.Join(err, c.restoreResetPlans(ctx, cat, plans))
+	}
+
+	return c.dropAndPurgeResetTables(ctx, cat, plans)
+}
+
+func (c *Config) planResetTables(
+	ctx context.Context, cat *rest.Catalog, schemas []Schema,
+) ([]resetPlan, error) {
+	plans := make([]resetPlan, 0, len(schemas))
+
+	for _, schema := range schemas {
+		identifier := table.Identifier{c.Namespace, schema.Name}
+
+		tbl, err := cat.LoadTable(ctx, identifier)
+		if errors.Is(err, catalog.ErrNoSuchTable) {
+			continue
+		}
+
+		if err != nil {
+			return nil, fmt.Errorf("load %s: %w", schema.Name, err)
+		}
+
+		if err := c.ValidateTableLocation(schema.Name, tbl.Location()); err != nil {
+			return nil, err
+		}
+
+		files, err := listPrefixFiles(ctx, c.Properties(), c.DataLocation(schema.Name))
+		if err != nil {
+			return nil, fmt.Errorf("list %s data files: %w", schema.Name, err)
+		}
+
+		token, err := newResetTempToken()
+		if err != nil {
+			return nil, fmt.Errorf("reset %s: %w", schema.Name, err)
+		}
+
+		plans = append(plans, resetPlan{
+			schemaName: schema.Name,
+			identifier: identifier,
+			tempIdentifier: table.Identifier{
+				c.Namespace, resetTempName(schema.Name, token),
+			},
+			expected:         IdentityOf(tbl),
+			files:            files,
+			metadataLocation: tbl.MetadataLocation(),
+		})
+	}
+
+	return plans, nil
+}
+
+func (c *Config) renameResetTables(ctx context.Context, cat *rest.Catalog, plans []resetPlan) error {
+	for index := range plans {
+		plan := &plans[index]
+		if _, err := cat.RenameTable(ctx, plan.identifier, plan.tempIdentifier); err != nil {
+			reconcileErr := c.reconcileRenameError(ctx, cat, plan.identifier, plan.tempIdentifier,
+				plan.schemaName, err)
+			rollbackErr := c.restoreResetPlans(ctx, cat, plans[:index])
+
+			return errors.Join(fmt.Errorf("rename %s for reset: %w", plan.schemaName, err),
+				reconcileErr, rollbackErr)
+		}
+
+		moved, err := cat.LoadTable(ctx, plan.tempIdentifier)
+		if err != nil || IdentityOf(moved) != plan.expected {
+			restoreErr := restoreRenamedTable(ctx, cat, plan.tempIdentifier, plan.identifier)
+
+			rollbackErr := c.restoreResetPlans(ctx, cat, plans[:index])
+			if err != nil {
+				return errors.Join(fmt.Errorf("load reset table %s: %w", plan.tempIdentifier[1], err),
+					restoreErr, rollbackErr)
+			}
+
+			return errors.Join(fmt.Errorf("%w: table %s.%s changed during reset; restored",
+				ErrConfiguration, c.Namespace, plan.schemaName), restoreErr, rollbackErr)
+		}
+	}
+
+	return nil
+}
+
+func (c *Config) verifyResetTempsListed(
+	ctx context.Context, cat *rest.Catalog, plans []resetPlan,
+) error {
+	listed := make(map[string]bool)
+
+	for identifier, err := range cat.ListTables(ctx, table.Identifier{c.Namespace}) {
+		if err != nil {
+			return fmt.Errorf("list reset targets in %s: %w", c.Namespace, err)
+		}
+
+		if len(identifier) == 2 && identifier[0] == c.Namespace {
+			listed[identifier[1]] = true
+		}
+	}
+
+	for index := range plans {
+		plan := &plans[index]
+		if !listed[plan.tempIdentifier[1]] {
+			return fmt.Errorf("%w: catalog does not list temporary reset table %s.%s",
+				ErrConfiguration, c.Namespace, plan.tempIdentifier[1])
+		}
+	}
+
+	return nil
+}
+
+func (c *Config) dropAndPurgeResetTables(
+	ctx context.Context, cat *rest.Catalog, plans []resetPlan,
+) error {
+	for index := range plans {
+		plan := &plans[index]
+
+		beforeDrop, err := cat.LoadTable(ctx, plan.tempIdentifier)
+		if err != nil || IdentityOf(beforeDrop) != plan.expected {
+			rollbackErr := c.rollbackResetTables(ctx, cat, plans[:index], plans[index:])
+			if err != nil {
+				return errors.Join(fmt.Errorf("reload reset table %s: %w", plan.tempIdentifier[1], err),
+					rollbackErr)
+			}
+
+			return errors.Join(fmt.Errorf("%w: table %s.%s changed during reset; restored",
+				ErrConfiguration, c.Namespace, plan.schemaName), rollbackErr)
+		}
+
+		if err := cat.DropTable(ctx, plan.tempIdentifier); err != nil {
+			rollbackErr := c.rollbackResetTables(ctx, cat, plans[:index], plans[index:])
+
+			return errors.Join(fmt.Errorf("drop reset table %s: %w", plan.tempIdentifier[1], err),
+				rollbackErr)
+		}
+	}
+
+	for index := range plans {
+		plan := &plans[index]
+		if err := PurgePaths(ctx, c.Properties(), plan.files); err != nil {
+			return fmt.Errorf("reset %s data: %w (catalog table %s.%s was dropped; remove %s manually before retrying)",
+				plan.schemaName, err, c.Namespace, plan.schemaName, c.DataLocation(plan.schemaName))
+		}
+	}
+
+	return nil
+}
+
+func (c *Config) rollbackResetTables(
+	ctx context.Context, cat *rest.Catalog, dropped, remaining []resetPlan,
+) error {
+	var errs error
+
+	for index := range dropped {
+		plan := &dropped[index]
+		if _, err := cat.RegisterTable(ctx, plan.identifier, plan.metadataLocation); err != nil {
+			errs = errors.Join(errs, fmt.Errorf("restore dropped table %s.%s: %w",
+				c.Namespace, plan.schemaName, err))
+		}
+	}
+
+	return errors.Join(errs, c.restoreResetPlans(ctx, cat, remaining))
+}
+
+func (c *Config) restoreResetPlans(
+	ctx context.Context, cat *rest.Catalog, plans []resetPlan,
+) error {
+	var errs error
+
+	for index := range plans {
+		plan := &plans[index]
+		if err := restoreRenamedTable(ctx, cat, plan.tempIdentifier, plan.identifier); err != nil {
+			errs = errors.Join(errs, fmt.Errorf("restore %s: %w", plan.schemaName, err))
+		}
+	}
+
+	return errs
+}
+
 func schemaMatches(existing, expected *iceberg.Schema) bool {
 	if existing == nil || expected == nil {
 		return false
