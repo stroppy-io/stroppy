@@ -12,15 +12,15 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 
 ### Added
 
-- TPC-H generated streams, power/throughput modes, and RF1/RF2 refresh functions now run on YDB and Picodata with retained sessions; YDB refresh writes use serializable transactions, while Picodata reports `non_atomic_refresh`/`non_atomic` because its server accepts `BEGIN`/`COMMIT` but does not roll back writes.
-- YDB and Picodata drivers now provide dedicated retained sessions for query streams and refresh workers.
+- TPC-H generated streams, power/throughput modes, and RF1/RF2 refresh functions now run on YDB and Picodata with retained sessions; YDB refresh writes use serializable transactions, while Picodata reports `non_atomic_refresh`/`non_atomic` because its server accepts `BEGIN`/`COMMIT` but does not roll back writes. ([#327](https://github.com/stroppy-io/stroppy/pull/327))
+- YDB and Picodata drivers now provide dedicated retained sessions for query streams and refresh workers. ([#327](https://github.com/stroppy-io/stroppy/pull/327))
 
 ### Fixed
 
-- TPC-H named modes and generated streams apply `--pico-motion-row-max` and `--pico-vdbe-opcode-max` options to measured Picodata queries, matching legacy query runs.
-- Retained-session connection validation no longer deadlocks when a YDB or MySQL session loses its connection during an active transaction or result set.
-- MySQL and TiDB retained sessions report an open result cursor as busy instead of invalidating a healthy connection.
-- TPC-H RF1 inserts on YDB are chunked to stay within YDB's default query-text limit.
+- TPC-H named modes and generated streams apply `--pico-motion-row-max` and `--pico-vdbe-opcode-max` options to measured Picodata queries, matching legacy query runs. ([#327](https://github.com/stroppy-io/stroppy/pull/327))
+- Retained-session connection validation no longer deadlocks when a YDB or MySQL session loses its connection during an active transaction or result set. ([#327](https://github.com/stroppy-io/stroppy/pull/327))
+- MySQL and TiDB retained sessions report an open result cursor as busy instead of invalidating a healthy connection. ([#327](https://github.com/stroppy-io/stroppy/pull/327))
+- TPC-H RF1 inserts on YDB are chunked to stay within YDB's default query-text limit. ([#327](https://github.com/stroppy-io/stroppy/pull/327))
 
 ## [6.7.1] - 2026-12-18
 
