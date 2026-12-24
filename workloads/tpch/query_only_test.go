@@ -54,6 +54,23 @@ func TestQueryOnlyEnginesRequireExplicitSeed(t *testing.T) {
 	}
 }
 
+func TestQueryOnlyEnginesRejectNonFiniteScale(t *testing.T) {
+	catalog, err := bench.NewCatalog(Test)
+	require.NoError(t, err)
+
+	for _, driver := range []bench.DriverTypeName{bench.DriverTrino, bench.DriverImpala} {
+		for _, scale := range []string{"NaN", "+Inf", "-Inf"} {
+			_, resolveErr := catalog.ResolveRun("tpch/tx", bench.RunOptions{
+				Params: bench.ParamInputs{CLI: map[string]string{
+					"mode": "power-query-only", "scale-factor": scale, "query-seed": "19620718",
+				}},
+				Drivers: map[string]bench.DriverConfig{"default": {Kind: driver}},
+			})
+			require.Error(t, resolveErr, string(driver)+"/"+scale)
+		}
+	}
+}
+
 func TestQueryOnlyEnginesDeclareQueryOnlySetup(t *testing.T) {
 	for _, driver := range []bench.DriverTypeName{bench.DriverTrino, bench.DriverImpala} {
 		t.Run(string(driver), func(t *testing.T) {

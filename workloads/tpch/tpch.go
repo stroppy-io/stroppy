@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -22,7 +23,7 @@ import (
 )
 
 var (
-	errScaleFactorMustBePositive = errors.New("SCALE_FACTOR must be positive")
+	errScaleFactorMustBePositive = errors.New("SCALE_FACTOR must be finite and positive")
 	errPicodataLimitsDriver      = errors.New("picodata query limits require the picodata driver")
 )
 
@@ -97,7 +98,7 @@ func define(d *bench.Def) error {
 		"Built-in SQL dialect: pg, or gp for Greenplum-family MPP servers; empty selects by driver.",
 		bench.OneOf("", "pg", mpp.Dialect))
 
-	if w.scaleFactor <= 0 {
+	if math.IsNaN(w.scaleFactor) || math.IsInf(w.scaleFactor, 0) || w.scaleFactor <= 0 {
 		return fmt.Errorf("%w, got %v", errScaleFactorMustBePositive, w.scaleFactor)
 	}
 

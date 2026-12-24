@@ -138,8 +138,8 @@ func defineS3(d *bench.Def) error {
 		return err
 	}
 
-	if w.scaleFactor <= 0 {
-		return fmt.Errorf("%w: scale factor must be positive, got %g", errS3Configuration, w.scaleFactor)
+	if math.IsNaN(w.scaleFactor) || math.IsInf(w.scaleFactor, 0) || w.scaleFactor <= 0 {
+		return fmt.Errorf("%w: scale factor must be finite and positive, got %g", errS3Configuration, w.scaleFactor)
 	}
 
 	w.report = s3LoadReport{
