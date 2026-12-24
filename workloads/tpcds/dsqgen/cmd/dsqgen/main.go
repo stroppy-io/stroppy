@@ -78,8 +78,8 @@ func main() {
 	}
 }
 
-// markStatements splits a query's body on ';' and emits one `--= name[_b]`
-// section per statement (queries 14/23/24/39 are two-part).
+// markStatements emits one `--= name[_b]` section per logical statement
+// (queries 14/23/24/39 are two-part), keeping leading PRAGMAs attached.
 func markStatements(q dsqgen.Query) string {
 	var out strings.Builder
 	stmts := dsqgen.SplitStatements(q.SQL)

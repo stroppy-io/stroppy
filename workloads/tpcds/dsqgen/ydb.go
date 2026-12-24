@@ -59,6 +59,7 @@ func ydbRewriteStatement(query, stmt string) string {
 	stmt = rewriteFunctionCalls(stmt, "round", ydbRoundArgs)
 	stmt = rewriteFunctionCalls(stmt, "upper", ydbUpperArgs)
 	stmt = rewriteFunctionCalls(stmt, "substr", ydbSubstrArgs)
+	stmt = rewriteFunctionCalls(stmt, "stddev_samp", ydbStddevSampArgs)
 	switch query {
 	case "query47", "query57":
 		stmt = aliasYDBCTEQualifiedColumns(stmt, "v2 as(")
@@ -270,6 +271,14 @@ func ydbRoundArgs(args []string) string {
 		return fmt.Sprintf("Math::Round(%s, %s)", value, strings.TrimSpace(precision[1:]))
 	}
 	return fmt.Sprintf("Math::Round(%s, -(%s))", value, precision)
+}
+
+func ydbStddevSampArgs(args []string) string {
+	if len(args) != 1 {
+		return "stddev_samp(" + strings.Join(args, ", ") + ")"
+	}
+	arg := strings.TrimSpace(args[0])
+	return fmt.Sprintf("(case when Math::IsNaN(stddev_samp(%s)) then null else stddev_samp(%s) end)", arg, arg)
 }
 
 func ydbUpperArgs(args []string) string {

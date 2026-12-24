@@ -65,7 +65,7 @@ func TestGeneratedStreamsAreRefusedWhereTheGeneratorCannot(t *testing.T) {
 }
 
 // TestALoadOnlyRunIsNotRefusedForAStreamItNeverGenerates pins the guard to what it
-// guards. The refusal exists because the generator cannot render those engines' streams,
+// guards. The refusal exists because the generator cannot render Picodata's streams,
 // so a run that excludes the workload step reaches no generator and must be allowed to
 // load — refusing it answered a question nobody asked.
 func TestALoadOnlyRunIsNotRefusedForAStreamItNeverGenerates(t *testing.T) {

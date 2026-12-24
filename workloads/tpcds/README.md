@@ -211,14 +211,16 @@ checked-in dialect files for the exact rewrites.
 
 Ordinary runs retain the load and query-only behavior above. Opt into the complete
 execution sequence on PostgreSQL, Greenplum-family servers (`--sql-dialect gp`),
-MySQL, or MariaDB (`--sql-dialect mariadb`). YDB supports generated query streams
-and read-only `--query-benchmark`, but not the full `--benchmark=true` maintenance
-sequence yet:
+MySQL, or MariaDB (`--sql-dialect mariadb`):
 
 ```bash
 ./build/stroppy run tpcds -d pg -D url=postgres://... \
   --benchmark=true --scale-factor 1 --streams 4
 ```
+
+YDB supports generated query streams and read-only `--query-benchmark`, but not
+the full `--benchmark=true` maintenance sequence yet (see the YDB dialect status
+above).
 
 `--benchmark=true` uses one power stream, then `Sq` concurrent streams,
 maintenance test 1, another `Sq` streams, and maintenance test 2, without reloading

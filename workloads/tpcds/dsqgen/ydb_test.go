@@ -32,6 +32,14 @@ and case when a then b end`
 	}
 }
 
+func TestYDBTransformConvertsStddevNaNToNull(t *testing.T) {
+	got := ydbTransform("query17", `select stddev_samp(ss_quantity)/avg(ss_quantity) from store_sales`)
+	if !strings.Contains(got, "Math::IsNaN(stddev_samp(ss_quantity))") ||
+		!strings.Contains(got, "then null else stddev_samp(ss_quantity)") {
+		t.Fatalf("stddev_samp NaN guard missing:\n%s", got)
+	}
+}
+
 func TestYDBTransformUsesBacktickAliasesAndLowercasesColumns(t *testing.T) {
 	got := ydbTransform("query1", `select sum(SR_REFUNDED_CASH) as "order count" from t`)
 	if !strings.Contains(got, "sr_refunded_cash") || !strings.Contains(got, "as `order count`") {
@@ -96,6 +104,32 @@ func TestSplitStatementsKeepsPragmasWithQuery(t *testing.T) {
 		if !strings.HasPrefix(stmt, "PRAGMA A;") || !strings.Contains(stmt, "select") {
 			t.Fatalf("statement %d lost pragma attachment: %q", i, stmt)
 		}
+	}
+}
+
+func TestYDBQualificationSQLKeepsPragmas(t *testing.T) {
+	result, err := Qualification(YDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Queries) != 99 {
+		t.Fatalf("got %d queries, want 99", len(result.Queries))
+	}
+	out := QualificationSQL(YDB, result)
+	if strings.Count(out, "--= query_") != 103 {
+		t.Fatalf("got %d query statements, want 103", strings.Count(out, "--= query_"))
+	}
+	if strings.Contains(out, "--= query_1_a") || strings.Contains(out, "--= query_1_b") {
+		t.Fatalf("YDB pragmas became separate statements:\n%s", out[:300])
+	}
+	for _, block := range strings.Split(out, "--= ")[1:] {
+		if !strings.Contains(block, "PRAGMA AnsiImplicitCrossJoin;") ||
+			!strings.Contains(block, "PRAGMA YqlSelectAllowUnnamedGroupByExpr;") {
+			t.Fatalf("qualification statement lost YDB pragmas: %q", block[:min(200, len(block))])
+		}
+	}
+	if strings.Contains(out, " rpad(") || !strings.Contains(out, "String::RightPad") {
+		t.Fatalf("YDB qualification query84 did not use YDB right-pad")
 	}
 }
 

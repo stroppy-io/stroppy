@@ -51,7 +51,7 @@ func QualificationSQL(dialect Dialect, result *Result) string {
 	output.WriteString("-- Fixed substitutions: specification Appendix B, dsqgen/qualification.json.\n")
 	output.WriteString("-- Regenerate with make gen-tpcds-qualification.\n\n")
 	for _, query := range result.Queries {
-		statements := strings.Split(strings.TrimSuffix(strings.TrimSpace(query.SQL), ";"), ";")
+		statements := SplitStatements(query.SQL)
 		for i, statement := range statements {
 			name := strings.Replace(query.Name, "query", "query_", 1)
 			if len(statements) > 1 {
@@ -105,7 +105,12 @@ func qualificationTransforms(dialect, query, sql string) string {
 	}
 	if query == "query84" {
 		// Oracle qualification output preserves the fixed-width surname before concatenation.
-		sql = strings.ReplaceAll(sql, "coalesce(c_last_name,'')", "rpad(coalesce(c_last_name,''),30,' ')")
+		if dialect == "ydb" {
+			sql = strings.ReplaceAll(sql, "coalesce(c_last_name,'')",
+				"CAST(String::RightPad(CAST(coalesce(c_last_name,'') AS String), 30ul) AS Utf8)")
+		} else {
+			sql = strings.ReplaceAll(sql, "coalesce(c_last_name,'')", "rpad(coalesce(c_last_name,''),30,' ')")
+		}
 	}
 	if query == "query72" && dialect == "mysql" {
 		sql = strings.ReplaceAll(sql, "d1.d_date + 5", "d1.d_date + interval 5 day")
