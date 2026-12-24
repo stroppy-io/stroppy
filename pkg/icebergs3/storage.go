@@ -823,7 +823,17 @@ func (c *Config) ReopenTable(
 			ErrConfiguration, c.Namespace, schema.Name, expected, actual)
 	}
 
-	return Table{Schema: schema, Tbl: tbl}, nil
+	icebergSchema, err := table.ArrowSchemaToIcebergWithFreshIDs(schema.ArrowSchema(), false)
+	if err != nil {
+		return Table{}, fmt.Errorf("convert %s schema: %w", schema.Name, err)
+	}
+
+	if !schemaMatches(tbl.Schema(), icebergSchema) {
+		return Table{}, fmt.Errorf("%w: existing table %s.%s schema does not match the workload schema",
+			ErrConfiguration, c.Namespace, schema.Name)
+	}
+
+	return Table{Schema: schema, Iceberg: icebergSchema, Tbl: tbl}, nil
 }
 
 // VerifyTable scans every row of the entry's current committed snapshot.
