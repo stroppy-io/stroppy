@@ -2,8 +2,8 @@
 
 `tpch/tx` loads all eight TPC-H tables and executes q1–q22. PostgreSQL,
 MySQL, Picodata, YDB, Trino and Impala each have a dialect SQL file. Data comes
-from the canonical dbgen implementation through the `pkg/datagen/tpchgen` batch
-adapter; `o_totalprice` is computed during generation.
+from the canonical dbgen implementation through the `workloads/tpch/tpchgen`
+batch adapter; `o_totalprice` is computed during generation.
 
 ## Run it
 

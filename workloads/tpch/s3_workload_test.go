@@ -59,6 +59,18 @@ func TestReadTPCHSchemaPreservesTableAndColumnOrder(t *testing.T) {
 	require.Equal(t, arrow.FixedWidthTypes.Date32, columnType(lineitem, "l_shipdate"))
 }
 
+func TestTPCHSchemaHashCoversOnlyTableDDL(t *testing.T) {
+	data, err := files.ReadFile("pg.sql")
+	require.NoError(t, err)
+
+	base := tpchSchemaHash(data)
+	withQuery := append(append([]byte{}, data...), []byte("\n--+ extra_query\nSELECT 1;\n")...)
+	require.Equal(t, base, tpchSchemaHash(withQuery))
+
+	changed := strings.Replace(string(data), "r_regionkey  INTEGER", "r_regionkey  BIGINT", 1)
+	require.NotEqual(t, base, tpchSchemaHash([]byte(changed)))
+}
+
 func TestTPCHS3RowConverterConvertsGeneratorTypes(t *testing.T) {
 	data, err := files.ReadFile("pg.sql")
 	require.NoError(t, err)

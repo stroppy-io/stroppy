@@ -344,10 +344,16 @@ func (w *s3Workload) loadSchema() ([]icebergs3.Schema, error) {
 		}
 	}
 
-	sum := sha256.Sum256(schemaBytes)
-	w.report.SchemaSHA256 = hex.EncodeToString(sum[:])
+	w.report.SchemaSHA256 = tpchSchemaHash(schemaBytes)
 
 	return tables, nil
+}
+
+func tpchSchemaHash(schemaBytes []byte) string {
+	ddl := strings.Join(bench.ParseSQL(string(schemaBytes)).Section("create_schema"), "\n")
+	sum := sha256.Sum256([]byte(ddl))
+
+	return hex.EncodeToString(sum[:])
 }
 
 func (w *s3Workload) load(ctx context.Context, b *bench.Bench) (err error) {
