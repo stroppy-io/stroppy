@@ -57,8 +57,7 @@ func renderQuerySQL(body string, params map[string]any) (string, error) {
 	out.Grow(len(body))
 
 	for i := 0; i < len(body); {
-		if body[i] == '\'' {
-			end := quotedEnd(body, i)
+		if end, ok := skipLiteralOrComment(body, i); ok {
 			out.WriteString(body[i:end])
 
 			i = end
@@ -92,13 +91,38 @@ func renderQuerySQL(body string, params map[string]any) (string, error) {
 	return out.String(), nil
 }
 
-func quotedEnd(body string, start int) int {
+func skipLiteralOrComment(body string, i int) (int, bool) {
+	switch body[i] {
+	case '\'', '"', '`':
+		return quotedEnd(body, i, body[i]), true
+	case '-':
+		if i+1 < len(body) && body[i+1] == '-' {
+			if newline := strings.IndexByte(body[i:], '\n'); newline >= 0 {
+				return i + newline + 1, true
+			}
+
+			return len(body), true
+		}
+	case '/':
+		if i+1 < len(body) && body[i+1] == '*' {
+			if closeComment := strings.Index(body[i+2:], "*/"); closeComment >= 0 {
+				return i + 2 + closeComment + 2, true
+			}
+
+			return len(body), true
+		}
+	}
+
+	return 0, false
+}
+
+func quotedEnd(body string, start int, quote byte) int {
 	for i := start + 1; i < len(body); i++ {
-		if body[i] != '\'' {
+		if body[i] != quote {
 			continue
 		}
 
-		if i+1 < len(body) && body[i+1] == '\'' {
+		if i+1 < len(body) && body[i+1] == quote {
 			i++
 
 			continue

@@ -296,14 +296,28 @@ func (w *workload) refreshSchema(ctx context.Context, b *bench.Bench) error {
 				return err
 			}
 
-			if !strings.Contains(strings.ToUpper(fmt.Sprint(rows)), "STORED AS ICEBERG") {
-				return fmt.Errorf("%w: %s must be registered as an Iceberg catalog table", errS3Schema, table)
+			if err := validateImpalaRegistration(table, fmt.Sprint(rows)); err != nil {
+				return err
 			}
 		}
 
 		if err := b.Exec(ctx, "REFRESH "+table, nil); err != nil {
 			return fmt.Errorf("refresh %s: %w", table, err)
 		}
+	}
+
+	return nil
+}
+
+func validateImpalaRegistration(table, ddl string) error {
+	if !strings.Contains(strings.ToUpper(ddl), "STORED AS ICEBERG") {
+		return fmt.Errorf("%w: %s must be registered as an Iceberg catalog table", errS3Schema, table)
+	}
+
+	if !strings.Contains(ddl, "'iceberg.catalog'='tpch_rest'") ||
+		!strings.Contains(ddl, "'iceberg.table_identifier'='tpch."+table+"'") {
+		return fmt.Errorf("%w: %s must be registered against tpch_rest as tpch.%s",
+			errS3Schema, table, table)
 	}
 
 	return nil

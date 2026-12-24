@@ -16,6 +16,11 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 - TPC-H query-only modes run on Trino and Impala over Iceberg tables, with engine-specific query assets; RF1/RF2 refresh functions and `full` mode remain unavailable on those engines. ([#326](https://github.com/stroppy-io/stroppy/pull/326))
 - The `trino` driver supports retained query sessions for TPC-H query streams and marks dead connections invalidated so streams reopen them. ([#326](https://github.com/stroppy-io/stroppy/pull/326))
 
+### Fixed
+
+- Retried `tpcds/s3` and `tpch/s3` table loads remove only their failed attempt's uploaded files instead of the whole table prefix, so a concurrent reload cannot delete committed Parquet files. ([#326](https://github.com/stroppy-io/stroppy/pull/326))
+- Impala TPC-H setup refuses existing external table registrations that point to a different catalog or table identifier. ([#326](https://github.com/stroppy-io/stroppy/pull/326))
+
 ## [6.7.1] - 2026-12-18
 
 ### Added

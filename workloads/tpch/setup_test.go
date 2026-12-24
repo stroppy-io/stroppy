@@ -29,3 +29,21 @@ func TestSetupErrorIdentifiesStatement(t *testing.T) {
 		t.Fatalf("setup error lost identity or cause: %v", err)
 	}
 }
+
+func TestValidateImpalaRegistrationRequiresMatchingCatalogAndTable(t *testing.T) {
+	valid := "CREATE EXTERNAL TABLE region (r_regionkey INT) STORED AS ICEBERG " +
+		"TBLPROPERTIES ('iceberg.catalog'='tpch_rest', 'iceberg.table_identifier'='tpch.region')"
+	if err := validateImpalaRegistration("region", valid); err != nil {
+		t.Fatalf("valid registration rejected: %v", err)
+	}
+
+	for _, ddl := range []string{
+		strings.Replace(valid, "tpch_rest", "tpcds_rest", 1),
+		strings.Replace(valid, "tpch.region", "tpcds.region", 1),
+		strings.Replace(valid, "STORED AS ICEBERG", "STORED AS PARQUET", 1),
+	} {
+		if err := validateImpalaRegistration("region", ddl); !errors.Is(err, errS3Schema) {
+			t.Fatalf("mismatched registration accepted: %q -> %v", ddl, err)
+		}
+	}
+}

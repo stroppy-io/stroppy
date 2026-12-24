@@ -360,7 +360,7 @@ func (c *Config) LoadTable(
 
 	for attempt := range attempts {
 		if attempt > 0 {
-			if err := c.prepareRetry(ctx, entry.Schema.Name, location, attempt, opts); err != nil {
+			if err := c.prepareRetry(ctx, entry.Schema.Name, attempt, opts); err != nil {
 				return nil, err
 			}
 		}
@@ -403,15 +403,11 @@ func resultPaths(result *s3.InsertResult) []string {
 }
 
 func (c *Config) prepareRetry(
-	ctx context.Context, name, location string, attempt int, opts LoadOptions,
+	ctx context.Context, name string, attempt int, opts LoadOptions,
 ) error {
 	if !opts.Reset {
 		return fmt.Errorf("%w: retrying %s would require purging existing data",
 			ErrConfiguration, name)
-	}
-
-	if err := PurgeDataPrefix(ctx, c.Properties(), location); err != nil {
-		return fmt.Errorf("cleanup %s: %w", name, err)
 	}
 
 	if err := sleepContext(ctx, retryDelay(attempt)); err != nil {

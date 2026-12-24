@@ -54,6 +54,7 @@ type s3Workload struct {
 	fileRows    int
 	loadRetries int
 	reset       bool
+	provisioned bool
 
 	catalog *rest.Catalog
 	tables  []icebergs3.Table
@@ -148,15 +149,9 @@ func defineS3(d *bench.Def) error {
 
 	d.Drivers.Declare("default", bench.DriverConfig{Kind: bench.DriverS3, URL: w.endpointOrS3()})
 
-	steps := icebergs3.WrapCloseSteps([]icebergs3.CloseStep{
-		{Name: "create_tables", Action: w.createTables},
-		{Name: "load_data", Action: w.load},
-		{Name: "verify", Action: w.verify},
-	}, d.Execution.Enabled, d.Execution.Enabled("close_catalog"), w.closeCatalog)
-
-	for _, step := range steps {
-		d.Execution.Step(step.Name, step.Action)
-	}
+	d.Execution.Step("create_tables", w.createTables)
+	d.Execution.Step("load_data", w.load)
+	d.Execution.Step("verify", w.verify)
 
 	d.Execution.Step("close_catalog", w.closeCatalog, bench.Always(30*time.Second))
 
@@ -229,22 +224,13 @@ func shortHash(hash string) string {
 	return hash
 }
 
-func (w *s3Workload) createTables(ctx context.Context, b *bench.Bench) error {
-	tables, err := w.prepareCatalog(ctx)
-	if err != nil {
+func (w *s3Workload) createTables(ctx context.Context, b *bench.Bench) (err error) {
+	defer func() {
+		err = errors.Join(err, w.closeCatalog(context.Background(), b))
+	}()
+
+	if err := w.ensureTables(ctx, w.reset); err != nil {
 		return err
-	}
-
-	cfg := w.config()
-	w.tables = make([]icebergs3.Table, 0, len(tables))
-
-	for _, schema := range tables {
-		entry, err := cfg.ProvisionTable(ctx, w.catalog, schema, w.reset)
-		if err != nil {
-			return err
-		}
-
-		w.tables = append(w.tables, entry)
 	}
 
 	if w.reset {
@@ -255,6 +241,29 @@ func (w *s3Workload) createTables(ctx context.Context, b *bench.Bench) error {
 	}
 
 	b.Log.Info("TPC-DS Iceberg tables created", "namespace", w.namespace, "tables", len(w.tables))
+
+	return nil
+}
+
+func (w *s3Workload) ensureTables(ctx context.Context, reset bool) error {
+	tables, err := w.prepareCatalog(ctx)
+	if err != nil {
+		return err
+	}
+
+	cfg := w.config()
+	w.tables = make([]icebergs3.Table, 0, len(tables))
+
+	for _, schema := range tables {
+		entry, err := cfg.ProvisionTable(ctx, w.catalog, schema, reset)
+		if err != nil {
+			return err
+		}
+
+		w.tables = append(w.tables, entry)
+	}
+
+	w.provisioned = true
 
 	return nil
 }
@@ -285,11 +294,13 @@ func (w *s3Workload) prepareCatalog(ctx context.Context) ([]s3TableSchema, error
 	return tables, nil
 }
 
-func (w *s3Workload) load(ctx context.Context, b *bench.Bench) error {
-	if len(w.tables) == 0 {
-		if err := w.createTables(ctx, b); err != nil {
-			return err
-		}
+func (w *s3Workload) load(ctx context.Context, b *bench.Bench) (err error) {
+	defer func() {
+		err = errors.Join(err, w.closeCatalog(context.Background(), b))
+	}()
+
+	if err := w.ensureTables(ctx, false); err != nil {
+		return err
 	}
 
 	for i := range w.tables {
@@ -333,9 +344,17 @@ func (w *s3Workload) loadTable(ctx context.Context, b *bench.Bench, entry *icebe
 	return nil
 }
 
-func (w *s3Workload) verify(ctx context.Context, b *bench.Bench) error {
-	if len(w.tables) == 0 {
+func (w *s3Workload) verify(ctx context.Context, b *bench.Bench) (err error) {
+	if !w.provisioned {
 		return fmt.Errorf("%w: no tables loaded; include create_tables and load_data", errS3Configuration)
+	}
+
+	defer func() {
+		err = errors.Join(err, w.closeCatalog(context.Background(), b))
+	}()
+
+	if err := w.ensureTables(ctx, false); err != nil {
+		return err
 	}
 
 	cfg := w.config()
@@ -361,6 +380,7 @@ func (w *s3Workload) closeCatalog(context.Context, *bench.Bench) error {
 
 	err := w.catalog.Close()
 	w.catalog = nil
+	w.tables = nil
 
 	return err
 }

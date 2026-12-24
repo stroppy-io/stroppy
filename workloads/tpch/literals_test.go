@@ -25,6 +25,24 @@ func TestRenderQuerySQLSubstitutesLiterals(t *testing.T) {
 	}
 }
 
+func TestRenderQuerySQLIgnoresCommentsAndQuotedIdentifiers(t *testing.T) {
+	t.Parallel()
+
+	body := "SELECT 1 /* unit:USD */ -- note: MISSING\n" +
+		", \"value:usd\", `a:b`, '12:30', :delta"
+
+	rendered, err := renderQuerySQL(body, map[string]any{"delta": 90})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := "SELECT 1 /* unit:USD */ -- note: MISSING\n" +
+		", \"value:usd\", `a:b`, '12:30', 90"
+	if rendered != want {
+		t.Fatalf("rendered SQL = %q, want %q", rendered, want)
+	}
+}
+
 func TestRenderQuerySQLRejectsMissingAndInvalidParameters(t *testing.T) {
 	t.Parallel()
 
