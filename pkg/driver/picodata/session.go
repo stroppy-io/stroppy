@@ -62,6 +62,14 @@ func (d *Driver) sessionPoolFor(ctx context.Context) (*pgxpool.Pool, error) {
 	return pool, nil
 }
 
+func sessionPoolConfig(base *pgxpool.Config) *pgxpool.Config {
+	cfg := base.Copy()
+	cfg.MinConns = 0
+	cfg.MinIdleConns = 0
+
+	return cfg
+}
+
 type sessionConnection struct{ conn *pgxpool.Conn }
 
 func (c *sessionConnection) QueryContext(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {

@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/stroppy-io/stroppy/v6/pkg/bench"
 	"github.com/stroppy-io/stroppy/v6/pkg/bench/testkit"
 	"github.com/stroppy-io/stroppy/v6/pkg/record"
@@ -258,6 +260,58 @@ func TestRefreshRowsConvertDatesForYDB(t *testing.T) {
 	if _, _, err := refreshRows(order, bench.DriverYDB); err == nil {
 		t.Fatal("invalid YDB date was accepted")
 	}
+}
+
+type recordingRefreshExecutor struct {
+	statements []refreshStatement
+}
+
+type refreshStatement struct {
+	sql  string
+	args map[string]any
+}
+
+func (e *recordingRefreshExecutor) Exec(_ context.Context, sql string, args map[string]any) error {
+	e.statements = append(e.statements, refreshStatement{sql: sql, args: args})
+
+	return nil
+}
+
+func (*recordingRefreshExecutor) RawRow(context.Context, string, map[string]any) ([]any, error) {
+	return nil, nil
+}
+
+func TestYDBRefreshRowsChunkUnderQueryTextBudget(t *testing.T) {
+	rows := make([][]any, 100)
+	for i := range rows {
+		rows[i] = make([]any, len(refreshLineColumns))
+		for j := range rows[i] {
+			rows[i][j] = int64(i*len(refreshLineColumns) + j)
+		}
+	}
+
+	exec := &recordingRefreshExecutor{}
+	require.NoError(t, insertRefreshRowsForDriver(
+		t.Context(), exec, "lineitem", refreshLineColumns, rows, bench.DriverYDB,
+	))
+	require.Greater(t, len(exec.statements), 1)
+
+	total := 0
+
+	for _, statement := range exec.statements {
+		require.LessOrEqual(t, len(statement.args), ydbRefreshParamBudget)
+		require.Less(t, len(statement.sql)+len(statement.args)*30, 10*1024)
+		total += len(statement.args)
+	}
+
+	require.Equal(t, len(rows)*len(refreshLineColumns), total)
+
+	exec = &recordingRefreshExecutor{}
+	require.NoError(t, insertRefreshRowsForDriver(
+		t.Context(), exec, "lineitem", refreshLineColumns, rows, bench.DriverPicodata,
+	))
+	require.Len(t, exec.statements, 1)
+	require.Len(t, exec.statements[0].args, len(rows)*len(refreshLineColumns))
 }
 
 func TestRefreshAtomicDriverSelection(t *testing.T) {

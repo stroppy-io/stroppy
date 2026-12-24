@@ -160,11 +160,7 @@ func NewDriver(
 	}
 
 	d.pool = &PoolX{conn}
-
-	sessionConfig := conn.Config().Copy()
-	sessionConfig.MinConns = 0
-	sessionConfig.MinIdleConns = 0
-	d.sessionConfig = sessionConfig
+	d.sessionConfig = sessionPoolConfig(conn.Config())
 
 	d.logger.Debug("Checking db connection...", zap.String("url", logger.RedactDSN(cfg.URL)))
 

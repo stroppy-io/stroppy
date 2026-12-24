@@ -170,14 +170,17 @@ Full mode rejects filters that remove required setup or phase work before any ac
 Qualification is separate from performance modes and must run before refresh mutation.
 
 YDB and Picodata support the performance modes with retained query sessions. YDB
-runs RF1/RF2 writes in serializable transactions. Picodata accepts `BEGIN`/`COMMIT`
+runs RF1/RF2 writes in serializable transactions and chunks RF1 inserts to stay
+within YDB's query-text limit. Picodata accepts `BEGIN`/`COMMIT`
 over pgproto but does not undo writes on `ROLLBACK` (verified on 26.2.1 and master
 27.1.0), so Picodata executes RF1/RF2 statements non-atomically without a
 transaction. A failed Picodata refresh can leave partial rows, and queries running
 concurrently with refresh can observe intermediate state; reload or reconcile after
 a failure. Reports mark this tradeoff with `non_atomic_refresh: true` for named
 modes and `non_atomic: true` for `tpch.refresh`; the formula score remains
-diagnostic.
+diagnostic. Picodata retained sessions use a lazy pool to the configured endpoint;
+the SDK does not expose discovered-instance connections, so sessions do not use
+discovered-instance balancing and their pool budget is separate from the main pool.
 
 Full mode derives seed0 from load completion (`mmddhhmmss`), uses seed0+s per stream,
 and repeats the same seeds in both runs. Minimum stream counts follow the specification:

@@ -12,6 +12,11 @@ import (
 	"github.com/stroppy-io/stroppy/v6/workloads/tpch/tpchgen"
 )
 
+// YDB prepends one DECLARE per positional placeholder to the query text;
+// keeping batches under the default 10 KB query-text limit avoids BAD_REQUEST
+// for large multi-row refresh inserts.
+const ydbRefreshParamBudget = 240
+
 var (
 	refreshOrderColumns = []string{
 		"o_orderkey", "o_custkey", "o_orderstatus", "o_totalprice", "o_orderdate",
@@ -123,11 +128,15 @@ func insertRefreshBatch(
 	if refreshAtomic(driverType) {
 		if err := session.BeginTx(ctx, bench.BeginOpts{Isolation: bench.IsoSerializable, Name: "tpch_rf1"},
 			func(tx *bench.Tx) error {
-				if err := insertRefreshRows(ctx, tx, "orders", refreshOrderColumns, orders); err != nil {
+				if err := insertRefreshRowsForDriver(
+					ctx, tx, "orders", refreshOrderColumns, orders, driverType,
+				); err != nil {
 					return err
 				}
 
-				return insertRefreshRows(ctx, tx, "lineitem", refreshLineColumns, lines)
+				return insertRefreshRowsForDriver(
+					ctx, tx, "lineitem", refreshLineColumns, lines, driverType,
+				)
 			}); err != nil {
 			return err
 		}
@@ -138,17 +147,41 @@ func insertRefreshBatch(
 		return nil
 	}
 
-	if err := insertRefreshRows(ctx, session, "orders", refreshOrderColumns, orders); err != nil {
+	if err := insertRefreshRowsForDriver(
+		ctx, session, "orders", refreshOrderColumns, orders, driverType,
+	); err != nil {
 		return err
 	}
 
 	attempt.Orders += int64(len(orders))
 
-	if err := insertRefreshRows(ctx, session, "lineitem", refreshLineColumns, lines); err != nil {
+	if err := insertRefreshRowsForDriver(
+		ctx, session, "lineitem", refreshLineColumns, lines, driverType,
+	); err != nil {
 		return err
 	}
 
 	attempt.Lineitems += int64(len(lines))
+
+	return nil
+}
+
+func insertRefreshRowsForDriver(
+	ctx context.Context, exec refreshExecutor, table string, columns []string,
+	rows [][]any, driverType bench.DriverTypeName,
+) error {
+	if driverType != bench.DriverYDB || len(columns) == 0 {
+		return insertRefreshRows(ctx, exec, table, columns, rows)
+	}
+
+	chunk := max(1, ydbRefreshParamBudget/len(columns))
+
+	for start := 0; start < len(rows); start += chunk {
+		end := min(start+chunk, len(rows))
+		if err := insertRefreshRows(ctx, exec, table, columns, rows[start:end]); err != nil {
+			return err
+		}
+	}
 
 	return nil
 }

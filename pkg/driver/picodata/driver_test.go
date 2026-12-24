@@ -97,3 +97,20 @@ func TestSessionProviderRequiresPool(t *testing.T) {
 		require.ErrorIs(t, err, ErrTransactionsUnsupported)
 	})
 }
+
+func TestSessionPoolConfigCopiesEndpointWithoutIdleMinimums(t *testing.T) {
+	base, err := pgxpool.ParseConfig(
+		"postgres://admin:secret@127.0.0.1:13322/admin?sslmode=disable&pool_max_conns=7&pool_min_conns=3",
+	)
+	require.NoError(t, err)
+
+	cfg := sessionPoolConfig(base)
+	require.Equal(t, base.ConnConfig.Host, cfg.ConnConfig.Host)
+	require.Equal(t, base.ConnConfig.Port, cfg.ConnConfig.Port)
+	require.Equal(t, base.ConnConfig.Database, cfg.ConnConfig.Database)
+	require.Equal(t, int32(7), cfg.MaxConns)
+	require.Zero(t, cfg.MinConns)
+	require.Zero(t, cfg.MinIdleConns)
+	require.Equal(t, int32(3), base.MinConns)
+	require.Equal(t, int32(7), base.MaxConns)
+}
