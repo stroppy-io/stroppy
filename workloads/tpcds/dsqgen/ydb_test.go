@@ -202,6 +202,10 @@ func TestYDBQualificationSQLKeepsPragmas(t *testing.T) {
 	if strings.Contains(out, " rpad(") || !strings.Contains(out, "String::RightPad") {
 		t.Fatalf("YDB qualification query84 did not use YDB right-pad")
 	}
+	if strings.Contains(out, "Regenerate with make gen-tpcds-qualification") ||
+		!strings.Contains(out, "workloads/tpcds/ydb.sql is maintained separately") {
+		t.Fatalf("YDB qualification header claims unsupported regeneration:\n%s", out[:300])
+	}
 }
 
 func TestYDBGeneratedStreamIsComplete(t *testing.T) {
