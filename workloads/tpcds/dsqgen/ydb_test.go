@@ -1,0 +1,130 @@
+package dsqgen
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestYDBTransformRewritesDialectPrimitives(t *testing.T) {
+	sql := `select round(x, 2), upper(y), substr(z, 1, 5) from t
+where d_date between cast('2000-8-3' as date) and (cast('2000-8-3' as date) + 30)
+and cast(d_date as date) < cast('2000-01-01' as date)
+and case when a then b end`
+
+	got := ydbTransform("query1", sql)
+	for _, want := range []string{
+		"PRAGMA AnsiImplicitCrossJoin;",
+		"PRAGMA YqlSelectAllowUnnamedGroupByExpr;",
+		"Math::Round(x, -2)",
+		"Unicode::ToUpper(y)",
+		"Unicode::Substring(z, CAST(0 AS Uint32), CAST(5 AS Uint32))",
+		"'2000-08-03'",
+		"'2000-09-02'",
+		"d_date < '2000-01-01'",
+		"else null",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("YDB transform missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "Unicode::Unicode::") {
+		t.Fatalf("YDB transform duplicated namespace:\n%s", got)
+	}
+}
+
+func TestYDBTransformUsesBacktickAliasesAndLowercasesColumns(t *testing.T) {
+	got := ydbTransform("query1", `select sum(SR_REFUNDED_CASH) as "order count" from t`)
+	if !strings.Contains(got, "sr_refunded_cash") || !strings.Contains(got, "as `order count`") {
+		t.Fatalf("YDB identifiers not normalized:\n%s", got)
+	}
+	if strings.Contains(got, "SR_REFUNDED_CASH") || strings.Contains(got, `"order count"`) {
+		t.Fatalf("YDB identifiers retained PostgreSQL spelling:\n%s", got)
+	}
+}
+
+func TestYDBTransformDateColumnArithmetic(t *testing.T) {
+	got := ydbTransform("query72", `select d1.d_date from t where d3.d_date > d1.d_date + 5`)
+	if !strings.Contains(got, "cast(d3.d_date as Date) > cast(d1.d_date as Date) + DateTime::IntervalFromDays(5)") {
+		t.Fatalf("YDB date arithmetic not rewritten:\n%s", got)
+	}
+}
+
+func TestYDBTransformAliasesCTEQualifiedColumns(t *testing.T) {
+	q47 := `with v2 as( select v1.s_store_name, v1.s_company_name
+        ,v1.d_year, v1.d_moy
+        ,v1.avg_monthly_sales
+        ,v1.sum_sales, v1_lag.sum_sales psum from v1) select * from v2`
+	got := ydbTransform("query47", q47)
+	for _, want := range []string{
+		"v1.s_store_name as s_store_name",
+		"v1.d_year as d_year",
+		"v1.sum_sales as sum_sales",
+		"v1_lag.sum_sales psum",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("query47 CTE alias missing %q:\n%s", want, got)
+		}
+	}
+
+	got = ydbTransform("query95", `with ws_wh as(select ws1.ws_order_number,ws1.ws_warehouse_sk wh1 from web_sales ws1) select * from ws_wh`)
+	if !strings.Contains(got, "ws1.ws_order_number as ws_order_number") {
+		t.Fatalf("query95 CTE alias missing:\n%s", got)
+	}
+}
+
+func TestYDBTransformAddsCaseElseNested(t *testing.T) {
+	got := ydbTransform("query36", `select case when a then case when b then c end else d end, case when e then f end`)
+	if strings.Count(got, "else null") != 2 {
+		t.Fatalf("expected the two missing ELSE branches to be added:\n%s", got)
+	}
+	for _, want := range []string{
+		"case when b then c else null end",
+		"case when e then f else null",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing ELSE insertion %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestSplitStatementsKeepsPragmasWithQuery(t *testing.T) {
+	got := SplitStatements("PRAGMA A;\nPRAGMA B;\nselect 1;\nPRAGMA A;\nselect 2;")
+	if len(got) != 2 {
+		t.Fatalf("got %d statements, want 2: %#v", len(got), got)
+	}
+	for i, stmt := range got {
+		if !strings.HasPrefix(stmt, "PRAGMA A;") || !strings.Contains(stmt, "select") {
+			t.Fatalf("statement %d lost pragma attachment: %q", i, stmt)
+		}
+	}
+}
+
+func TestYDBGeneratedStreamIsComplete(t *testing.T) {
+	res, err := Generate(YDB, 0.01, 19620718, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Skipped) != 0 {
+		t.Fatalf("skipped queries: %v", res.Skipped)
+	}
+	if len(res.Queries) != 99 {
+		t.Fatalf("got %d queries, want 99", len(res.Queries))
+	}
+	statements := 0
+	for _, query := range res.Queries {
+		parts := SplitStatements(query.SQL)
+		for _, part := range parts {
+			statements++
+			if !strings.Contains(part, "PRAGMA AnsiImplicitCrossJoin;") ||
+				!strings.Contains(part, "PRAGMA YqlSelectAllowUnnamedGroupByExpr;") {
+				t.Fatalf("%s missing YDB pragmas: %s", query.Name, part)
+			}
+			if strings.Contains(part, "Unicode::Unicode::") {
+				t.Fatalf("%s duplicated YQL namespace: %s", query.Name, part)
+			}
+		}
+	}
+	if statements != 103 {
+		t.Fatalf("got %d statements, want 103", statements)
+	}
+}
