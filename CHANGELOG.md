@@ -22,7 +22,7 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 - `tpcds/s3` and `tpch/s3` reset recovers temporary registrations from interrupted runs, including older unsuffixed names, and requires catalog table listing and rename operations before moving a table. ([#326](https://github.com/stroppy-io/stroppy/pull/326))
 - `tpcds/s3` and `tpch/s3` preserve the provisioned table identity and snapshot across steps, and verification reopens tables without provisioning replacements. ([#326](https://github.com/stroppy-io/stroppy/pull/326))
 - Trino and Impala execute literal-rendered SQL without rescanning it for bind parameters, so queries containing comments or quoted colons such as `/* :USD */` run unchanged. ([#326](https://github.com/stroppy-io/stroppy/pull/326))
-- Impala TPC-H setup refuses existing external table registrations that point to a different catalog or table identifier. ([#326](https://github.com/stroppy-io/stroppy/pull/326))
+- Built-in Impala TPC-H setup refuses existing external table registrations that point to a different catalog or table identifier; `--sql-file` overrides skip that fixed identifier check. ([#326](https://github.com/stroppy-io/stroppy/pull/326))
 
 ## [6.7.1] - 2026-12-18
 

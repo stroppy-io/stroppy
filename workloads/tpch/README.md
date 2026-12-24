@@ -140,7 +140,7 @@ or rename tables fail before moving the table.
 
 ## Setup and execution
 
-Setup runs these gatable steps in order:
+For load-capable drivers, setup runs these gatable steps in order:
 
 1. `drop_schema`
 2. `create_schema` (or `create_schema_column` for YDB column storage)
