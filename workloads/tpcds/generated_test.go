@@ -8,7 +8,7 @@ import (
 )
 
 func TestGeneratedQuerySetIsComplete(t *testing.T) {
-	for _, dialect := range []string{"postgres", "mysql", "mariadb"} {
+	for _, dialect := range []string{"postgres", "mysql", "mariadb", "ydb"} {
 		for _, scale := range []float64{0.01, 1, 100} {
 			for _, seed := range []int64{1, 19620718, 99999} {
 				for _, stream := range []int{0, 1, 7} {

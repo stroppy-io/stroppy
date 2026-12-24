@@ -75,7 +75,7 @@ Setup runs these gatable steps in order:
 
 On supported query dialects, each `workload` iteration resolves the selected
 stream and executes every query in order. The default is the checked-in
-canonical qualification set. On PostgreSQL, MySQL and TiDB, `--query-stream`
+canonical qualification set. On PostgreSQL, MySQL, TiDB, and YDB, `--query-stream`
 generates a reproducible stream in process, while `--streams N` assigns
 generated streams to virtual users for a throughput run. Each stream uses its
 own reproducible parameter values and query order derived from `--query-seed`.
@@ -92,9 +92,11 @@ including multipart queries). Any generator skip is a setup error listing the
 unsupported queries, rather than a successful partial run. Load-only runs that
 exclude the workload step do not require query generation.
 
-YDB supports only the baked power-test query set; generated streams are
-rejected. PostgreSQL, MySQL, TiDB, YugabyteDB, and YDB compare the same SF=1
-reference answers. YDB submits complete YQL requests on pinned connections.
+YDB supports both the baked power-test query set and generated streams. Its
+generated streams render YQL directly (YDB cross joins, YQL builtins,
+date-string comparisons, and CTE column aliases). PostgreSQL, MySQL, TiDB,
+YugabyteDB, and YDB compare the same SF=1 reference answers on the baked query
+set. YDB submits complete YQL requests on pinned connections.
 Differences and query errors remain visible as failed validation results; a
 warning explains that data generation, SQL-port semantics, collation, or numeric
 behavior may be responsible rather than a database defect. Cross-engine answer
@@ -142,8 +144,9 @@ not apply Appendix B values. Random query streams remain independently seeded.
 `make gen-tpcds-qualification` renders `pg.sql`, `mysql.sql`, `mariadb.sql`, `trino.sql`, and `impala.sql` from that manifest
 through the shared dialect transforms, retaining grouped-average rewrites and
 numeric/date portability fixes. Contract tests require the embedded files to
-match this output. Picodata and YDB retain their existing SQL ports with the
-same fixed substitutions; this does not expand their supported query features.
+match this output. Picodata and YDB retain their existing baked SQL ports with
+the same fixed substitutions; YDB generated streams use the in-process YQL
+generator instead.
 
 Reference rows are imported from the kit's `answer_sets` with
 `go run ./cmd/tpcds-answers -in PATH/answer_sets -out workloads/tpcds/answers_sf1.json`.
@@ -190,9 +193,13 @@ Use a disposable database: this target resets its schema.
   target resets both schemas. MariaDB defaults to localhost:3368, MySQL to localhost:3307.
 - **TiDB:** uses the MySQL baked queries, generated streams, and shared answer comparison.
 - **YugabyteDB:** uses PostgreSQL baked queries, generated streams, and shared answer comparison.
-- **YDB:** all 103 baked statements run on the YQL port, with shared answer comparison.
-  Column storage is the default; row storage is optional. Dates are ISO text
-  because TPC-DS spans years outside YDB's date epoch. Generated streams are not supported.
+- **YDB:** all 103 baked statements and generated streams run on the YQL port,
+  with shared answer comparison on the baked set. Column storage is the default;
+  row storage is optional. Dates are ISO text because TPC-DS spans years outside
+  YDB's date epoch. Read-only `--query-benchmark` runs generated YQL streams on
+  YDB. Full `--benchmark=true` maintenance is not yet supported on YDB because
+  the maintenance path relies on temporary staging tables, `SELECT ... FOR UPDATE`,
+  read-committed transactions, and column-table `RETURNING` that YDB does not provide.
 - **Picodata:** loading is supported. Query execution is not supported yet;
   use `--no-steps workload` for load-only runs.
 
@@ -204,7 +211,9 @@ checked-in dialect files for the exact rewrites.
 
 Ordinary runs retain the load and query-only behavior above. Opt into the complete
 execution sequence on PostgreSQL, Greenplum-family servers (`--sql-dialect gp`),
-MySQL, or MariaDB (`--sql-dialect mariadb`):
+MySQL, or MariaDB (`--sql-dialect mariadb`). YDB supports generated query streams
+and read-only `--query-benchmark`, but not the full `--benchmark=true` maintenance
+sequence yet:
 
 ```bash
 ./build/stroppy run tpcds -d pg -D url=postgres://... \
