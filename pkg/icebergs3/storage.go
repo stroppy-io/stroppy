@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/apache/arrow-go/v18/arrow"
+	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/iceberg-go"
 	"github.com/apache/iceberg-go/catalog"
 	"github.com/apache/iceberg-go/catalog/rest"
@@ -21,6 +22,10 @@ import (
 
 // attemptCleanupTimeout bounds the detached cleanup of an uncommitted upload,
 // where the parent context is already canceled.
+var (
+	errInspectFilePath = errors.New("inspect file_path column is missing or not a string")
+)
+
 const (
 	attemptCleanupTimeout = 30 * time.Second
 	retryBaseDelay        = 250 * time.Millisecond
@@ -165,6 +170,99 @@ func PurgeDataPrefix(ctx context.Context, props iceberg.Properties, location str
 	return nil
 }
 
+// PurgePaths removes the given table-owned object paths.
+func PurgePaths(ctx context.Context, props iceberg.Properties, paths []string) error {
+	if len(paths) == 0 {
+		return nil
+	}
+
+	storage, err := iceio.LoadFS(ctx, props, paths[0])
+	if err != nil {
+		return err
+	}
+
+	if closer, ok := storage.(io.Closer); ok {
+		defer closer.Close()
+	}
+
+	if bulk, ok := storage.(iceio.BulkRemovableIO); ok {
+		if _, err := bulk.DeleteFiles(ctx, paths); err != nil {
+			return fmt.Errorf("delete files: %w", err)
+		}
+
+		return nil
+	}
+
+	var cleanupErr error
+
+	for _, path := range paths {
+		if err := storage.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("remove %s: %w", path, err))
+		}
+	}
+
+	return cleanupErr
+}
+
+func tableDataFiles(ctx context.Context, tbl *table.Table) ([]string, error) {
+	reader, err := tbl.Inspect().AllDataFiles(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%w: inspect %s data files: %w", ErrConfiguration, tbl.Identifier(), err)
+	}
+	defer reader.Release()
+
+	var paths []string
+
+	for reader.Next() {
+		record := reader.RecordBatch()
+		filePaths, err := recordDataFilePaths(record)
+		record.Release()
+
+		if err != nil {
+			return nil, fmt.Errorf("%w: inspect %s data files: %w", ErrConfiguration, tbl.Identifier(), err)
+		}
+
+		paths = append(paths, filePaths...)
+	}
+
+	if err := reader.Err(); err != nil {
+		return nil, fmt.Errorf("%w: inspect %s data files: %w", ErrConfiguration, tbl.Identifier(), err)
+	}
+
+	return paths, nil
+}
+
+func recordDataFilePaths(record arrow.RecordBatch) ([]string, error) {
+	index := -1
+
+	for i, field := range record.Schema().Fields() {
+		if field.Name == "file_path" {
+			index = i
+
+			break
+		}
+	}
+
+	if index < 0 {
+		return nil, errInspectFilePath
+	}
+
+	column, ok := record.Column(index).(*array.String)
+	if !ok {
+		return nil, errInspectFilePath
+	}
+
+	paths := make([]string, 0, record.NumRows())
+
+	for row := range int(record.NumRows()) {
+		if !column.IsNull(row) {
+			paths = append(paths, column.Value(row))
+		}
+	}
+
+	return paths, nil
+}
+
 // ResetTable drops the catalog table and purges only a prefix the catalog
 // owned. Without a catalog table, a non-empty prefix may belong to another
 // catalog sharing the warehouse, so a reset refuses to delete it.
@@ -182,7 +280,12 @@ func (c *Config) ResetTable(ctx context.Context, cat *rest.Catalog, name string)
 			return err
 		}
 
-		dropped, err := c.dropResetTable(ctx, cat, identifier, name, location)
+		files, listErr := tableDataFiles(ctx, tbl)
+		if listErr != nil {
+			return fmt.Errorf("list %s data files: %w", name, listErr)
+		}
+
+		dropped, err := c.dropResetTable(ctx, cat, identifier, name, files)
 		if err != nil {
 			return err
 		}
@@ -207,8 +310,10 @@ func (c *Config) ResetTable(ctx context.Context, cat *rest.Catalog, name string)
 }
 
 func (c *Config) dropResetTable(
-	ctx context.Context, cat *rest.Catalog, identifier table.Identifier, name, location string,
+	ctx context.Context, cat *rest.Catalog, identifier table.Identifier, name string, files []string,
 ) (bool, error) {
+	location := c.DataLocation(name)
+
 	err := cat.DropTable(ctx, identifier)
 	if err != nil {
 		if errors.Is(err, catalog.ErrNoSuchTable) {
@@ -218,9 +323,10 @@ func (c *Config) dropResetTable(
 		return false, fmt.Errorf("drop %s: %w", name, err)
 	}
 
-	// Impala reads the table as a Hive external directory, so uncommitted
-	// or previous-run Parquet files must not survive a reset.
-	if purgeErr := PurgeDataPrefix(ctx, c.Properties(), location); purgeErr != nil {
+	// Delete only files captured from the dropped table's snapshots. A
+	// concurrent reload that creates a replacement at the same prefix owns
+	// its own files and must not lose them to this reset.
+	if purgeErr := PurgePaths(ctx, c.Properties(), files); purgeErr != nil {
 		// The catalog table is already dropped, so a later run cannot prove
 		// ownership of the remaining data. The operator must remove it
 		// explicitly before retrying.
@@ -279,14 +385,51 @@ func (c *Config) ReuseTable(ctx context.Context, cat *rest.Catalog, name string)
 	return tbl, nil
 }
 
-// VerifyTable refreshes the committed snapshot and scans every row.
+// TableIdentity identifies one catalog table instance and snapshot.
+type TableIdentity struct {
+	UUID       string
+	SnapshotID int64
+}
+
+func (i TableIdentity) String() string { return fmt.Sprintf("%s@%d", i.UUID, i.SnapshotID) }
+
+// IdentityOf returns the catalog table UUID and current snapshot ID.
+func IdentityOf(tbl *table.Table) TableIdentity {
+	if tbl == nil {
+		return TableIdentity{}
+	}
+
+	identity := TableIdentity{UUID: tbl.Metadata().TableUUID().String()}
+	if snapshot := tbl.CurrentSnapshot(); snapshot != nil {
+		identity.SnapshotID = snapshot.SnapshotID
+	}
+
+	return identity
+}
+
+// ReopenTable loads an existing catalog table without provisioning and refuses
+// to reuse it when another run replaced or modified the provisioned instance.
+func (c *Config) ReopenTable(
+	ctx context.Context, cat *rest.Catalog, schema Schema, expected TableIdentity,
+) (Table, error) {
+	tbl, err := c.ReuseTable(ctx, cat, schema.Name)
+	if err != nil {
+		return Table{}, err
+	}
+
+	actual := IdentityOf(tbl)
+	if actual != expected {
+		return Table{}, fmt.Errorf("%w: catalog table %s.%s changed from %s to %s; refusing to reuse it",
+			ErrConfiguration, c.Namespace, schema.Name, expected, actual)
+	}
+
+	return Table{Schema: schema, Tbl: tbl}, nil
+}
+
+// VerifyTable scans every row of the entry's current committed snapshot.
 func (c *Config) VerifyTable(ctx context.Context, entry *Table) (int64, error) {
 	if entry == nil || entry.Tbl == nil {
 		return 0, fmt.Errorf("%w: no tables loaded; include create_tables and load_data", ErrConfiguration)
-	}
-
-	if err := entry.Tbl.Refresh(ctx); err != nil {
-		return 0, fmt.Errorf("refresh %s: %w", entry.Schema.Name, err)
 	}
 
 	scan := entry.Tbl.Scan(table.WithMaxConcurrency(1))
@@ -358,10 +501,12 @@ func (c *Config) LoadTable(
 	location := c.DataLocation(entry.Schema.Name)
 	attempts := opts.Retries + 1
 
+	var lastErr error
+
 	for attempt := range attempts {
 		if attempt > 0 {
 			if err := c.prepareRetry(ctx, entry.Schema.Name, attempt, opts); err != nil {
-				return nil, err
+				return nil, errors.Join(lastErr, err)
 			}
 		}
 
@@ -385,6 +530,8 @@ func (c *Config) LoadTable(
 		}
 
 		if opts.Reset && stageErr.stage == loadStageInsert && attempt+1 < attempts && s3.IsTransient(stageErr.err) {
+			lastErr = err
+
 			continue
 		}
 

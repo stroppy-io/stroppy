@@ -91,7 +91,7 @@ func parseQueryTemplate(dialect queries.Dialect, sqlStr string) *parsedQuery {
 	lastIndex := 0
 	paramCounter := 0
 
-	for _, match := range argsRe.FindAllStringSubmatchIndex(sqlStr, -1) {
+	for _, match := range argsRe.FindAllStringSubmatchIndex(maskSQLForArgs(sqlStr), -1) {
 		fullEnd := match[1]
 		argStart, argEnd := match[4], match[5]
 
@@ -124,12 +124,93 @@ func parseQueryTemplate(dialect queries.Dialect, sqlStr string) *parsedQuery {
 	}
 }
 
+// maskSQLForArgs replaces comments and quoted literals with non-whitespace
+// sentinel bytes so parameter matching ignores colons inside them while keeping
+// all outside byte offsets and SQL boundaries unchanged.
+func maskSQLForArgs(sqlStr string) string {
+	masked := []byte(sqlStr)
+
+	for i := 0; i < len(masked); {
+		if end, ok := maskSQLCommentOrLiteral(masked, sqlStr, i); ok {
+			i = end
+
+			continue
+		}
+
+		i++
+	}
+
+	return string(masked)
+}
+
+const commentDelimiterLen = 2
+
+func maskSQLCommentOrLiteral(masked []byte, sqlStr string, i int) (int, bool) {
+	switch masked[i] {
+	case '\'', '"', '`':
+		end := quotedSQLForArgs(masked, i, masked[i])
+		maskSQLRegion(masked, i, end)
+
+		return end, true
+	case '-':
+		if i+1 < len(masked) && masked[i+1] == '-' {
+			end := len(masked)
+			if newline := strings.IndexByte(sqlStr[i:], '\n'); newline >= 0 {
+				end = i + newline
+			}
+
+			maskSQLRegion(masked, i, end)
+
+			return end, true
+		}
+	case '/':
+		if i+1 < len(masked) && masked[i+1] == '*' {
+			end := len(masked)
+			if closeComment := strings.Index(sqlStr[i+commentDelimiterLen:], "*/"); closeComment >= 0 {
+				end = i + commentDelimiterLen + closeComment + commentDelimiterLen
+			}
+
+			maskSQLRegion(masked, i, end)
+
+			return end, true
+		}
+	}
+
+	return i, false
+}
+
+func maskSQLRegion(masked []byte, start, end int) {
+	for i := start; i < end; i++ {
+		if masked[i] != '\n' && masked[i] != '\r' {
+			masked[i] = 'x'
+		}
+	}
+}
+
+func quotedSQLForArgs(sqlStr []byte, start int, quote byte) int {
+	for i := start + 1; i < len(sqlStr); i++ {
+		if sqlStr[i] != quote {
+			continue
+		}
+
+		if i+1 < len(sqlStr) && sqlStr[i+1] == quote {
+			i++
+
+			continue
+		}
+
+		return i + 1
+	}
+
+	return len(sqlStr)
+}
+
 // ReferencedArgs uses the same parameter-token rules as ProcessArgs so callers
 // can adapt shared parameter sets without hiding missing bindings.
 func ReferencedArgs(sqlStr string, args map[string]any) map[string]any {
 	filtered := make(map[string]any)
 
-	for _, match := range argsRe.FindAllStringSubmatch(sqlStr, -1) {
+	for _, match := range argsRe.FindAllStringSubmatch(maskSQLForArgs(sqlStr), -1) {
 		name := match[2][1:]
 		if value, ok := args[name]; ok {
 			filtered[name] = value

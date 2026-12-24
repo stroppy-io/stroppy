@@ -57,6 +57,7 @@ type s3Workload struct {
 	loadRetries int
 	reset       bool
 	provisioned bool
+	identities  map[string]icebergs3.TableIdentity
 
 	catalog *rest.Catalog
 	tables  []icebergs3.Table
@@ -254,7 +255,52 @@ func (w *s3Workload) ensureTables(ctx context.Context, reset bool) error {
 		w.tables = append(w.tables, entry)
 	}
 
+	w.rememberTableIdentities()
 	w.provisioned = true
+
+	return nil
+}
+
+func (w *s3Workload) rememberTableIdentities() {
+	identities := make(map[string]icebergs3.TableIdentity, len(w.tables))
+	for i := range w.tables {
+		entry := &w.tables[i]
+		identities[entry.Schema.Name] = icebergs3.IdentityOf(entry.Tbl)
+	}
+
+	w.identities = identities
+}
+
+func (w *s3Workload) reopenTables(ctx context.Context) error {
+	if len(w.identities) == 0 {
+		return fmt.Errorf("%w: no provisioned tables to reopen", errS3Configuration)
+	}
+
+	if err := w.connect(ctx); err != nil {
+		return err
+	}
+
+	tables, err := w.loadSchema()
+	if err != nil {
+		return err
+	}
+
+	cfg := w.config()
+	w.tables = make([]icebergs3.Table, 0, len(tables))
+
+	for _, schema := range tables {
+		expected, ok := w.identities[schema.Name]
+		if !ok {
+			return fmt.Errorf("%w: no provisioned identity for %s", errS3Configuration, schema.Name)
+		}
+
+		entry, err := cfg.ReopenTable(ctx, w.catalog, schema, expected)
+		if err != nil {
+			return err
+		}
+
+		w.tables = append(w.tables, entry)
+	}
 
 	return nil
 }
@@ -264,6 +310,20 @@ func (w *s3Workload) prepareCatalog(ctx context.Context) ([]icebergs3.Schema, er
 		return nil, err
 	}
 
+	tables, err := w.loadSchema()
+	if err != nil {
+		return nil, err
+	}
+
+	if err := w.catalog.CreateNamespace(ctx, table.Identifier{w.namespace}, nil); err != nil &&
+		!errors.Is(err, catalog.ErrNamespaceAlreadyExists) {
+		return nil, err
+	}
+
+	return tables, nil
+}
+
+func (w *s3Workload) loadSchema() ([]icebergs3.Schema, error) {
 	schemaBytes, err := files.ReadFile("pg.sql")
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errS3Schema, err)
@@ -287,11 +347,6 @@ func (w *s3Workload) prepareCatalog(ctx context.Context) ([]icebergs3.Schema, er
 	sum := sha256.Sum256(schemaBytes)
 	w.report.SchemaSHA256 = hex.EncodeToString(sum[:])
 
-	if err := w.catalog.CreateNamespace(ctx, table.Identifier{w.namespace}, nil); err != nil &&
-		!errors.Is(err, catalog.ErrNamespaceAlreadyExists) {
-		return nil, err
-	}
-
 	return tables, nil
 }
 
@@ -300,7 +355,11 @@ func (w *s3Workload) load(ctx context.Context, b *bench.Bench) (err error) {
 		err = errors.Join(err, w.closeCatalog(context.Background(), b))
 	}()
 
-	if err := w.ensureTables(ctx, false); err != nil {
+	if w.provisioned {
+		if err := w.reopenTables(ctx); err != nil {
+			return err
+		}
+	} else if err := w.ensureTables(ctx, false); err != nil {
 		return err
 	}
 
@@ -309,6 +368,9 @@ func (w *s3Workload) load(ctx context.Context, b *bench.Bench) (err error) {
 			return err
 		}
 	}
+
+	w.rememberTableIdentities()
+	w.provisioned = true
 
 	return nil
 }
@@ -348,7 +410,7 @@ func (w *s3Workload) loadTable(ctx context.Context, b *bench.Bench, entry *icebe
 }
 
 func (w *s3Workload) verify(ctx context.Context, b *bench.Bench) (err error) {
-	if !w.provisioned {
+	if !w.provisioned || len(w.identities) == 0 {
 		return fmt.Errorf("%w: no tables loaded; include create_tables and load_data", errS3Configuration)
 	}
 
@@ -356,7 +418,7 @@ func (w *s3Workload) verify(ctx context.Context, b *bench.Bench) (err error) {
 		err = errors.Join(err, w.closeCatalog(context.Background(), b))
 	}()
 
-	if err := w.ensureTables(ctx, false); err != nil {
+	if err := w.reopenTables(ctx); err != nil {
 		return err
 	}
 
