@@ -125,7 +125,10 @@ Impala: those engines lack managed transactions, and `tpch/tx` does not load or
 mutate Iceberg tables. `qualification` is also rejected because it compares
 PostgreSQL SF=1 answers and these engines do not run that load/validation path.
 This is a documented limitation; use the query-only modes until Iceberg refresh
-support is implemented.
+support is implemented. `tpch/s3` reset uses the shared TPC-DS table-reset
+procedure; if a reset is interrupted after moving a table to its
+`__stroppy_reset_<table>` registration, retry with the current binary so
+recovery reconciles it before downgrading or removing S3 data.
 
 ## Setup and execution
 

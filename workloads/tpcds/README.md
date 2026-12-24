@@ -386,11 +386,14 @@ Run `test/impala_conf/prepare.sh` first: it extracts the `hadoop-aws` and AWS
 SDK v2 jars the Hive metastore image does not ship.
 
 `--file-rows` controls rows per Parquet file (default 65536); `--load-retries`
-retries a table from a fresh source after a transient S3 error. A reset purges
-only the table's data prefix and validates the catalog, warehouse, namespace,
-and endpoint first. It deletes that prefix only when the catalog still owns the
-table; if the catalog has no table there, a non-empty prefix is refused so a
-shared warehouse is never purged. If a reset drops the catalog table but its
+retries a table from a fresh source after a transient S3 error. A reset captures
+the table's data prefix and validates the catalog, warehouse, namespace, and
+endpoint first, then moves the catalog table aside before dropping it and
+purging only the captured files. If the catalog has no table there, a non-empty
+prefix is refused so a shared warehouse is never purged. A reset interrupted
+after moving the table leaves a `__stroppy_reset_<table>` registration; retry
+with the current binary so recovery reconciles that temporary name before
+downgrading or removing S3 data. If a reset drops the catalog table but its
 purge then fails, remove the remaining prefix with an S3 client before retrying:
 the next run cannot prove that the prefix belongs to it. Selecting `load_data`
 without `create_tables` requires an explicit `--reset=false` to append to the

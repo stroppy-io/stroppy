@@ -367,7 +367,7 @@ func (c *Config) resetOwnedTable(
 			ErrConfiguration, c.Namespace, name), restoreErr)
 	}
 
-	if err := cat.DropTable(ctx, tempIdentifier); err != nil && !errors.Is(err, catalog.ErrNoSuchTable) {
+	if err := cat.DropTable(ctx, tempIdentifier); err != nil {
 		restoreErr := restoreRenamedTable(ctx, cat, tempIdentifier, identifier)
 
 		return errors.Join(fmt.Errorf("drop reset table %s: %w", tempName, err), restoreErr)
@@ -385,10 +385,6 @@ func (c *Config) reconcileRenameError(
 	ctx context.Context, cat *rest.Catalog, identifier, tempIdentifier table.Identifier, name string,
 	renameErr error,
 ) error {
-	if errors.Is(renameErr, catalog.ErrNoSuchTable) {
-		return fmt.Errorf("%w: table %s.%s disappeared during reset", ErrConfiguration, c.Namespace, name)
-	}
-
 	reconcileCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), attemptCleanupTimeout)
 	defer cancel()
 
@@ -396,13 +392,18 @@ func (c *Config) reconcileRenameError(
 		return fmt.Errorf("rename %s for reset: %w", name, renameErr)
 	}
 
-	if _, err := cat.LoadTable(reconcileCtx, identifier); err == nil {
+	_, originalErr := cat.LoadTable(reconcileCtx, identifier)
+	switch {
+	case originalErr == nil:
 		return fmt.Errorf("rename %s for reset: %w (original identifier exists; not overwriting)", name, renameErr)
+	case errors.Is(originalErr, catalog.ErrNoSuchTable):
+		restoreErr := restoreRenamedTable(reconcileCtx, cat, tempIdentifier, identifier)
+
+		return errors.Join(fmt.Errorf("rename %s for reset: %w", name, renameErr), restoreErr)
+	default:
+		return errors.Join(fmt.Errorf("rename %s for reset: %w", name, renameErr),
+			fmt.Errorf("inspect %s during rename reconciliation: %w", name, originalErr))
 	}
-
-	restoreErr := restoreRenamedTable(reconcileCtx, cat, tempIdentifier, identifier)
-
-	return errors.Join(fmt.Errorf("rename %s for reset: %w", name, renameErr), restoreErr)
 }
 
 func restoreRenamedTable(ctx context.Context, cat *rest.Catalog, from, to table.Identifier) error {
