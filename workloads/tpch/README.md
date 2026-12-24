@@ -147,7 +147,7 @@ Setup runs these gatable steps in order:
 3. `set_unlogged` when requested on PostgreSQL
 4. `load_data`, which streams `region`, `nation`, `part`, `supplier`,
    `partsupp`, `customer`, `orders`, and `lineitem` through
-   `Bench.InsertTpch` and `driver.InsertRequest`
+   `Bench.Insert` and `driver.InsertRequest`
 5. `create_indexes`
 6. `set_logged` when unlogged loading was enabled
 7. `analyze`

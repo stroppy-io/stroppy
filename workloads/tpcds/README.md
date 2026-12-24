@@ -3,7 +3,7 @@
 The registered `tpcds` workload loads all 24 TPC-DS tables and runs the
 99-query suite (103 SQL statements because queries 14, 23, 24, and 39 have two
 parts). Canonical dsdgen rows stream through the `workloads/tpcds/tpcdsgen`
-batch adapter and `Bench.InsertTpcds`.
+batch adapter and `Bench.Insert`.
 
 ## Run it
 
