@@ -333,7 +333,7 @@ func (d *Driver) RunQuery(
 		err    error
 	)
 
-	if len(args) == 0 {
+	if driver.LiteralSQL(ctx) {
 		result, err = sqldriver.RunQueryLiteral(ctx, d.db, sqldriver.NewRows, dialect{}, d.lg, sqlStr, d.timeout)
 	} else {
 		result, err = sqldriver.RunQuery(ctx, d.db, sqldriver.NewRows, dialect{}, d.lg, sqlStr, args, d.timeout)

@@ -16,6 +16,7 @@ import (
 
 	"github.com/stroppy-io/stroppy/v6/pkg/bench"
 	"github.com/stroppy-io/stroppy/v6/pkg/bench/mpp"
+	"github.com/stroppy-io/stroppy/v6/pkg/driver"
 	"github.com/stroppy-io/stroppy/v6/pkg/driver/sqldriver"
 	"github.com/stroppy-io/stroppy/v6/workloads/tpch/tpchgen"
 )
@@ -410,6 +411,14 @@ func (w *workload) buildParams() map[string]map[string]any {
 	return w.prepareParams(queryParams(w.scaleFactor))
 }
 
+func (w *workload) queryContext(ctx context.Context) context.Context {
+	if literalParamsDriver(w.driverType) {
+		return driver.WithLiteralSQL(ctx)
+	}
+
+	return ctx
+}
+
 func (w *workload) prepareParams(base map[string]map[string]any) map[string]map[string]any {
 	params := make(map[string]map[string]any, len(queryNames))
 
@@ -474,7 +483,9 @@ func (w *workload) runQueries(ctx context.Context, b *bench.Bench) error {
 			return renderErr
 		}
 
-		_, err := b.RawRows(ctx, body, args)
+		queryCtx := w.queryContext(ctx)
+
+		_, err := b.RawRows(queryCtx, body, args)
 		elapsed := time.Since(start).Milliseconds()
 		finished++
 		b.Progress(ctx, bench.ProgressUpdate{Activity: name, Unit: "queries", Current: finished, Total: &total})

@@ -103,7 +103,9 @@ func (w *workload) runStreamQuery(
 		return renderErr
 	}
 
-	_, err := session.RawRows(ctx, body, args)
+	queryCtx := w.queryContext(ctx)
+
+	_, err := session.RawRows(queryCtx, body, args)
 	stream.finished = time.Now()
 	elapsed := stream.finished.Sub(start).Seconds() * 1000
 

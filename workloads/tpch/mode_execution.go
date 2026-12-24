@@ -95,7 +95,9 @@ func (w *workload) runModeQueries(
 			stream.started = started
 		}
 
-		rows, err := session.RawRows(ctx, body, args)
+		queryCtx := w.queryContext(ctx)
+
+		rows, err := session.RawRows(queryCtx, body, args)
 		if err == nil {
 			err = ctx.Err()
 		}

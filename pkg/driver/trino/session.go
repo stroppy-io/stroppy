@@ -44,7 +44,7 @@ func (s *sqlSession) RunQuery(
 		err    error
 	)
 
-	if len(args) == 0 {
+	if driver.LiteralSQL(ctx) {
 		result, err = sqldriver.RunQueryLiteral(ctx, s.conn, sqldriver.NewRows, dialect{}, s.lg,
 			trimStatement(sqlStr), s.timeout)
 	} else {
