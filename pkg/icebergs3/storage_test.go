@@ -96,6 +96,18 @@ func TestSchemaMatchesComparesNamesTypesAndRequired(t *testing.T) {
 		iceberg.NestedField{ID: 2, Name: "name", Type: iceberg.StringType{}},
 	)
 	require.False(t, schemaMatches(existing, changedName))
+
+	identified := iceberg.NewSchemaWithIdentifiers(0, []int{1},
+		iceberg.NestedField{ID: 1, Name: "id", Type: iceberg.Int32Type{}, Required: true},
+		iceberg.NestedField{ID: 2, Name: "name", Type: iceberg.StringType{}},
+	)
+	require.False(t, schemaMatches(existing, identified))
+
+	documented := iceberg.NewSchema(0,
+		iceberg.NestedField{ID: 1, Name: "id", Type: iceberg.Int32Type{}, Required: true, Doc: "identifier"},
+		iceberg.NestedField{ID: 2, Name: "name", Type: iceberg.StringType{}},
+	)
+	require.False(t, schemaMatches(existing, documented))
 	require.False(t, schemaMatches(nil, sameShape))
 	require.False(t, schemaMatches(existing, nil))
 }

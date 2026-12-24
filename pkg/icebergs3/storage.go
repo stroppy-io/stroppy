@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -354,6 +356,10 @@ func schemaMatches(existing, expected *iceberg.Schema) bool {
 		return false
 	}
 
+	if !slices.Equal(existing.IdentifierFieldIDs, expected.IdentifierFieldIDs) {
+		return false
+	}
+
 	existingFields, expectedFields := existing.Fields(), expected.Fields()
 	if len(existingFields) != len(expectedFields) {
 		return false
@@ -361,7 +367,9 @@ func schemaMatches(existing, expected *iceberg.Schema) bool {
 
 	for index := range existingFields {
 		actual, want := existingFields[index], expectedFields[index]
-		if actual.Name != want.Name || actual.Required != want.Required || !actual.Type.Equals(want.Type) {
+		if actual.Name != want.Name || actual.Required != want.Required ||
+			actual.Doc != want.Doc || !reflect.DeepEqual(actual.InitialDefault, want.InitialDefault) ||
+			!reflect.DeepEqual(actual.WriteDefault, want.WriteDefault) || !actual.Type.Equals(want.Type) {
 			return false
 		}
 	}
@@ -386,39 +394,137 @@ func (c *Config) PreflightReset(ctx context.Context, cat *rest.Catalog, schemas 
 	}
 
 	for _, schema := range schemas {
-		identifier := table.Identifier{c.Namespace, schema.Name}
-
-		existing, err := cat.LoadTable(ctx, identifier)
-		if errors.Is(err, catalog.ErrNoSuchTable) {
-			continue
-		}
-
+		expected, err := table.ArrowSchemaToIcebergWithFreshIDs(schema.ArrowSchema(), false)
 		if err != nil {
-			return fmt.Errorf("load %s: %w", schema.Name, err)
+			return fmt.Errorf("convert %s schema: %w", schema.Name, err)
 		}
 
-		expected, convertErr := table.ArrowSchemaToIcebergWithFreshIDs(schema.ArrowSchema(), false)
-		if convertErr != nil {
-			return fmt.Errorf("convert %s schema: %w", schema.Name, convertErr)
-		}
-
-		if err := c.ValidateTableLocation(schema.Name, existing.Location()); err != nil {
+		temps := c.resetTempsFromListing(listed, schema.Name)
+		if err := c.preflightResetTarget(ctx, cat, schema, expected, listed[schema.Name], temps); err != nil {
 			return err
-		}
-
-		if !schemaMatches(existing.Schema(), expected) {
-			return fmt.Errorf("%w: existing table %s.%s schema does not match the workload schema",
-				ErrConfiguration, c.Namespace, schema.Name)
-		}
-
-		if !listed[schema.Name] {
-			return fmt.Errorf("%w: catalog does not list table %s.%s; reset needs table listing "+
-				"to recover an interrupted temporary registration",
-				ErrConfiguration, c.Namespace, schema.Name)
 		}
 	}
 
 	return nil
+}
+
+func (c *Config) resetTempsFromListing(listed map[string]bool, name string) []table.Identifier {
+	var identifiers []table.Identifier
+
+	for listedName := range listed {
+		if isResetTempName(listedName, name) {
+			identifiers = append(identifiers, table.Identifier{c.Namespace, listedName})
+		}
+	}
+
+	return identifiers
+}
+
+func (c *Config) preflightResetTarget(
+	ctx context.Context, cat *rest.Catalog, schema Schema, expected *iceberg.Schema,
+	listed bool, temps []table.Identifier,
+) error {
+	identifier := table.Identifier{c.Namespace, schema.Name}
+
+	existing, err := cat.LoadTable(ctx, identifier)
+	if errors.Is(err, catalog.ErrNoSuchTable) {
+		return c.preflightMissingResetTarget(ctx, cat, schema, expected, temps)
+	}
+
+	if err != nil {
+		return fmt.Errorf("load %s: %w", schema.Name, err)
+	}
+
+	if err := c.ValidateTableLocation(schema.Name, existing.Location()); err != nil {
+		return err
+	}
+
+	if !schemaMatches(existing.Schema(), expected) {
+		return fmt.Errorf("%w: existing table %s.%s schema does not match the workload schema",
+			ErrConfiguration, c.Namespace, schema.Name)
+	}
+
+	if !listed {
+		return fmt.Errorf("%w: catalog does not list table %s.%s; reset needs table listing "+
+			"to recover an interrupted temporary registration",
+			ErrConfiguration, c.Namespace, schema.Name)
+	}
+
+	for _, tempIdentifier := range temps {
+		tempTbl, loadErr := cat.LoadTable(ctx, tempIdentifier)
+		if errors.Is(loadErr, catalog.ErrNoSuchTable) {
+			continue
+		}
+
+		if loadErr != nil {
+			return fmt.Errorf("load reset registration %v: %w", tempIdentifier, loadErr)
+		}
+
+		if err := c.ValidateTableLocation(schema.Name, tempTbl.Location()); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func (c *Config) preflightMissingResetTarget(
+	ctx context.Context, cat *rest.Catalog, schema Schema, expected *iceberg.Schema,
+	temps []table.Identifier,
+) error {
+	if len(temps) > 1 {
+		return fmt.Errorf("%w: multiple interrupted reset registrations for %s: %v",
+			ErrConfiguration, schema.Name, temps)
+	}
+
+	if len(temps) == 1 {
+		handled, err := c.preflightInterruptedResetTemp(ctx, cat, schema, expected, temps[0])
+		if err != nil {
+			return err
+		}
+
+		if handled {
+			return nil
+		}
+	}
+
+	empty, err := PrefixEmpty(ctx, c.Properties(), c.DataLocation(schema.Name))
+	if err != nil {
+		return fmt.Errorf("inspect %s data: %w", schema.Name, err)
+	}
+
+	if !empty {
+		return fmt.Errorf("%w: %s data exists but the catalog has no table %s.%s owning it; "+
+			"after a partial reset, remove %s with an S3 client before retrying",
+			ErrConfiguration, schema.Name, c.Namespace, schema.Name, c.DataLocation(schema.Name))
+	}
+
+	return nil
+}
+
+func (c *Config) preflightInterruptedResetTemp(
+	ctx context.Context, cat *rest.Catalog, schema Schema, expected *iceberg.Schema,
+	tempIdentifier table.Identifier,
+) (bool, error) {
+	tempTbl, err := cat.LoadTable(ctx, tempIdentifier)
+	if errors.Is(err, catalog.ErrNoSuchTable) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, fmt.Errorf("load interrupted reset table %v: %w", tempIdentifier, err)
+	}
+
+	if err := c.ValidateTableLocation(schema.Name, tempTbl.Location()); err != nil {
+		return false, err
+	}
+
+	if !schemaMatches(tempTbl.Schema(), expected) {
+		return false, fmt.Errorf("%w: existing table %s.%s schema does not match the workload schema",
+			ErrConfiguration, c.Namespace, schema.Name)
+	}
+
+	return true, nil
 }
 
 func (c *Config) resetTempIdentifiers(
@@ -655,6 +761,11 @@ func (c *Config) ProvisionTable(
 
 	if err != nil {
 		return Table{}, fmt.Errorf("create %s: %w", schema.Name, err)
+	}
+
+	if !schemaMatches(tbl.Schema(), icebergSchema) {
+		return Table{}, fmt.Errorf("%w: existing table %s.%s schema does not match the workload schema",
+			ErrConfiguration, c.Namespace, schema.Name)
 	}
 
 	return Table{Schema: schema, Iceberg: icebergSchema, Tbl: tbl}, nil
