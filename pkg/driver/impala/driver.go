@@ -328,7 +328,16 @@ func (d *Driver) RunQuery(
 		}, nil
 	}
 
-	result, err := sqldriver.RunQuery(ctx, d.db, sqldriver.NewRows, dialect{}, d.lg, sqlStr, args, d.timeout)
+	var (
+		result *driver.QueryResult
+		err    error
+	)
+
+	if len(args) == 0 {
+		result, err = sqldriver.RunQueryLiteral(ctx, d.db, sqldriver.NewRows, dialect{}, d.lg, sqlStr, d.timeout)
+	} else {
+		result, err = sqldriver.RunQuery(ctx, d.db, sqldriver.NewRows, dialect{}, d.lg, sqlStr, args, d.timeout)
+	}
 
 	return result, hiveMessage(err)
 }

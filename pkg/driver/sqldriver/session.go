@@ -98,7 +98,7 @@ func (s *Session[R]) RunQuery(ctx context.Context, sql string, args map[string]a
 		return nil, err
 	}
 
-	return s.result(runQuery(ctx, s.conn, s.wrapRows, s.dialect, s.logger, sql, args, s.timeout, &s.args))
+	return s.result(runQuery(ctx, s.conn, s.wrapRows, s.dialect, s.logger, sql, args, s.timeout, &s.args, true))
 }
 
 func (s *Session[R]) Prepare(ctx context.Context, _, sql string) (driver.Prepared, error) {
@@ -228,7 +228,7 @@ func (p *prepared[R]) run(ctx context.Context, tx *sessionTx[R], args map[string
 		}
 	}
 
-	return s.result(runQuery(ctx, executor, s.wrapRows, s.dialect, s.logger, p.sql, args, s.timeout, &s.args))
+	return s.result(runQuery(ctx, executor, s.wrapRows, s.dialect, s.logger, p.sql, args, s.timeout, &s.args, true))
 }
 
 type preparedTransactionQuery[R any] struct {
@@ -289,7 +289,7 @@ func (t *sessionTx[R]) RunQuery(ctx context.Context, sql string, args map[string
 		return nil, err
 	}
 
-	return s.result(runQuery(ctx, t.conn, s.wrapRows, s.dialect, s.logger, sql, args, s.timeout, &s.args))
+	return s.result(runQuery(ctx, t.conn, s.wrapRows, s.dialect, s.logger, sql, args, s.timeout, &s.args, true))
 }
 
 func (t *sessionTx[R]) RunPrepared(

@@ -6,15 +6,16 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"strings"
 	"time"
 
 	"github.com/apache/arrow-go/v18/arrow"
-	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/iceberg-go"
 	"github.com/apache/iceberg-go/catalog"
 	"github.com/apache/iceberg-go/catalog/rest"
 	iceio "github.com/apache/iceberg-go/io"
 	"github.com/apache/iceberg-go/table"
+	"github.com/google/uuid"
 
 	"github.com/stroppy-io/stroppy/v6/pkg/driver/s3"
 	"github.com/stroppy-io/stroppy/v6/pkg/gen"
@@ -22,10 +23,6 @@ import (
 
 // attemptCleanupTimeout bounds the detached cleanup of an uncommitted upload,
 // where the parent context is already canceled.
-var (
-	errInspectFilePath = errors.New("inspect file_path column is missing or not a string")
-)
-
 const (
 	attemptCleanupTimeout = 30 * time.Second
 	retryBaseDelay        = 250 * time.Millisecond
@@ -204,68 +201,50 @@ func PurgePaths(ctx context.Context, props iceberg.Properties, paths []string) e
 	return cleanupErr
 }
 
-func tableDataFiles(ctx context.Context, tbl *table.Table) ([]string, error) {
-	reader, err := tbl.Inspect().AllDataFiles(ctx)
+// listPrefixFiles returns every object under the validated table data prefix.
+func listPrefixFiles(ctx context.Context, props iceberg.Properties, location string) ([]string, error) {
+	storage, err := iceio.LoadFS(ctx, props, location)
 	if err != nil {
-		return nil, fmt.Errorf("%w: inspect %s data files: %w", ErrConfiguration, tbl.Identifier(), err)
+		return nil, err
 	}
-	defer reader.Release()
+
+	if closer, ok := storage.(io.Closer); ok {
+		defer closer.Close()
+	}
+
+	listable, ok := storage.(iceio.ListableIO)
+	if !ok {
+		return nil, fmt.Errorf("%w: storage cannot list %s", ErrConfiguration, location)
+	}
 
 	var paths []string
 
-	for reader.Next() {
-		record := reader.RecordBatch()
-		filePaths, err := recordDataFilePaths(record)
-		record.Release()
+	err = listable.WalkDir(location, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			if errors.Is(walkErr, fs.ErrNotExist) {
+				return fs.SkipAll
+			}
 
-		if err != nil {
-			return nil, fmt.Errorf("%w: inspect %s data files: %w", ErrConfiguration, tbl.Identifier(), err)
+			return walkErr
 		}
 
-		paths = append(paths, filePaths...)
-	}
+		if !entry.IsDir() {
+			paths = append(paths, path)
+		}
 
-	if err := reader.Err(); err != nil {
-		return nil, fmt.Errorf("%w: inspect %s data files: %w", ErrConfiguration, tbl.Identifier(), err)
+		return nil
+	})
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("walk %s: %w", location, err)
 	}
 
 	return paths, nil
 }
 
-func recordDataFilePaths(record arrow.RecordBatch) ([]string, error) {
-	index := -1
-
-	for i, field := range record.Schema().Fields() {
-		if field.Name == "file_path" {
-			index = i
-
-			break
-		}
-	}
-
-	if index < 0 {
-		return nil, errInspectFilePath
-	}
-
-	column, ok := record.Column(index).(*array.String)
-	if !ok {
-		return nil, errInspectFilePath
-	}
-
-	paths := make([]string, 0, record.NumRows())
-
-	for row := range int(record.NumRows()) {
-		if !column.IsNull(row) {
-			paths = append(paths, column.Value(row))
-		}
-	}
-
-	return paths, nil
-}
-
-// ResetTable drops the catalog table and purges only a prefix the catalog
-// owned. Without a catalog table, a non-empty prefix may belong to another
-// catalog sharing the warehouse, so a reset refuses to delete it.
+// ResetTable drops the catalog table instance that owned the captured prefix
+// files, moving it aside first so a concurrent replacement at the same name is
+// never dropped. Without a catalog table, a non-empty prefix may belong to
+// another catalog sharing the warehouse, so a reset refuses to delete it.
 func (c *Config) ResetTable(ctx context.Context, cat *rest.Catalog, name string) error {
 	location := c.DataLocation(name)
 	identifier := table.Identifier{c.Namespace, name}
@@ -280,19 +259,16 @@ func (c *Config) ResetTable(ctx context.Context, cat *rest.Catalog, name string)
 			return err
 		}
 
-		files, listErr := tableDataFiles(ctx, tbl)
+		files, listErr := listPrefixFiles(ctx, c.Properties(), location)
 		if listErr != nil {
 			return fmt.Errorf("list %s data files: %w", name, listErr)
 		}
 
-		dropped, err := c.dropResetTable(ctx, cat, identifier, name, files)
-		if err != nil {
+		if err := c.resetOwnedTable(ctx, cat, identifier, name, tbl.Metadata().TableUUID(), files); err != nil {
 			return err
 		}
 
-		if dropped {
-			return nil
-		}
+		return nil
 	}
 
 	empty, err := PrefixEmpty(ctx, c.Properties(), location)
@@ -309,32 +285,55 @@ func (c *Config) ResetTable(ctx context.Context, cat *rest.Catalog, name string)
 	return nil
 }
 
-func (c *Config) dropResetTable(
-	ctx context.Context, cat *rest.Catalog, identifier table.Identifier, name string, files []string,
-) (bool, error) {
-	location := c.DataLocation(name)
+func (c *Config) resetOwnedTable(
+	ctx context.Context, cat *rest.Catalog, identifier table.Identifier, name string,
+	expected uuid.UUID, files []string,
+) error {
+	tempName := name + "_stroppy_reset_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	tempIdentifier := table.Identifier{c.Namespace, tempName}
 
-	err := cat.DropTable(ctx, identifier)
-	if err != nil {
+	if _, err := cat.RenameTable(ctx, identifier, tempIdentifier); err != nil {
 		if errors.Is(err, catalog.ErrNoSuchTable) {
-			return false, nil
+			return fmt.Errorf("%w: table %s.%s disappeared during reset", ErrConfiguration, c.Namespace, name)
 		}
 
-		return false, fmt.Errorf("drop %s: %w", name, err)
+		return fmt.Errorf("rename %s for reset: %w", name, err)
 	}
 
-	// Delete only files captured from the dropped table's snapshots. A
-	// concurrent reload that creates a replacement at the same prefix owns
-	// its own files and must not lose them to this reset.
+	moved, err := cat.LoadTable(ctx, tempIdentifier)
+	if err != nil {
+		restoreErr := restoreRenamedTable(ctx, cat, tempIdentifier, identifier)
+
+		return errors.Join(fmt.Errorf("load reset table %s: %w", tempName, err), restoreErr)
+	}
+
+	if moved.Metadata().TableUUID() != expected {
+		restoreErr := restoreRenamedTable(ctx, cat, tempIdentifier, identifier)
+
+		return errors.Join(fmt.Errorf("%w: table %s.%s changed during reset; replacement restored",
+			ErrConfiguration, c.Namespace, name), restoreErr)
+	}
+
+	if err := cat.DropTable(ctx, tempIdentifier); err != nil && !errors.Is(err, catalog.ErrNoSuchTable) {
+		restoreErr := restoreRenamedTable(ctx, cat, tempIdentifier, identifier)
+
+		return errors.Join(fmt.Errorf("drop reset table %s: %w", tempName, err), restoreErr)
+	}
+
 	if purgeErr := PurgePaths(ctx, c.Properties(), files); purgeErr != nil {
-		// The catalog table is already dropped, so a later run cannot prove
-		// ownership of the remaining data. The operator must remove it
-		// explicitly before retrying.
-		return false, fmt.Errorf("reset %s data: %w (catalog table %s.%s was dropped; remove %s manually before retrying)",
-			name, purgeErr, c.Namespace, name, location)
+		return fmt.Errorf("reset %s data: %w (catalog table %s.%s was dropped; remove %s manually before retrying)",
+			name, purgeErr, c.Namespace, name, c.DataLocation(name))
 	}
 
-	return true, nil
+	return nil
+}
+
+func restoreRenamedTable(ctx context.Context, cat *rest.Catalog, from, to table.Identifier) error {
+	if _, err := cat.RenameTable(ctx, from, to); err != nil {
+		return fmt.Errorf("restore table %v to %v: %w", from, to, err)
+	}
+
+	return nil
 }
 
 // ProvisionTable creates the table at its deterministic location, resetting or

@@ -453,49 +453,23 @@ func TestProcessArgsMissedErrorMessage(t *testing.T) {
 	}
 }
 
-func TestProcessArgsIgnoresCommentsAndQuotedLiterals(t *testing.T) {
-	t.Parallel()
-
-	for _, sql := range []string{
-		"SELECT 1 /* :USD */",
-		"SELECT 1 -- :USD",
-		"SELECT ':x', \"a:b\", `c:d`",
-		"SELECT 1 /* :a */ -- :b\n, '12:30'",
-	} {
-		gotSQL, gotArgs, err := ProcessArgs(testDialect{}, sql, nil)
-		if err != nil {
-			t.Fatalf("ProcessArgs(%q) error = %v", sql, err)
-		}
-
-		if gotSQL != sql || len(gotArgs) != 0 {
-			t.Fatalf("ProcessArgs(%q) = %q, %v", sql, gotSQL, gotArgs)
-		}
-	}
-
-	gotSQL, gotArgs, err := ProcessArgs(testDialect{},
-		"SELECT /* :ignored */ :real -- :also_ignored", map[string]any{"real": 7})
-	if err != nil {
-		t.Fatalf("ProcessArgs with comment error = %v", err)
-	}
-
-	wantSQL := "SELECT /* :ignored */ ? -- :also_ignored"
-	if gotSQL != wantSQL || len(gotArgs) != 1 || gotArgs[0] != 7 {
-		t.Fatalf("ProcessArgs = %q, %v; want %q, [7]", gotSQL, gotArgs, wantSQL)
-	}
-}
-
-func TestRunQueryIgnoresCommentsAndQuotedLiterals(t *testing.T) {
+func TestRunQueryLiteralPreservesCommentsAndQuotedColons(t *testing.T) {
 	t.Parallel()
 
 	query := &deadlineCaptureQuery{}
 
-	const sql = "SELECT 1 /* :USD */, ':x', \"a:b\""
+	const sql = "SELECT 1 /* :USD */, ':x', \"a:b\", $$can't$$, 2--1"
 
-	if _, err := RunQuery(t.Context(), query, noopWrap, testDialect{}, zap.NewNop(), sql, nil, 0); err != nil {
-		t.Fatalf("RunQuery() error = %v", err)
+	result, err := RunQueryLiteral(t.Context(), query, noopWrap, testDialect{}, zap.NewNop(), sql, 0)
+	if err != nil {
+		t.Fatalf("RunQueryLiteral() error = %v", err)
 	}
 
 	if query.sql != sql {
 		t.Fatalf("executed SQL = %q, want %q", query.sql, sql)
+	}
+
+	if result == nil {
+		t.Fatal("RunQueryLiteral() returned nil result")
 	}
 }

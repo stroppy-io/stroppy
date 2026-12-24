@@ -91,7 +91,7 @@ func parseQueryTemplate(dialect queries.Dialect, sqlStr string) *parsedQuery {
 	lastIndex := 0
 	paramCounter := 0
 
-	for _, match := range argsRe.FindAllStringSubmatchIndex(maskSQLForArgs(sqlStr), -1) {
+	for _, match := range argsRe.FindAllStringSubmatchIndex(sqlStr, -1) {
 		fullEnd := match[1]
 		argStart, argEnd := match[4], match[5]
 
@@ -124,93 +124,12 @@ func parseQueryTemplate(dialect queries.Dialect, sqlStr string) *parsedQuery {
 	}
 }
 
-// maskSQLForArgs replaces comments and quoted literals with non-whitespace
-// sentinel bytes so parameter matching ignores colons inside them while keeping
-// all outside byte offsets and SQL boundaries unchanged.
-func maskSQLForArgs(sqlStr string) string {
-	masked := []byte(sqlStr)
-
-	for i := 0; i < len(masked); {
-		if end, ok := maskSQLCommentOrLiteral(masked, sqlStr, i); ok {
-			i = end
-
-			continue
-		}
-
-		i++
-	}
-
-	return string(masked)
-}
-
-const commentDelimiterLen = 2
-
-func maskSQLCommentOrLiteral(masked []byte, sqlStr string, i int) (int, bool) {
-	switch masked[i] {
-	case '\'', '"', '`':
-		end := quotedSQLForArgs(masked, i, masked[i])
-		maskSQLRegion(masked, i, end)
-
-		return end, true
-	case '-':
-		if i+1 < len(masked) && masked[i+1] == '-' {
-			end := len(masked)
-			if newline := strings.IndexByte(sqlStr[i:], '\n'); newline >= 0 {
-				end = i + newline
-			}
-
-			maskSQLRegion(masked, i, end)
-
-			return end, true
-		}
-	case '/':
-		if i+1 < len(masked) && masked[i+1] == '*' {
-			end := len(masked)
-			if closeComment := strings.Index(sqlStr[i+commentDelimiterLen:], "*/"); closeComment >= 0 {
-				end = i + commentDelimiterLen + closeComment + commentDelimiterLen
-			}
-
-			maskSQLRegion(masked, i, end)
-
-			return end, true
-		}
-	}
-
-	return i, false
-}
-
-func maskSQLRegion(masked []byte, start, end int) {
-	for i := start; i < end; i++ {
-		if masked[i] != '\n' && masked[i] != '\r' {
-			masked[i] = 'x'
-		}
-	}
-}
-
-func quotedSQLForArgs(sqlStr []byte, start int, quote byte) int {
-	for i := start + 1; i < len(sqlStr); i++ {
-		if sqlStr[i] != quote {
-			continue
-		}
-
-		if i+1 < len(sqlStr) && sqlStr[i+1] == quote {
-			i++
-
-			continue
-		}
-
-		return i + 1
-	}
-
-	return len(sqlStr)
-}
-
 // ReferencedArgs uses the same parameter-token rules as ProcessArgs so callers
 // can adapt shared parameter sets without hiding missing bindings.
 func ReferencedArgs(sqlStr string, args map[string]any) map[string]any {
 	filtered := make(map[string]any)
 
-	for _, match := range argsRe.FindAllStringSubmatch(maskSQLForArgs(sqlStr), -1) {
+	for _, match := range argsRe.FindAllStringSubmatch(sqlStr, -1) {
 		name := match[2][1:]
 		if value, ok := args[name]; ok {
 			filtered[name] = value
@@ -278,7 +197,48 @@ func RunQuery[R any](
 	args map[string]any,
 	timeout time.Duration,
 ) (*driver.QueryResult, error) {
-	return runQuery(ctx, db, wrapRows, dialect, lg, sqlStr, args, timeout, nil)
+	return runQuery(ctx, db, wrapRows, dialect, lg, sqlStr, args, timeout, nil, true)
+}
+
+// RunQueryLiteral executes literal SQL without scanning for :arg placeholders.
+// Query engines that render parameters into SQL use this to preserve comments
+// and quoted identifiers exactly.
+func RunQueryLiteral[R any](
+	ctx context.Context,
+	db QueryContext[R],
+	wrapRows func(R) driver.Rows,
+	dialect queries.Dialect,
+	lg *zap.Logger,
+	sqlStr string,
+	timeout time.Duration,
+) (*driver.QueryResult, error) {
+	return runQuery(ctx, db, wrapRows, dialect, lg, sqlStr, nil, timeout, nil, false)
+}
+
+func processQueryArgs(
+	dialect queries.Dialect, sqlStr string, args map[string]any, buffer *[]any, lg *zap.Logger,
+) (processedSQL string, argsArr []any, err error) {
+	var destination []any
+	if buffer != nil {
+		destination = *buffer
+	}
+
+	processedSQL, argsArr, err = ProcessArgsInto(dialect, sqlStr, args, destination)
+	if buffer != nil && argsArr != nil {
+		*buffer = argsArr
+	}
+
+	if err != nil {
+		if errors.Is(err, ErrExtraArgument) {
+			lg.Warn("unused query arguments ignored; query execution continues", zap.Error(err), zap.String("sql", sqlStr))
+		} else {
+			lg.Error("arguments processing error", zap.String("sql", sqlStr), zap.Error(err))
+
+			return "", nil, fmt.Errorf("arguments processing error: %w", err)
+		}
+	}
+
+	return processedSQL, argsArr, nil
 }
 
 func runQuery[R any](
@@ -291,24 +251,18 @@ func runQuery[R any](
 	args map[string]any,
 	timeout time.Duration,
 	buffer *[]any,
+	parseArgs bool,
 ) (*driver.QueryResult, error) {
-	var destination []any
-	if buffer != nil {
-		destination = *buffer
-	}
+	processedSQL := sqlStr
 
-	processedSQL, argsArr, err := ProcessArgsInto(dialect, sqlStr, args, destination)
-	if buffer != nil && argsArr != nil {
-		*buffer = argsArr
-	}
+	var argsArr []any
 
-	if err != nil {
-		if errors.Is(err, ErrExtraArgument) {
-			lg.Warn("unused query arguments ignored; query execution continues", zap.Error(err), zap.String("sql", sqlStr))
-		} else {
-			lg.Error("arguments processing error", zap.String("sql", sqlStr), zap.Error(err))
+	if parseArgs {
+		var err error
 
-			return nil, fmt.Errorf("arguments processing error: %w", err)
+		processedSQL, argsArr, err = processQueryArgs(dialect, sqlStr, args, buffer, lg)
+		if err != nil {
+			return nil, err
 		}
 	}
 

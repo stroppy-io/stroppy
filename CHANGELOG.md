@@ -18,9 +18,9 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 
 ### Fixed
 
-- Retried and reset `tpcds/s3` and `tpch/s3` loads delete only files owned by the failed attempt or the dropped table snapshot, so a concurrent reload cannot lose committed Parquet files. ([#326](https://github.com/stroppy-io/stroppy/pull/326))
+- Retried and reset `tpcds/s3` and `tpch/s3` loads delete only failed-attempt or pre-reset files, and reset drops only the verified old table instance, so a concurrent reload cannot lose its registration or committed Parquet files. ([#326](https://github.com/stroppy-io/stroppy/pull/326))
 - `tpcds/s3` and `tpch/s3` preserve the provisioned table identity and snapshot across steps, and verification reopens tables without provisioning replacements. ([#326](https://github.com/stroppy-io/stroppy/pull/326))
-- SQL argument parsing ignores comments and quoted identifiers, so literal SQL containing `/* :USD */` or quoted colons executes unchanged. ([#326](https://github.com/stroppy-io/stroppy/pull/326))
+- Trino and Impala execute literal-rendered SQL without rescanning it for bind parameters, so queries containing comments or quoted colons such as `/* :USD */` run unchanged. ([#326](https://github.com/stroppy-io/stroppy/pull/326))
 - Impala TPC-H setup refuses existing external table registrations that point to a different catalog or table identifier. ([#326](https://github.com/stroppy-io/stroppy/pull/326))
 
 ## [6.7.1] - 2026-12-18

@@ -39,8 +39,19 @@ var _ driver.Session = (*sqlSession)(nil)
 func (s *sqlSession) RunQuery(
 	ctx context.Context, sqlStr string, args map[string]any,
 ) (*driver.QueryResult, error) {
-	result, err := sqldriver.RunQuery(ctx, s.conn, sqldriver.NewRows, dialect{}, s.lg,
-		trimStatement(sqlStr), args, s.timeout)
+	var (
+		result *driver.QueryResult
+		err    error
+	)
+
+	if len(args) == 0 {
+		result, err = sqldriver.RunQueryLiteral(ctx, s.conn, sqldriver.NewRows, dialect{}, s.lg,
+			trimStatement(sqlStr), s.timeout)
+	} else {
+		result, err = sqldriver.RunQuery(ctx, s.conn, sqldriver.NewRows, dialect{}, s.lg,
+			trimStatement(sqlStr), args, s.timeout)
+	}
+
 	if err != nil {
 		return result, sessionError(err)
 	}
