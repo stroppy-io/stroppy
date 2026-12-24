@@ -131,8 +131,12 @@ support is implemented. `tpch/s3` reset uses the shared TPC-DS table-reset
 procedure; if a reset is interrupted after moving a table to its unique
 `__stroppy_reset_<table>_<token>` registration, retry with the current binary so
 recovery reconciles it before downgrading or removing S3 data. Do not run resets
-or recovery for the same table concurrently; one fails without purging captured
-files.
+or recovery for the same table concurrently: a second reset can restore the
+temporary registration to the public name or reset the replacement created by the
+first, so concurrent operations can fail without purging captured files or remove
+a replacement registration. Reset requires REST catalog table listing and rename
+operations in addition to load and drop; catalogs or credentials that cannot list
+or rename tables fail before moving the table.
 
 ## Setup and execution
 

@@ -66,7 +66,7 @@ func TestQueryOnlyEnginesRejectNonFiniteScale(t *testing.T) {
 				}},
 				Drivers: map[string]bench.DriverConfig{"default": {Kind: driver}},
 			})
-			require.Error(t, resolveErr, string(driver)+"/"+scale)
+			require.ErrorContains(t, resolveErr, "must be finite", string(driver)+"/"+scale)
 		}
 	}
 }
