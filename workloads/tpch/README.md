@@ -112,6 +112,8 @@ to register tables, or `--steps refresh_schema,workload` to refresh existing
 snapshot-aware registrations. Named query-only modes include setup automatically;
 selecting their nodes by hand uses mode-prefixed names such as
 `power-query-only/prepare_streams` and `power-query-only/run_1/power_queries`.
+On Impala, also include the unprefixed `create_schema,refresh_schema` steps when
+selecting nodes by hand so external Iceberg tables are registered or refreshed.
 Trino tables live in the Iceberg catalog, so no schema step is declared.
 
 Query-only engines support `--mode power-query-only` and
