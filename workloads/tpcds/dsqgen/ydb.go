@@ -29,6 +29,8 @@ var (
 	ydbQ72SelectRe = regexp.MustCompile(`(?is)select\s+i_item_desc\s*,\s*w_warehouse_name\s*,\s*d1\.d_week_seq`)
 	ydbQ72OrderRe  = regexp.MustCompile(`(?is)(order\s+by\s+total_cnt\s+desc\s*,\s*)i_item_desc\s*,\s*w_warehouse_name\s*,\s*d_week_seq`)
 	ydbQ79SelectRe = regexp.MustCompile(`(?is)(select\s+)ss_ticket_number(\s*,\s*)ss_customer_sk(\s*,\s*)store\.s_city`)
+	ydbQ14ICSRe    = regexp.MustCompile(`(?is)(select\s+ics\.i_brand_id)(\s*,\s*ics\.i_class_id)(\s*,\s*ics\.i_category_id)`)
+	ydbQ14IWSRe    = regexp.MustCompile(`(?is)(select\s+iws\.i_brand_id)(\s*,\s*iws\.i_class_id)(\s*,\s*iws\.i_category_id)`)
 )
 
 func ydbTransform(query, sql string) string {
@@ -61,6 +63,15 @@ func ydbRewriteStatement(query, stmt string) string {
 	stmt = rewriteFunctionCalls(stmt, "substr", ydbSubstrArgs)
 	stmt = rewriteFunctionCalls(stmt, "stddev_samp", ydbStddevSampArgs)
 	switch query {
+	case "query14":
+		stmt = ydbQ14ICSRe.ReplaceAllString(stmt,
+			"${1} as brand_id${2} as class_id${3} as category_id")
+		stmt = ydbQ14IWSRe.ReplaceAllString(stmt,
+			"${1} as brand_id${2} as class_id${3} as category_id")
+	case "query78":
+		stmt = strings.ReplaceAll(stmt,
+			"ss_qty/(coalesce(ws_qty,0)+coalesce(cs_qty,0))",
+			"cast(ss_qty as Double)/(coalesce(ws_qty,0)+coalesce(cs_qty,0))")
 	case "query47", "query57":
 		stmt = aliasYDBCTEQualifiedColumns(stmt, "v2 as(")
 	case "query58":

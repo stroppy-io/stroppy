@@ -32,6 +32,42 @@ and case when a then b end`
 	}
 }
 
+func TestYDBTransformAliasesIntersectBranches(t *testing.T) {
+	res, err := Generate(YDB, 0.01, 19620718, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range res.Queries {
+		if query.Name != "query14" {
+			continue
+		}
+		for _, part := range SplitStatements(query.SQL) {
+			for _, want := range []string{
+				"iss.i_brand_id brand_id",
+				"ics.i_brand_id as brand_id",
+				"ics.i_class_id as class_id",
+				"ics.i_category_id as category_id",
+				"iws.i_brand_id as brand_id",
+				"iws.i_class_id as class_id",
+				"iws.i_category_id as category_id",
+			} {
+				if !strings.Contains(part, want) {
+					t.Fatalf("query14 branch alias missing %q:\n%s", want, part)
+				}
+			}
+		}
+		return
+	}
+	t.Fatal("query14 missing")
+}
+
+func TestYDBTransformCastsQuery78Dividend(t *testing.T) {
+	got := ydbTransform("query78", `select round(ss_qty/(coalesce(ws_qty,0)+coalesce(cs_qty,0)),2) ratio`)
+	if !strings.Contains(got, "cast(ss_qty as Double)/(coalesce(ws_qty,0)+coalesce(cs_qty,0))") {
+		t.Fatalf("query78 integer dividend not cast:\n%s", got)
+	}
+}
+
 func TestYDBTransformConvertsStddevNaNToNull(t *testing.T) {
 	got := ydbTransform("query17", `select stddev_samp(ss_quantity)/avg(ss_quantity) from store_sales`)
 	if !strings.Contains(got, "Math::IsNaN(stddev_samp(ss_quantity))") ||
