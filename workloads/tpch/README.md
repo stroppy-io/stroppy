@@ -100,9 +100,9 @@ and `tpch_rest` against the same REST catalog. Existing deployments whose
 `hive-site.xml` predates `tpch_rest` must either add that catalog (copy the
 `tpcds_rest` properties with the new name) or pass a `--sql-file` override
 containing all 22 query bodies and a schema that uses the catalog identifier
-they configured (copy `impala.sql`, replace its `create_schema` section with the
-one from `schema.impala.sql`, and change the catalog identifier;
-`schema.impala.sql` alone is not a valid override). The shared stroppy-vm
+they configured (copy `impala.sql`, add the `create_schema` section from
+`schema.impala.sql`, and change the catalog identifier; `schema.impala.sql`
+alone is not a valid override). The shared stroppy-vm
 fixture only defines `tpcds_rest`, so Impala verification there used a
 `--sql-file` override mapping the built-in schema to `tpcds_rest`; the built-in
 `tpch_rest` path was not exercised on that VM.
