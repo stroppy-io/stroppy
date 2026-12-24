@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -44,4 +45,24 @@ func TestPurgePathsRemovesOnlyGivenFiles(t *testing.T) {
 
 func TestIdentityOfNilTable(t *testing.T) {
 	require.Equal(t, TableIdentity{}, IdentityOf(nil))
+}
+
+func TestResetTempNamesAreUniqueAndMatchOnlyTheirTable(t *testing.T) {
+	first, err := newResetTempToken()
+	require.NoError(t, err)
+	second, err := newResetTempToken()
+	require.NoError(t, err)
+	require.NotEqual(t, first, second)
+	require.Len(t, first, resetTempTokenLen)
+
+	firstTemp := resetTempName("lineitem", first)
+	secondTemp := resetTempName("lineitem", second)
+	require.NotEqual(t, firstTemp, secondTemp)
+	require.True(t, isResetTempName(firstTemp, "lineitem"))
+	require.True(t, isResetTempName(secondTemp, "lineitem"))
+	require.False(t, isResetTempName(firstTemp, "orders"))
+	require.False(t, isResetTempName(resetTempName("orders", first), "lineitem"))
+	require.False(t, isResetTempName(resetTempPrefix+"lineitem", "lineitem"))
+	require.False(t, isResetTempName(resetTempPrefix+"lineitem_short", "lineitem"))
+	require.False(t, isResetTempName(resetTempPrefix+"lineitem_"+strings.Repeat("z", resetTempTokenLen), "lineitem"))
 }

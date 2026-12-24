@@ -391,9 +391,10 @@ the table's data prefix and validates the catalog, warehouse, namespace, and
 endpoint first, then moves the catalog table aside before dropping it and
 purging only the captured files. If the catalog has no table there, a non-empty
 prefix is refused so a shared warehouse is never purged. A reset interrupted
-after moving the table leaves a `__stroppy_reset_<table>` registration; retry
-with the current binary so recovery reconciles that temporary name before
-downgrading or removing S3 data. If a reset drops the catalog table but its
+after moving the table leaves a unique `__stroppy_reset_<table>_<token>`
+registration; retry with the current binary so recovery lists the namespace and
+reconciles that temporary name before downgrading or removing S3 data. If a
+reset drops the catalog table but its
 purge then fails, remove the remaining prefix with an S3 client before retrying:
 the next run cannot prove that the prefix belongs to it. Selecting `load_data`
 without `create_tables` requires an explicit `--reset=false` to append to the

@@ -2,10 +2,13 @@ package icebergs3
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"strings"
 	"time"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -239,9 +242,42 @@ func listPrefixFiles(ctx context.Context, props iceberg.Properties, location str
 	return paths, nil
 }
 
-const resetTempPrefix = "__stroppy_reset_"
+const (
+	resetTempPrefix     = "__stroppy_reset_"
+	resetTempTokenBytes = 16
+	resetTempTokenLen   = resetTempTokenBytes * 2
+)
 
-func resetTempName(name string) string { return resetTempPrefix + name }
+func resetTempName(name, token string) string {
+	return resetTempPrefix + name + "_" + token
+}
+
+func newResetTempToken() (string, error) {
+	var raw [resetTempTokenBytes]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", fmt.Errorf("generate reset token: %w", err)
+	}
+
+	return hex.EncodeToString(raw[:]), nil
+}
+
+func resetTempPrefixFor(name string) string { return resetTempPrefix + name + "_" }
+
+func isResetTempName(name, tableName string) bool {
+	prefix := resetTempPrefixFor(tableName)
+	if !strings.HasPrefix(name, prefix) {
+		return false
+	}
+
+	token := name[len(prefix):]
+	if len(token) != resetTempTokenLen {
+		return false
+	}
+
+	_, err := hex.DecodeString(token)
+
+	return err == nil
+}
 
 // ResetTable drops the catalog table instance that owned the captured prefix
 // files, moving it aside first so a concurrent replacement at the same name is
@@ -250,9 +286,8 @@ func resetTempName(name string) string { return resetTempPrefix + name }
 func (c *Config) ResetTable(ctx context.Context, cat *rest.Catalog, name string) error {
 	location := c.DataLocation(name)
 	identifier := table.Identifier{c.Namespace, name}
-	tempIdentifier := table.Identifier{c.Namespace, resetTempName(name)}
 
-	if err := c.recoverInterruptedReset(ctx, cat, identifier, tempIdentifier, name); err != nil {
+	if err := c.recoverInterruptedReset(ctx, cat, identifier, name); err != nil {
 		return err
 	}
 
@@ -271,7 +306,7 @@ func (c *Config) ResetTable(ctx context.Context, cat *rest.Catalog, name string)
 			return fmt.Errorf("list %s data files: %w", name, listErr)
 		}
 
-		if err := c.resetOwnedTable(ctx, cat, identifier, tempIdentifier, name, IdentityOf(tbl), files); err != nil {
+		if err := c.resetOwnedTable(ctx, cat, identifier, name, IdentityOf(tbl), files); err != nil {
 			return err
 		}
 
@@ -292,50 +327,112 @@ func (c *Config) ResetTable(ctx context.Context, cat *rest.Catalog, name string)
 	return nil
 }
 
-// recoverInterruptedReset reconciles a previous reset that stopped after moving
-// the table aside. If only the temporary table exists it is restored so the
-// next reset can proceed; if the public table exists the stale temporary table
-// is dropped.
+func (c *Config) resetTempIdentifiers(
+	ctx context.Context, cat *rest.Catalog, name string,
+) ([]table.Identifier, error) {
+	var identifiers []table.Identifier
+
+	for identifier, err := range cat.ListTables(ctx, table.Identifier{c.Namespace}) {
+		if err != nil {
+			return nil, fmt.Errorf("list reset registrations for %s: %w", name, err)
+		}
+
+		if len(identifier) == 2 && identifier[0] == c.Namespace && isResetTempName(identifier[1], name) {
+			identifiers = append(identifiers, identifier)
+		}
+	}
+
+	return identifiers, nil
+}
+
+// recoverInterruptedReset reconciles previous resets that stopped after moving
+// the table aside. If only one temporary table exists and the public table is
+// absent it is restored so the next reset can proceed; when the public table
+// exists, stale temporary tables are dropped.
 func (c *Config) recoverInterruptedReset(
-	ctx context.Context, cat *rest.Catalog, identifier, tempIdentifier table.Identifier, name string,
+	ctx context.Context, cat *rest.Catalog, identifier table.Identifier, name string,
 ) error {
-	tempTbl, err := cat.LoadTable(ctx, tempIdentifier)
-	if errors.Is(err, catalog.ErrNoSuchTable) {
-		return nil
-	}
-
-	if err != nil {
-		return fmt.Errorf("load interrupted reset table %s: %w", resetTempName(name), err)
-	}
-
-	if err := c.ValidateTableLocation(name, tempTbl.Location()); err != nil {
+	temps, err := c.resetTempIdentifiers(ctx, cat, name)
+	if err != nil || len(temps) == 0 {
 		return err
 	}
 
 	_, publicErr := cat.LoadTable(ctx, identifier)
 	switch {
 	case publicErr == nil:
-		if err := cat.DropTable(ctx, tempIdentifier); err != nil && !errors.Is(err, catalog.ErrNoSuchTable) {
-			return fmt.Errorf("drop orphan reset table %s: %w", resetTempName(name), err)
-		}
-
-		return nil
+		return c.dropStaleResetTables(ctx, cat, temps, name)
 	case errors.Is(publicErr, catalog.ErrNoSuchTable):
-		if err := restoreRenamedTable(ctx, cat, tempIdentifier, identifier); err != nil {
-			return fmt.Errorf("recover interrupted reset %s: %w", name, err)
-		}
-
-		return nil
+		return c.restoreInterruptedReset(ctx, cat, identifier, name, temps)
 	default:
 		return fmt.Errorf("inspect %s during reset recovery: %w", name, publicErr)
 	}
 }
 
+func (c *Config) dropStaleResetTables(
+	ctx context.Context, cat *rest.Catalog, temps []table.Identifier, name string,
+) error {
+	for _, tempIdentifier := range temps {
+		tempTbl, loadErr := cat.LoadTable(ctx, tempIdentifier)
+		if errors.Is(loadErr, catalog.ErrNoSuchTable) {
+			continue
+		}
+
+		if loadErr != nil {
+			return fmt.Errorf("load orphan reset table %v: %w", tempIdentifier, loadErr)
+		}
+
+		if err := c.ValidateTableLocation(name, tempTbl.Location()); err != nil {
+			return err
+		}
+
+		if err := cat.DropTable(ctx, tempIdentifier); err != nil && !errors.Is(err, catalog.ErrNoSuchTable) {
+			return fmt.Errorf("drop orphan reset table %v: %w", tempIdentifier, err)
+		}
+	}
+
+	return nil
+}
+
+func (c *Config) restoreInterruptedReset(
+	ctx context.Context, cat *rest.Catalog, identifier table.Identifier, name string,
+	temps []table.Identifier,
+) error {
+	if len(temps) > 1 {
+		return fmt.Errorf("%w: multiple interrupted reset registrations for %s: %v",
+			ErrConfiguration, name, temps)
+	}
+
+	tempTbl, loadErr := cat.LoadTable(ctx, temps[0])
+	if errors.Is(loadErr, catalog.ErrNoSuchTable) {
+		return nil
+	}
+
+	if loadErr != nil {
+		return fmt.Errorf("load interrupted reset table %v: %w", temps[0], loadErr)
+	}
+
+	if err := c.ValidateTableLocation(name, tempTbl.Location()); err != nil {
+		return err
+	}
+
+	if err := restoreRenamedTable(ctx, cat, temps[0], identifier); err != nil {
+		return fmt.Errorf("recover interrupted reset %s: %w", name, err)
+	}
+
+	return nil
+}
+
 func (c *Config) resetOwnedTable(
-	ctx context.Context, cat *rest.Catalog, identifier, tempIdentifier table.Identifier, name string,
+	ctx context.Context, cat *rest.Catalog, identifier table.Identifier, name string,
 	expected TableIdentity, files []string,
 ) error {
-	tempName := resetTempName(name)
+	token, err := newResetTempToken()
+	if err != nil {
+		return fmt.Errorf("reset %s: %w", name, err)
+	}
+
+	tempIdentifier := table.Identifier{c.Namespace, resetTempName(name, token)}
+	tempName := tempIdentifier[1]
 
 	if _, err := cat.RenameTable(ctx, identifier, tempIdentifier); err != nil {
 		return c.reconcileRenameError(ctx, cat, identifier, tempIdentifier, name, err)
