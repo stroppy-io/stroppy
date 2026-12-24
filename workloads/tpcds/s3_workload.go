@@ -111,7 +111,8 @@ func defineS3(d *bench.Def) error {
 	w.fileRows, _ = d.Param.Int("file-rows", 65536,
 		"Rows per Parquet file; larger files reduce lakehouse scan overhead.", bench.Min(1))
 	w.loadRetries, _ = d.Param.Int("load-retries", 2,
-		"Retry a table load from a fresh source after a transient S3 error.", bench.Min(0), bench.Max(100))
+		"Retry a table load from a fresh source after a transient S3 insert error when reset is enabled.",
+		bench.Min(0), bench.Max(100))
 
 	var resetInfo bench.ParamInfo
 

@@ -386,7 +386,8 @@ Run `test/impala_conf/prepare.sh` first: it extracts the `hadoop-aws` and AWS
 SDK v2 jars the Hive metastore image does not ship.
 
 `--file-rows` controls rows per Parquet file (default 65536); `--load-retries`
-retries a table from a fresh source after a transient S3 error. `--reset`
+retries a table from a fresh source after a transient S3 insert error when reset
+is enabled; append loads with `--reset=false` do not retry. `--reset`
 defaults to true: for an existing matching dataset, reset drops catalog
 registrations and purges captured files before loading replacements;
 `--reset=false` reuses existing tables and may append duplicate data. A reset

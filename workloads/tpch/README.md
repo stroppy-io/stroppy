@@ -62,10 +62,12 @@ catalog and S3 flags of `tpcds/s3`: `--catalog-uri`, `--catalog-warehouse`,
 `--warehouse`, `--namespace`, `--s3-endpoint`, `--s3-region`, `--scale-factor`,
 `--load-workers`, `--file-rows`, `--load-retries`, and `--reset`. S3 credentials
 come from the AWS default chain (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, or
-a profile), not from workload flags. `--reset` defaults to true: for an existing
-matching dataset, reset drops catalog registrations and purges captured files
-before loading replacements. `--reset=false` reuses existing tables and may
-append duplicate data.
+a profile), not from workload flags. `--load-retries` retries a table load from a
+fresh source after a transient S3 insert error when reset is enabled; append
+loads with `--reset=false` do not retry. `--reset` defaults to true: for an
+existing matching dataset, reset drops catalog registrations and purges captured
+files before loading replacements. `--reset=false` reuses existing tables and
+may append duplicate data.
 
 ```bash
 AWS_ACCESS_KEY_ID=stroppy AWS_SECRET_ACCESS_KEY=stroppy-local-only \
