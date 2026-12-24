@@ -30,6 +30,11 @@ func main() {
 		os.Exit(2)
 	}
 
+	if *qualify && dialect.Name == "ydb" {
+		fmt.Fprintln(os.Stderr, "ydb qualification queries are not generated: workloads/tpcds/ydb.sql is the baked YQL port")
+		os.Exit(2)
+	}
+
 	if *qualify {
 		result, err := dsqgen.Qualification(dialect)
 		if err == nil {

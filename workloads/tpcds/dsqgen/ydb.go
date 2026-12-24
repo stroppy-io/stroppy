@@ -63,6 +63,20 @@ func ydbRewriteStatement(query, stmt string) string {
 	stmt = rewriteFunctionCalls(stmt, "substr", ydbSubstrArgs)
 	stmt = rewriteFunctionCalls(stmt, "stddev_samp", ydbStddevSampArgs)
 	switch query {
+	case "query21":
+		stmt = strings.ReplaceAll(stmt, "inv_after / inv_before", "cast(inv_after as Double) / inv_before")
+	case "query34", "query73":
+		stmt = strings.ReplaceAll(stmt,
+			"household_demographics.hd_dep_count/ household_demographics.hd_vehicle_count",
+			"cast(household_demographics.hd_dep_count as Double)/ household_demographics.hd_vehicle_count")
+	case "query83":
+		for _, channel := range []string{"sr", "cr", "wr"} {
+			stmt = strings.ReplaceAll(stmt,
+				channel+"_item_qty/(",
+				"cast("+channel+"_item_qty as Double)/(")
+		}
+	case "query49":
+		stmt = strings.ReplaceAll(stmt, "order by 1,4,5,2", "order by channel, return_rank, currency_rank, item")
 	case "query14":
 		stmt = ydbQ14ICSRe.ReplaceAllString(stmt,
 			"${1} as brand_id${2} as class_id${3} as category_id")

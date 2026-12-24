@@ -68,6 +68,41 @@ func TestYDBTransformCastsQuery78Dividend(t *testing.T) {
 	}
 }
 
+func TestYDBTransformPreservesFractionalRatios(t *testing.T) {
+	cases := map[string]struct {
+		sql  string
+		want string
+	}{
+		"query21": {"inv_after / inv_before", "cast(inv_after as Double) / inv_before"},
+		"query34": {
+			"household_demographics.hd_dep_count/ household_demographics.hd_vehicle_count",
+			"cast(household_demographics.hd_dep_count as Double)/ household_demographics.hd_vehicle_count",
+		},
+		"query73": {
+			"household_demographics.hd_dep_count/ household_demographics.hd_vehicle_count",
+			"cast(household_demographics.hd_dep_count as Double)/ household_demographics.hd_vehicle_count",
+		},
+		"query83": {
+			"sr_item_qty/(sr_item_qty+cr_item_qty+wr_item_qty)/3.0 * 100",
+			"cast(sr_item_qty as Double)/(sr_item_qty+cr_item_qty+wr_item_qty)/3.0 * 100",
+		},
+	}
+	for query, tc := range cases {
+		got := ydbTransform(query, "select "+tc.sql)
+		if !strings.Contains(got, tc.want) {
+			t.Fatalf("%s lost fractional division %q:\n%s", query, tc.want, got)
+		}
+	}
+}
+
+func TestYDBTransformRewritesQuery49OrderBy(t *testing.T) {
+	got := ydbTransform("query49", `select channel, item, return_ratio, return_rank, currency_rank from x order by 1,4,5,2`)
+	if strings.Contains(got, "order by 1,4,5,2") ||
+		!strings.Contains(got, "order by channel, return_rank, currency_rank, item") {
+		t.Fatalf("query49 ordinal ORDER BY not rewritten:\n%s", got)
+	}
+}
+
 func TestYDBTransformConvertsStddevNaNToNull(t *testing.T) {
 	got := ydbTransform("query17", `select stddev_samp(ss_quantity)/avg(ss_quantity) from store_sales`)
 	if !strings.Contains(got, "Math::IsNaN(stddev_samp(ss_quantity))") ||

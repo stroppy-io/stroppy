@@ -146,7 +146,8 @@ through the shared dialect transforms, retaining grouped-average rewrites and
 numeric/date portability fixes. Contract tests require the embedded files to
 match this output. Picodata and YDB retain their existing baked SQL ports with
 the same fixed substitutions; YDB generated streams use the in-process YQL
-generator instead.
+generator instead, and `dsqgen -qualify` does not generate YDB qualification
+files because `ydb.sql` is maintained separately.
 
 Reference rows are imported from the kit's `answer_sets` with
 `go run ./cmd/tpcds-answers -in PATH/answer_sets -out workloads/tpcds/answers_sf1.json`.
