@@ -36,7 +36,8 @@ func isNumericParam(name string) bool {
 }
 
 // queryArgs renders named parameters as SQL literals for engines that reject
-// bound arguments (Impala), keeping one execution path for both query engines.
+// bound arguments (Trino and Impala), keeping one execution path for both query
+// engines.
 func (w *workload) queryArgs(body string, args map[string]any) (sqlText string, boundArgs map[string]any, err error) {
 	if !literalParamsDriver(w.driverType) {
 		return body, args, nil

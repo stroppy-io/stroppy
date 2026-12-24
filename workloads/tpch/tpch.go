@@ -1,8 +1,9 @@
 // Package tpch owns Stroppy's TPC-H implementation, tests, dialect SQL, and
 // answer data. It loads eight tables through the canonical generator and runs
 // q1–q22 once with §2.4 pinned defaults, and SF=1 answer validation
-// (postgres only). Supports pg/mysql/pico/ydb dialect files; date shifts for pico/ydb
-// are precomputed client-side.
+// (postgres only). Supports pg/mysql/pico/ydb/trino/impala dialect files; date
+// bounds are precomputed for pico/ydb and rendered as DATE literals for
+// trino/impala.
 package tpch
 
 import (
@@ -406,8 +407,8 @@ func (w *workload) initMetrics(b *bench.MetricDeclarations) map[string]*queryMet
 	return m
 }
 
-// buildParams assembles per-query params: base §2.4 values, with pico/ydb end
-// dates and the q1 picodata shipdate_cutoff precomputed once.
+// buildParams assembles per-query params: base §2.4 values, with pico/ydb and
+// query-only end dates plus the q1 picodata shipdate_cutoff precomputed once.
 func (w *workload) buildParams() map[string]map[string]any {
 	return w.prepareParams(queryParams(w.scaleFactor))
 }

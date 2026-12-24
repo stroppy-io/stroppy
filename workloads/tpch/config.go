@@ -124,7 +124,8 @@ func mergePicodataOptions(existing, requested string) string {
 }
 
 // shiftDate shifts an ISO date by (days, months, years) in UTC. Picodata and
-// YDB lack date-plus-interval arithmetic, so their bounds are computed in Go.
+// YDB bounds are computed in Go; Trino and Impala render precomputed bounds as
+// DATE literals.
 func shiftDate(iso string, days, months, years int) string {
 	t, err := time.Parse("2006-01-02", iso)
 	if err != nil {

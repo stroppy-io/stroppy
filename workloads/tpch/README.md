@@ -98,8 +98,10 @@ filesystem, so load with an `s3a://` warehouse when Impala reads the dataset.
 The local fixture (`test/impala_conf/hive-site.xml`) defines both `tpcds_rest`
 and `tpch_rest` against the same REST catalog. Existing deployments whose
 `hive-site.xml` predates `tpch_rest` must either add that catalog (copy the
-`tpcds_rest` properties with the new name) or pass a `--sql-file` override whose
-schema uses the catalog identifier they configured. The shared stroppy-vm
+`tpcds_rest` properties with the new name) or pass a `--sql-file` override
+containing all 22 query bodies and a schema that uses the catalog identifier
+they configured (copy `impala.sql` and adjust its schema; `schema.impala.sql`
+alone is not a valid override). The shared stroppy-vm
 fixture only defines `tpcds_rest`, so Impala verification there used a
 `--sql-file` override mapping the built-in schema to `tpcds_rest`; the built-in
 `tpch_rest` path was not exercised on that VM.
@@ -119,8 +121,9 @@ Trino tables live in the Iceberg catalog, so no schema step is declared.
 Query-only engines support `--mode power-query-only` and
 `--mode throughput-query-only`, plus legacy query runs and generated streams.
 The named query-only modes require an explicit `--query-seed` because no load or
-analyze step supplies one; legacy query runs and generated streams use the
-default or explicit seed as usual. Query parameters are rendered as literal SQL
+analyze step supplies one; legacy query runs without stream flags use pinned
+§2.4 substitutions, while generated streams use the default or explicit seed.
+Query parameters are rendered as literal SQL
 for both engines (Impala rejects bound parameters). RF1/RF2 refresh functions
 and the `power`, `throughput`, and `full` modes are rejected on Trino and
 Impala: those engines lack managed transactions, and `tpch/tx` does not load or
@@ -155,9 +158,9 @@ For load-capable drivers, setup runs these gatable steps in order:
 
 Each `workload` iteration executes q1–q22 in order with the TPC-H §2.4
 parameter values, drains each result set, and records per-query duration,
-run, and error metrics. Picodata, YDB, Trino and Impala date bounds are computed
-in Go for SQL dialects without the required interval expressions; Trino and
-Impala queries render those bounds and other parameters as literal SQL.
+run, and error metrics. Picodata, YDB, Trino and Impala date bounds are
+precomputed in Go; Trino and Impala queries render those bounds and other
+parameters as literal SQL.
 
 ## Picodata query limits
 
