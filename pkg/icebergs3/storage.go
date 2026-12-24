@@ -538,15 +538,24 @@ func (c *Config) dropAndPurgeResetTables(
 
 			cancel()
 
-			if errors.Is(loadErr, catalog.ErrNoSuchTable) {
+			dropErr := fmt.Errorf("drop reset table %s (metadata %s): %w",
+				plan.tempIdentifier[1], plan.metadataLocation, err)
+
+			switch {
+			case errors.Is(loadErr, catalog.ErrNoSuchTable):
 				dropped = plans[:index+1]
 				remaining = plans[index+1:]
+			case loadErr != nil:
+				dropErr = fmt.Errorf("%w; probe of %s was inconclusive (%w); "+
+					"if that temporary registration is absent, re-register %s with metadata %s "+
+					"instead of deleting %s",
+					dropErr, plan.tempIdentifier[1], loadErr, plan.identifier[1],
+					plan.metadataLocation, c.DataLocation(plan.schemaName))
 			}
 
 			rollbackErr := c.rollbackResetTables(ctx, cat, dropped, remaining)
 
-			return errors.Join(fmt.Errorf("drop reset table %s: %w", plan.tempIdentifier[1], err),
-				rollbackErr)
+			return errors.Join(dropErr, rollbackErr)
 		}
 	}
 
@@ -582,8 +591,8 @@ func (c *Config) rollbackResetTables(
 		cancel()
 
 		if err != nil {
-			errs = errors.Join(errs, fmt.Errorf("restore dropped table %s.%s: %w",
-				c.Namespace, plan.schemaName, err))
+			errs = errors.Join(errs, fmt.Errorf("restore dropped table %s.%s with metadata %s: %w",
+				c.Namespace, plan.schemaName, plan.metadataLocation, err))
 		}
 	}
 
@@ -598,7 +607,8 @@ func (c *Config) restoreResetPlans(
 	for index := range plans {
 		plan := &plans[index]
 		if err := restoreRenamedTable(ctx, cat, plan.tempIdentifier, plan.identifier); err != nil {
-			errs = errors.Join(errs, fmt.Errorf("restore %s: %w", plan.schemaName, err))
+			errs = errors.Join(errs, fmt.Errorf("restore %s (metadata %s): %w",
+				plan.schemaName, plan.metadataLocation, err))
 		}
 	}
 
@@ -749,7 +759,8 @@ func (c *Config) preflightMissingResetTarget(
 
 	if !empty {
 		return fmt.Errorf("%w: %s data exists but the catalog has no table %s.%s owning it; "+
-			"after a partial reset, remove %s with an S3 client before retrying",
+			"if a prior reset error reported its metadata location, re-register that metadata; "+
+			"otherwise remove %s with an S3 client before retrying",
 			ErrConfiguration, schema.Name, c.Namespace, schema.Name, c.DataLocation(schema.Name))
 	}
 

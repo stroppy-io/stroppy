@@ -127,6 +127,7 @@ type resetRegisterCall struct {
 type fakeResetCatalog struct {
 	tables        map[string]*table.Table
 	dropErr       map[string]error
+	loadErr       map[string]error
 	onDrop        func(table.Identifier)
 	registerCalls []resetRegisterCall
 	registerDelay time.Duration
@@ -140,6 +141,10 @@ func resetKey(identifier table.Identifier) string {
 
 func (f *fakeResetCatalog) LoadTable(ctx context.Context, identifier table.Identifier) (*table.Table, error) {
 	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	if err := f.loadErr[resetKey(identifier)]; err != nil {
 		return nil, err
 	}
 
@@ -339,4 +344,37 @@ func TestRollbackResetTablesUsesFreshContextPerTable(t *testing.T) {
 	require.True(t, ok)
 	require.GreaterOrEqual(t, secondDeadline.Sub(firstDeadline), 10*time.Millisecond,
 		"each rollback registration must get its own bounded timeout")
+}
+
+func TestDropAndPurgeResetTablesReportsMetadataOnInconclusiveProbe(t *testing.T) {
+	cfg := &Config{Warehouse: "s3://warehouse", Namespace: "tpch"}
+	original := table.Identifier{"tpch", "region"}
+	temp := table.Identifier{"tpch", "__stroppy_reset_region_deadbeef"}
+	tbl := fakeResetTable(t, "region", "11111111-1111-1111-1111-111111111111")
+
+	var cat *fakeResetCatalog
+
+	cat = &fakeResetCatalog{
+		tables: map[string]*table.Table{resetKey(temp): tbl},
+		dropErr: map[string]error{
+			resetKey(temp): errors.New("drop failed"),
+		},
+		loadErr: map[string]error{},
+		onDrop: func(table.Identifier) {
+			cat.loadErr[resetKey(temp)] = errors.New("catalog unavailable")
+		},
+	}
+	plans := []resetPlan{{
+		schemaName:       "region",
+		identifier:       original,
+		tempIdentifier:   temp,
+		expected:         IdentityOf(tbl),
+		metadataLocation: tbl.MetadataLocation(),
+	}}
+
+	err := cfg.dropAndPurgeResetTables(context.Background(), cat, plans)
+	require.ErrorContains(t, err, "catalog unavailable")
+	require.ErrorContains(t, err, tbl.MetadataLocation())
+	require.ErrorContains(t, err, "re-register region")
+	require.ErrorContains(t, err, "instead of deleting")
 }
