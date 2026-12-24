@@ -2,12 +2,17 @@ package icebergs3
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/apache/iceberg-go"
+	"github.com/apache/iceberg-go/catalog"
+	"github.com/apache/iceberg-go/table"
 	"github.com/stretchr/testify/require"
 )
 
@@ -110,4 +115,228 @@ func TestSchemaMatchesComparesNamesTypesAndRequired(t *testing.T) {
 	require.False(t, schemaMatches(existing, documented))
 	require.False(t, schemaMatches(nil, sameShape))
 	require.False(t, schemaMatches(existing, nil))
+}
+
+type resetRegisterCall struct {
+	identifier       table.Identifier
+	metadataLocation string
+	ctx              context.Context
+	ctxErrAtCall     error
+}
+
+type fakeResetCatalog struct {
+	tables        map[string]*table.Table
+	dropErr       map[string]error
+	onDrop        func(table.Identifier)
+	registerCalls []resetRegisterCall
+	registerDelay time.Duration
+	droppedTables []*table.Table
+	renameCalls   int
+}
+
+func resetKey(identifier table.Identifier) string {
+	return strings.Join(identifier, ".")
+}
+
+func (f *fakeResetCatalog) LoadTable(ctx context.Context, identifier table.Identifier) (*table.Table, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	tbl, ok := f.tables[resetKey(identifier)]
+	if !ok {
+		return nil, catalog.ErrNoSuchTable
+	}
+
+	return tbl, nil
+}
+
+func (f *fakeResetCatalog) DropTable(ctx context.Context, identifier table.Identifier) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	if tbl := f.tables[resetKey(identifier)]; tbl != nil {
+		f.droppedTables = append(f.droppedTables, tbl)
+	}
+
+	delete(f.tables, resetKey(identifier))
+
+	if f.onDrop != nil {
+		f.onDrop(identifier)
+	}
+
+	return f.dropErr[resetKey(identifier)]
+}
+
+func (f *fakeResetCatalog) RenameTable(ctx context.Context, from, to table.Identifier) (*table.Table, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	f.renameCalls++
+
+	tbl, ok := f.tables[resetKey(from)]
+	if !ok {
+		return nil, catalog.ErrNoSuchTable
+	}
+
+	delete(f.tables, resetKey(from))
+	f.tables[resetKey(to)] = tbl
+
+	return tbl, nil
+}
+
+func (f *fakeResetCatalog) RegisterTable(
+	ctx context.Context, identifier table.Identifier, metadataLocation string,
+) (*table.Table, error) {
+	call := resetRegisterCall{
+		identifier:       identifier,
+		metadataLocation: metadataLocation,
+		ctx:              ctx,
+		ctxErrAtCall:     ctx.Err(),
+	}
+	f.registerCalls = append(f.registerCalls, call)
+
+	if call.ctxErrAtCall != nil {
+		return nil, call.ctxErrAtCall
+	}
+
+	if f.registerDelay > 0 {
+		time.Sleep(f.registerDelay)
+	}
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	for _, tbl := range f.droppedTables {
+		if tbl.MetadataLocation() == metadataLocation {
+			f.tables[resetKey(identifier)] = tbl
+
+			return tbl, nil
+		}
+	}
+
+	return nil, fmt.Errorf("unknown metadata location %s", metadataLocation)
+}
+
+func fakeResetTable(t *testing.T, name, uuid string) *table.Table {
+	t.Helper()
+
+	metadata := fmt.Sprintf(`{
+		"format-version": 1,
+		"table-uuid": %q,
+		"location": "s3://warehouse/tpch/%s",
+		"last-updated-ms": 1,
+		"last-column-id": 1,
+		"schema": {"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":false,"type":"int"}]},
+		"current-schema-id": 0,
+		"schemas": [{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":false,"type":"int"}]}],
+		"partition-spec": [],
+		"default-spec-id": 0,
+		"partition-specs": [{"spec-id":0,"fields":[]}],
+		"last-partition-id": 999,
+		"default-sort-order-id": 0,
+		"sort-orders": [{"order-id":0,"fields":[]}],
+		"properties": {},
+		"current-snapshot-id": 42,
+		"snapshots": [{
+			"snapshot-id": 42,
+			"timestamp-ms": 1,
+			"summary": {"operation": "append"},
+			"manifest-list": "s3://warehouse/tpch/%s/metadata/snap.avro",
+			"schema-id": 0
+		}],
+		"snapshot-log": [{"timestamp-ms":1,"snapshot-id":42}],
+		"metadata-log": []
+	}`, uuid, name, name)
+
+	parsed, err := table.ParseMetadataString(metadata)
+	require.NoError(t, err)
+
+	return table.New(table.Identifier{"tpch", name}, parsed,
+		fmt.Sprintf("s3://warehouse/tpch/%s/metadata/00000.json", name), nil, nil)
+}
+
+func TestDropAndPurgeResetTablesProbesDroppedTableWithDetachedContext(t *testing.T) {
+	cfg := &Config{Warehouse: "s3://warehouse", Namespace: "tpch"}
+	original := table.Identifier{"tpch", "region"}
+	temp := table.Identifier{"tpch", "__stroppy_reset_region_deadbeef"}
+	tbl := fakeResetTable(t, "region", "11111111-1111-1111-1111-111111111111")
+
+	ctx, cancel := context.WithCancel(context.Background())
+
+	cat := &fakeResetCatalog{
+		tables: map[string]*table.Table{resetKey(temp): tbl},
+		dropErr: map[string]error{
+			resetKey(temp): errors.New("drop failed"),
+		},
+		onDrop: func(table.Identifier) { cancel() },
+	}
+	plans := []resetPlan{{
+		schemaName:       "region",
+		identifier:       original,
+		tempIdentifier:   temp,
+		expected:         IdentityOf(tbl),
+		metadataLocation: tbl.MetadataLocation(),
+	}}
+
+	err := cfg.dropAndPurgeResetTables(ctx, cat, plans)
+	require.ErrorContains(t, err, "drop reset table")
+	require.Contains(t, cat.tables, resetKey(original),
+		"table dropped despite the error must be re-registered during rollback")
+	require.Len(t, cat.registerCalls, 1)
+	require.Equal(t, original, cat.registerCalls[0].identifier)
+	require.NoError(t, cat.registerCalls[0].ctxErrAtCall,
+		"rollback probe and registration must use a detached context")
+}
+
+func TestRollbackResetTablesUsesFreshContextPerTable(t *testing.T) {
+	cfg := &Config{Warehouse: "s3://warehouse", Namespace: "tpch"}
+	firstOriginal := table.Identifier{"tpch", "nation"}
+	firstTemp := table.Identifier{"tpch", "__stroppy_reset_nation_deadbeef"}
+	secondOriginal := table.Identifier{"tpch", "region"}
+	secondTemp := table.Identifier{"tpch", "__stroppy_reset_region_cafebabe"}
+
+	first := fakeResetTable(t, "nation", "11111111-1111-1111-1111-111111111111")
+	second := fakeResetTable(t, "region", "22222222-2222-2222-2222-222222222222")
+
+	cat := &fakeResetCatalog{
+		tables: map[string]*table.Table{
+			resetKey(firstTemp):  first,
+			resetKey(secondTemp): second,
+		},
+		dropErr: map[string]error{
+			resetKey(secondTemp): errors.New("drop failed"),
+		},
+		registerDelay: 25 * time.Millisecond,
+	}
+	plans := []resetPlan{
+		{
+			schemaName:       "nation",
+			identifier:       firstOriginal,
+			tempIdentifier:   firstTemp,
+			expected:         IdentityOf(first),
+			metadataLocation: first.MetadataLocation(),
+		},
+		{
+			schemaName:       "region",
+			identifier:       secondOriginal,
+			tempIdentifier:   secondTemp,
+			expected:         IdentityOf(second),
+			metadataLocation: second.MetadataLocation(),
+		},
+	}
+
+	err := cfg.dropAndPurgeResetTables(context.Background(), cat, plans)
+	require.ErrorContains(t, err, "drop reset table")
+	require.Len(t, cat.registerCalls, 2)
+
+	firstDeadline, ok := cat.registerCalls[0].ctx.Deadline()
+	require.True(t, ok)
+	secondDeadline, ok := cat.registerCalls[1].ctx.Deadline()
+	require.True(t, ok)
+	require.GreaterOrEqual(t, secondDeadline.Sub(firstDeadline), 10*time.Millisecond,
+		"each rollback registration must get its own bounded timeout")
 }

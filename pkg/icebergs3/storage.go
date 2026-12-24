@@ -361,6 +361,13 @@ type resetPlan struct {
 	metadataLocation string
 }
 
+type resetCatalog interface {
+	LoadTable(ctx context.Context, identifier table.Identifier) (*table.Table, error)
+	DropTable(ctx context.Context, identifier table.Identifier) error
+	RenameTable(ctx context.Context, from, to table.Identifier) (*table.Table, error)
+	RegisterTable(ctx context.Context, identifier table.Identifier, metadataLocation string) (*table.Table, error)
+}
+
 // ResetTables resets all existing target tables as one batch: every target is
 // validated and moved aside before any table is dropped or files are purged, so
 // a catalog that refuses a later rename aborts without replacing earlier tables.
@@ -505,7 +512,7 @@ func (c *Config) verifyResetTempsListed(
 }
 
 func (c *Config) dropAndPurgeResetTables(
-	ctx context.Context, cat *rest.Catalog, plans []resetPlan,
+	ctx context.Context, cat resetCatalog, plans []resetPlan,
 ) error {
 	for index := range plans {
 		plan := &plans[index]
@@ -526,7 +533,12 @@ func (c *Config) dropAndPurgeResetTables(
 			dropped := plans[:index]
 
 			remaining := plans[index:]
-			if _, loadErr := cat.LoadTable(ctx, plan.tempIdentifier); errors.Is(loadErr, catalog.ErrNoSuchTable) {
+			probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), attemptCleanupTimeout)
+			_, loadErr := cat.LoadTable(probeCtx, plan.tempIdentifier)
+
+			cancel()
+
+			if errors.Is(loadErr, catalog.ErrNoSuchTable) {
 				dropped = plans[:index+1]
 				remaining = plans[index+1:]
 			}
@@ -558,16 +570,18 @@ func (c *Config) dropAndPurgeResetTables(
 }
 
 func (c *Config) rollbackResetTables(
-	ctx context.Context, cat *rest.Catalog, dropped, remaining []resetPlan,
+	ctx context.Context, cat resetCatalog, dropped, remaining []resetPlan,
 ) error {
 	var errs error
 
-	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), attemptCleanupTimeout)
-	defer cancel()
-
 	for index := range dropped {
 		plan := &dropped[index]
-		if _, err := cat.RegisterTable(cleanupCtx, plan.identifier, plan.metadataLocation); err != nil {
+		registerCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), attemptCleanupTimeout)
+		_, err := cat.RegisterTable(registerCtx, plan.identifier, plan.metadataLocation)
+
+		cancel()
+
+		if err != nil {
 			errs = errors.Join(errs, fmt.Errorf("restore dropped table %s.%s: %w",
 				c.Namespace, plan.schemaName, err))
 		}
@@ -577,7 +591,7 @@ func (c *Config) rollbackResetTables(
 }
 
 func (c *Config) restoreResetPlans(
-	ctx context.Context, cat *rest.Catalog, plans []resetPlan,
+	ctx context.Context, cat resetCatalog, plans []resetPlan,
 ) error {
 	var errs error
 
@@ -961,7 +975,7 @@ func (c *Config) reconcileRenameError(
 	}
 }
 
-func restoreRenamedTable(ctx context.Context, cat *rest.Catalog, from, to table.Identifier) error {
+func restoreRenamedTable(ctx context.Context, cat resetCatalog, from, to table.Identifier) error {
 	restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), attemptCleanupTimeout)
 	defer cancel()
 
