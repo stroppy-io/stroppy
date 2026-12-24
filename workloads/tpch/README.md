@@ -220,9 +220,11 @@ and accepts the same one-pass stream policy, not a fixed-duration executor.
 
 The pool must have at least S+1 connections, including two for power mode. All
 workers are joined before the workload completes; refresh writes cannot outlive
-the report. SQL errors, cancellation, or an ambiguous commit stop the phase. Each
-transaction inserts an order batch and its lineitems together, or deletes matching
-lineitems and old orders together. No automatic write retries are performed.
+the report. SQL errors, cancellation, or an ambiguous commit stop the phase. On
+transactional drivers, each transaction inserts an order batch and its lineitems
+together, or deletes matching lineitems and old orders together. Picodata runs
+the same statements non-atomically (see the named modes note above). No automatic
+write retries are performed.
 
 `--refresh-set` selects the first executable update set (1..999); every pair in a
 throughput phase must fit this range. A fresh load requires set 1. Later sparse-key
@@ -249,8 +251,8 @@ RF mode supports retained-session drivers used by generated streams: PostgreSQL
 refresh writes in transactions. Picodata uses retained sessions but executes RF1/RF2
 non-atomically because its server does not roll back writes; see the named modes
 note above. Noop is rejected. `--pg-unlogged` applies only to PostgreSQL; RF mode
-rejects it on PostgreSQL, GP dialect selection rejects it, and other drivers
-ignore it. SQL overrides must
+rejects it on PostgreSQL, GP dialect selection rejects it, durable load recovery
+rejects it, and other drivers ignore it. SQL overrides must
 preserve the canonical writable `orders`/`lineitem` schema and all 22 query bodies.
 Run qualification validation separately on an unmodified database, not after RFs.
 

@@ -59,7 +59,9 @@ func (p *PoolX) ExecContext(
 }
 
 func (p *PoolX) QueryContext(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	return p.Query(ctx, sql, args...)
+	rows, err := p.Query(ctx, sql, args...)
+
+	return preserveStatementRows(ctx, rows, err)
 }
 
 // Driver implements the driver.Driver interface for Picodata DB.
@@ -182,6 +184,7 @@ func (d *Driver) Teardown(_ context.Context) error {
 	d.sessionMu.Lock()
 	sessionPool := d.sessionPool
 	d.sessionPool = nil
+	d.sessionConfig = nil
 	d.sessionMu.Unlock()
 
 	if sessionPool != nil {

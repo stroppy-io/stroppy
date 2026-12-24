@@ -21,6 +21,7 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 - Retained-session connection validation no longer deadlocks when a YDB or MySQL session loses its connection during an active transaction or result set. ([#327](https://github.com/stroppy-io/stroppy/pull/327))
 - MySQL and TiDB retained sessions report an open result cursor as busy instead of invalidating a healthy connection. ([#327](https://github.com/stroppy-io/stroppy/pull/327))
 - TPC-H RF1 inserts on YDB are chunked to stay within YDB's default query-text limit. ([#327](https://github.com/stroppy-io/stroppy/pull/327))
+- Picodata retained sessions preserve query cancellation and timeout errors, classify SQLSTATE 57014 as a timeout, and reject session use after teardown. ([#327](https://github.com/stroppy-io/stroppy/pull/327))
 
 ## [6.7.1] - 2026-12-18
 

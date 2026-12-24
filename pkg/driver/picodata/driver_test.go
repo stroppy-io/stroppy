@@ -2,6 +2,7 @@ package picodata
 
 import (
 	"context"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -113,4 +114,49 @@ func TestSessionPoolConfigCopiesEndpointWithoutIdleMinimums(t *testing.T) {
 	require.Zero(t, cfg.MinIdleConns)
 	require.Equal(t, int32(3), base.MinConns)
 	require.Equal(t, int32(7), base.MaxConns)
+}
+
+func TestTeardownClearsSessionConfig(t *testing.T) {
+	base, err := pgxpool.ParseConfig("postgres://admin:secret@127.0.0.1:13322/admin?sslmode=disable")
+	require.NoError(t, err)
+
+	drv := newTestDriver(&mockPool{})
+	drv.sessionConfig = sessionPoolConfig(base)
+	require.Equal(t, int(base.MaxConns), drv.SessionCapacity())
+
+	require.NoError(t, drv.Teardown(context.Background()))
+	require.Zero(t, drv.SessionCapacity())
+
+	_, err = drv.sessionPoolFor(context.Background())
+	require.ErrorIs(t, err, driver.ErrSessionUnsupported)
+
+	_, err = drv.OpenSession(context.Background())
+	require.ErrorIs(t, err, driver.ErrSessionUnsupported)
+}
+
+func TestTeardownConcurrentSessionCapacity(t *testing.T) {
+	base, err := pgxpool.ParseConfig("postgres://admin:secret@127.0.0.1:13322/admin?sslmode=disable")
+	require.NoError(t, err)
+
+	drv := newTestDriver(&mockPool{})
+	drv.sessionConfig = sessionPoolConfig(base)
+
+	var wg sync.WaitGroup
+
+	wg.Add(2)
+
+	go func() {
+		defer wg.Done()
+
+		_ = drv.Teardown(context.Background())
+	}()
+
+	go func() {
+		defer wg.Done()
+
+		_ = drv.SessionCapacity()
+	}()
+
+	wg.Wait()
+	require.Zero(t, drv.SessionCapacity())
 }

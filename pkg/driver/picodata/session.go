@@ -15,6 +15,9 @@ import (
 var _ driver.SessionProvider = (*Driver)(nil)
 
 func (d *Driver) SessionCapacity() int {
+	d.sessionMu.Lock()
+	defer d.sessionMu.Unlock()
+
 	if d.sessionConfig == nil {
 		return 0
 	}
@@ -73,7 +76,9 @@ func sessionPoolConfig(base *pgxpool.Config) *pgxpool.Config {
 type sessionConnection struct{ conn *pgxpool.Conn }
 
 func (c *sessionConnection) QueryContext(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	return c.conn.Query(ctx, sql, args...)
+	rows, err := c.conn.Query(ctx, sql, args...)
+
+	return preserveStatementRows(ctx, rows, err)
 }
 
 // PrepareContext binds the processed SQL to this connection without server-side
@@ -106,7 +111,9 @@ type sessionPrepared struct {
 }
 
 func (p *sessionPrepared) QueryContext(ctx context.Context, args ...any) (pgx.Rows, error) {
-	return p.conn.Query(ctx, p.sql, args...)
+	rows, err := p.conn.Query(ctx, p.sql, args...)
+
+	return preserveStatementRows(ctx, rows, err)
 }
 
 func (p *sessionPrepared) Close(context.Context) error { return nil }
