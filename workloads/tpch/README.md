@@ -157,9 +157,10 @@ whose schema does not match the workload, preflights all target tables, moves
 every existing target aside before dropping any, and verifies temporary
 registrations are listed; a rename refusal aborts without purging earlier
 tables. If rollback cannot restore a table after an inconclusive drop probe,
-the error includes the temporary registration and metadata location; re-register
-that metadata instead of deleting the prefix. Use a dedicated namespace per
-workload.
+check whether its temporary or public registration survived: use rename/retry
+recovery when the temporary registration exists, and re-register the metadata
+from the error only when it is absent and the public table has not been restored.
+Use a dedicated namespace per workload.
 
 ## Setup and execution
 

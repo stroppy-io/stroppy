@@ -378,7 +378,7 @@ func TestDropAndPurgeResetTablesReportsMetadataOnInconclusiveProbe(t *testing.T)
 	err := cfg.dropAndPurgeResetTables(context.Background(), cat, plans)
 	require.ErrorContains(t, err, "catalog unavailable")
 	require.ErrorContains(t, err, tbl.MetadataLocation())
-	require.ErrorContains(t, err, "re-register region")
+	require.ErrorContains(t, err, "re-register it")
 	require.ErrorContains(t, err, "instead of deleting")
 }
 
@@ -414,4 +414,53 @@ func TestDropAndPurgeResetTablesSkipsReregisterGuidanceWhenRollbackRestores(t *t
 	require.NotContains(t, err.Error(), "re-register")
 	require.Contains(t, cat.tables, resetKey(original),
 		"rollback must restore the public table before omitting re-register guidance")
+}
+
+func TestDropAndPurgeResetTablesDoesNotAdviseReregisterWhenOnlyOtherTableFailsRollback(t *testing.T) {
+	cfg := &Config{Warehouse: "s3://warehouse", Namespace: "tpch"}
+	regionOriginal := table.Identifier{"tpch", "region"}
+	regionTemp := table.Identifier{"tpch", "__stroppy_reset_region_deadbeef"}
+	nationOriginal := table.Identifier{"tpch", "nation"}
+	nationTemp := table.Identifier{"tpch", "__stroppy_reset_nation_cafebabe"}
+
+	region := fakeResetTable(t, "region", "11111111-1111-1111-1111-111111111111")
+	nation := fakeResetTable(t, "nation", "22222222-2222-2222-2222-222222222222")
+
+	var cat *fakeResetCatalog
+
+	cat = &fakeResetCatalog{
+		tables: map[string]*table.Table{resetKey(regionTemp): region},
+		dropErr: map[string]error{
+			resetKey(regionTemp): errors.New("drop failed"),
+		},
+		dropKeep: map[string]bool{resetKey(regionTemp): true},
+		loadErr:  map[string]error{},
+		onDrop: func(table.Identifier) {
+			cat.loadErr[resetKey(regionTemp)] = errors.New("transient catalog error")
+		},
+	}
+	plans := []resetPlan{
+		{
+			schemaName:       "region",
+			identifier:       regionOriginal,
+			tempIdentifier:   regionTemp,
+			expected:         IdentityOf(region),
+			metadataLocation: region.MetadataLocation(),
+		},
+		{
+			schemaName:       "nation",
+			identifier:       nationOriginal,
+			tempIdentifier:   nationTemp,
+			expected:         IdentityOf(nation),
+			metadataLocation: nation.MetadataLocation(),
+		},
+	}
+
+	err := cfg.dropAndPurgeResetTables(context.Background(), cat, plans)
+	require.ErrorContains(t, err, "transient catalog error")
+	require.ErrorContains(t, err, "restore nation")
+	require.ErrorContains(t, err, nation.MetadataLocation())
+	require.NotContains(t, err.Error(), "re-register it",
+		"region was restored; only the later failed table should require recovery")
+	require.Contains(t, cat.tables, resetKey(regionOriginal))
 }

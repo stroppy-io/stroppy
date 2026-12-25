@@ -411,8 +411,10 @@ aborts without purging earlier tables. Use a dedicated namespace per workload.
 If a reset drops the catalog table but its purge then fails, remove the remaining
 prefix with an S3 client before retrying: the next run cannot prove that the
 prefix belongs to it. If rollback cannot restore a table after an inconclusive
-drop probe, the error includes the temporary registration and metadata location;
-re-register that metadata instead of deleting the prefix. Selecting `load_data`
+drop probe, check whether its temporary or public registration survived: use
+rename/retry recovery when the temporary registration exists, and re-register the
+metadata from the error only when it is absent and the public table has not been
+restored. Selecting `load_data`
 without `create_tables` requires an explicit `--reset=false` to append to the
 existing tables; otherwise the run is refused rather than silently duplicating
 the generated set. A failed insert or append clears just that attempt's upload;

@@ -530,34 +530,12 @@ func (c *Config) dropAndPurgeResetTables(
 		}
 
 		if err := cat.DropTable(ctx, plan.tempIdentifier); err != nil {
-			dropped := plans[:index]
-
-			remaining := plans[index:]
 			probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), attemptCleanupTimeout)
 			_, loadErr := cat.LoadTable(probeCtx, plan.tempIdentifier)
 
 			cancel()
 
-			dropErr := fmt.Errorf("drop reset table %s (metadata %s): %w",
-				plan.tempIdentifier[1], plan.metadataLocation, err)
-
-			switch {
-			case errors.Is(loadErr, catalog.ErrNoSuchTable):
-				dropped = plans[:index+1]
-				remaining = plans[index+1:]
-			case loadErr != nil:
-				dropErr = fmt.Errorf("%w; probe of %s was inconclusive (%w)",
-					dropErr, plan.tempIdentifier[1], loadErr)
-			}
-
-			rollbackErr := c.rollbackResetTables(ctx, cat, dropped, remaining)
-			if loadErr != nil && !errors.Is(loadErr, catalog.ErrNoSuchTable) && rollbackErr != nil {
-				dropErr = fmt.Errorf("%w; if that temporary registration is absent, re-register %s "+
-					"with metadata %s instead of deleting %s",
-					dropErr, plan.identifier[1], plan.metadataLocation, c.DataLocation(plan.schemaName))
-			}
-
-			return errors.Join(dropErr, rollbackErr)
+			return c.rollbackResetDropFailure(ctx, cat, plans, index, err, loadErr)
 		}
 	}
 
@@ -578,6 +556,45 @@ func (c *Config) dropAndPurgeResetTables(
 	}
 
 	return purgeErr
+}
+
+func (c *Config) rollbackResetDropFailure(
+	ctx context.Context, cat resetCatalog, plans []resetPlan, index int,
+	dropCause, loadErr error,
+) error {
+	plan := &plans[index]
+	dropped := plans[:index]
+	remaining := plans[index:]
+
+	dropErr := fmt.Errorf("drop reset table %s (metadata %s): %w",
+		plan.tempIdentifier[1], plan.metadataLocation, dropCause)
+
+	if errors.Is(loadErr, catalog.ErrNoSuchTable) {
+		dropped = plans[:index+1]
+		remaining = plans[index+1:]
+
+		return errors.Join(dropErr, c.rollbackResetTables(ctx, cat, dropped, remaining))
+	}
+
+	if loadErr == nil {
+		return errors.Join(dropErr, c.rollbackResetTables(ctx, cat, dropped, remaining))
+	}
+
+	dropErr = fmt.Errorf("%w; probe of %s was inconclusive (%w)",
+		dropErr, plan.tempIdentifier[1], loadErr)
+
+	currentRestoreErr := c.restoreResetPlans(ctx, cat, []resetPlan{*plan})
+	otherRollbackErr := c.rollbackResetTables(ctx, cat, dropped, remaining[1:])
+	rollbackErr := errors.Join(otherRollbackErr, currentRestoreErr)
+
+	if currentRestoreErr != nil {
+		dropErr = fmt.Errorf("%w; check whether %s still exists; if it is absent and %s "+
+			"is not registered, re-register it with metadata %s instead of deleting %s",
+			dropErr, plan.tempIdentifier[1], plan.identifier[1],
+			plan.metadataLocation, c.DataLocation(plan.schemaName))
+	}
+
+	return errors.Join(dropErr, rollbackErr)
 }
 
 func (c *Config) rollbackResetTables(
