@@ -14,7 +14,7 @@ import (
 const refreshBatchOrders = 100
 
 var (
-	errRefreshDriver   = errors.New("refresh functions require transactional retained sessions and logged tables")
+	errRefreshDriver   = errors.New("refresh functions require retained sessions and writable logged tables")
 	errRefreshScale    = errors.New("refresh-functions requires scale-factor in [0.01,100000]")
 	errRefreshExisting = errors.New("existing data requires explicit refresh-set; use 1 only for unmodified data")
 	errRefreshFresh    = errors.New("a fresh load requires refresh-set 1")
@@ -46,6 +46,7 @@ type refreshState struct {
 	Status             string           `json:"status"`
 	MeasurementSeconds float64          `json:"measurement_seconds"`
 	TPCCompliant       bool             `json:"tpc_compliant"`
+	NonAtomic          bool             `json:"non_atomic,omitempty"`
 	Reason             string           `json:"reason"`
 }
 
@@ -77,7 +78,8 @@ func (w *workload) configureRefresh(d *bench.Def, selection streamSelection) err
 
 	w.refresh = &refreshState{
 		Mode: mode, FirstSet: selection.refreshSet, NextSet: selection.refreshSet, Pairs: selection.count,
-		Status: "not_started", Attempts: []refreshAttempt{}, Reason: refreshScopeReason,
+		Status: "not_started", Attempts: []refreshAttempt{}, NonAtomic: !refreshAtomic(w.driverType),
+		Reason: refreshScopeReason,
 	}
 	w.refreshMetrics = declareRefreshMetrics(&d.Metrics)
 	d.Report.Contribute("tpch.refresh", 1, w.refreshContribution)
@@ -146,10 +148,10 @@ func (w *workload) runRefresh(ctx context.Context, session *bench.Session, set i
 	}
 
 	if function == "rf1" {
-		return insertRefresh(ctx, session, generator, &attempt)
+		return insertRefresh(ctx, session, generator, &attempt, w.driverType)
 	}
 
-	return deleteRefresh(ctx, session, generator, &attempt)
+	return deleteRefresh(ctx, session, generator, &attempt, w.driverType)
 }
 
 func (w *workload) refreshWindow() (first, last time.Time, complete bool) {

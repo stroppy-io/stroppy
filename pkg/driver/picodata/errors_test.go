@@ -1,6 +1,7 @@
 package picodata
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"testing"
@@ -39,6 +40,14 @@ func TestClassifyError(t *testing.T) {
 			want: driver.ErrorKindUnknown,
 		},
 		{name: "other", err: errors.New("boom"), want: driver.ErrorKindUnknown},
+		{name: "canceled", err: context.Canceled, want: driver.ErrorKindCanceled},
+		{
+			name: "canceled query timeout",
+			err:  errors.Join(context.Canceled, &pgconn.PgError{Code: "57014"}),
+			want: driver.ErrorKindCanceled,
+		},
+		{name: "query timeout", err: &pgconn.PgError{Code: "57014"}, want: driver.ErrorKindTimeout},
+		{name: "deadline exceeded", err: context.DeadlineExceeded, want: driver.ErrorKindTimeout},
 	}
 
 	for _, tt := range tests {

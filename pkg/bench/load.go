@@ -30,6 +30,7 @@ const (
 type LoadOptions struct {
 	ID          string
 	Resume      bool
+	Disabled    bool
 	ChunkUnits  int
 	MaxAttempts int
 }
@@ -39,6 +40,9 @@ func LoadParameters(p *ParamDeclarations) LoadOptions {
 
 	o.ID, _ = p.String("load-id", "", "Durable load identity; empty disables load recovery.")
 	o.Resume, _ = p.Bool("resume-load", false, "Continue the existing load-id without recreating tables.")
+	enabled, _ := p.Bool("load-recovery", true,
+		"Check durable load metadata for recovery and the activation fence; false skips those checks.")
+	o.Disabled = !enabled
 	o.ChunkUnits, _ = p.Int("load-chunk-units", defaultLoadChunkUnits,
 		"Source units committed per recovery transaction.", Min(1))
 	o.MaxAttempts, _ = p.Int("load-retry-attempts", defaultLoadAttempts,
@@ -48,6 +52,14 @@ func LoadParameters(p *ParamDeclarations) LoadOptions {
 }
 
 func (o LoadOptions) Validate() error {
+	if o.Disabled && (o.ID != "" || o.Resume) {
+		return fmt.Errorf("%w: load-recovery=false cannot be combined with load-id or resume-load", ErrLoadRecovery)
+	}
+
+	if o.Disabled {
+		return nil
+	}
+
 	if o.Resume && o.ID == "" {
 		return fmt.Errorf("%w: resume-load requires load-id", ErrLoadRecovery)
 	}
@@ -911,7 +923,14 @@ func (l *Load) Ready(ctx context.Context) error {
 
 // ActivateLoads fences initial-load replay before a workload first mutates an
 // already loaded target, even when that invocation did not specify a load ID.
-func (b *Bench) ActivateLoads(ctx context.Context, workload string, start, end int64) error {
+// Options that disable load recovery skip the metadata fence entirely.
+func (b *Bench) ActivateLoads(ctx context.Context, workload string, start, end int64, options ...LoadOptions) error {
+	for _, option := range options {
+		if option.Disabled {
+			return nil
+		}
+	}
+
 	if err := b.ensureDriver(ctx); err != nil {
 		return err
 	}

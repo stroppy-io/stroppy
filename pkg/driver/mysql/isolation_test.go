@@ -19,8 +19,11 @@ type isolationTestConnection struct {
 	value    any
 	queryErr error
 	closed   bool
+	invalid  bool
 	queries  int
 }
+
+func (c *isolationTestConnection) IsValid() bool { return !c.invalid }
 
 func (c *isolationTestConnection) BeginTx(_ context.Context, opts driver.TxOptions) (driver.Tx, error) {
 	c.begins = append(c.begins, opts)

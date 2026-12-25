@@ -542,6 +542,8 @@ func inferYDBType(val any) (types.Type, bool) {
 		return types.TypeText, true
 	case *string:
 		return types.TypeText, true
+	case time.Time:
+		return types.TypeTimestamp, true
 	case *time.Time:
 		return types.TypeTimestamp, true
 	default:

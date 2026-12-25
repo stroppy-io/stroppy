@@ -1,6 +1,7 @@
 package picodata
 
 import (
+	"context"
 	"errors"
 	"strings"
 
@@ -10,6 +11,10 @@ import (
 )
 
 func (*Driver) ClassifyError(err error) driver.ErrorFacts {
+	if errors.Is(err, context.Canceled) {
+		return driver.ErrorFacts{Kind: driver.ErrorKindCanceled}
+	}
+
 	if errors.Is(err, ErrNativeUnsupported) ||
 		errors.Is(err, ErrTransactionsUnsupported) ||
 		errors.Is(err, ErrUnsupportedType) {
@@ -22,6 +27,8 @@ func (*Driver) ClassifyError(err error) driver.ErrorFacts {
 			return driver.ErrorFacts{Kind: driver.ErrorKindUniqueViolation}
 		case pgErr.Code == "23502", pgErr.Code == "23503", pgErr.Code == "23514":
 			return driver.ErrorFacts{Kind: driver.ErrorKindConstraintViolation}
+		case pgErr.Code == "57014":
+			return driver.ErrorFacts{Kind: driver.ErrorKindTimeout}
 		}
 	}
 

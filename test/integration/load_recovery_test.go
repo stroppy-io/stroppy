@@ -75,6 +75,40 @@ func TestTpccDurableLoadResumeAndAppend(t *testing.T) {
 	runStroppy(t, 5*time.Minute, fresh...)
 }
 
+func TestTpccLoadRecoveryOptOut(t *testing.T) {
+	pool := NewTmpfsPG(t)
+	ResetSchema(t, pool)
+	connection := envOr(envTmpfsURL, defaultTmpfsURL)
+	common := []string{"run", "tpcc/tx", "-d", "pg", "-D", "url=" + connection}
+	load := append(append([]string{}, common...), "--load-recovery=false", "--load-workers", "4",
+		"--steps", "drop_schema,create_schema,load_data,create_indexes,create_foreign_keys,analyze,validate_population")
+	runStroppy(t, 5*time.Minute, load...)
+	assertTpccWorkloadRowCounts(t, pool)
+
+	var metadata bool
+	require.NoError(t, pool.QueryRow(t.Context(), "SELECT to_regclass('stroppy_meta') IS NOT NULL").Scan(&metadata))
+	require.False(t, metadata)
+
+	traffic := append(append([]string{}, common...), "--load-recovery=false", "--steps", "workload",
+		"--executor", "shared-iterations", "--iterations", "1")
+	runStroppy(t, time.Minute, traffic...)
+
+	_, err := pool.Exec(t.Context(), "CREATE TABLE stroppy_meta (scope TEXT)")
+	require.NoError(t, err)
+	runStroppy(t, time.Minute, traffic...)
+
+	repoRoot, binary := stroppyBinary(t)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	defaultTraffic := append(append([]string{}, common...), "--steps", "workload",
+		"--executor", "shared-iterations", "--iterations", "1")
+	command := exec.CommandContext(ctx, binary, defaultTraffic...)
+	command.Dir = repoRoot
+	output, err := command.CombinedOutput()
+	require.Error(t, err, string(output))
+	require.Contains(t, string(output), "column \"value\" does not exist")
+}
+
 func TestPostgresRecoveryMetadataCannotHideFromTraffic(t *testing.T) {
 	pool := NewTmpfsPG(t)
 	ResetSchema(t, pool)
