@@ -75,7 +75,7 @@ func (w *workload) runModeQueries(
 		}
 
 		name := queryNames[number-1]
-		body, _ := w.sql.Query(name, "body")
+		body, _ := w.queryBody(name)
 		b.Progress(ctx, bench.ProgressUpdate{Activity: name, Unit: "queries", Current: float64(index), Total: &total})
 
 		started := time.Now()

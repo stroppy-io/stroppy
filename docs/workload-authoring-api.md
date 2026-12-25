@@ -351,7 +351,9 @@ created `b.Database(ref)` facades. `Use(ref)` selects the default database for
 both ordinary operations and session acquisition. Existing `Bench` calls remain
 pooled; acquiring a session does not redirect `b.Exec` or `b.Begin`.
 
-PostgreSQL and MySQL support this contract. Recording captures `session_open`,
+PostgreSQL, MySQL, YDB, and Picodata support this contract. Picodata sessions
+reject transactions; YDB sessions use serializable or default transactions.
+Recording captures `session_open`,
 `prepare`, prepared `query`, `statement_close`, and `session_close`, with session,
 statement, query-name, and transaction identities. Other drivers return
 `ErrSessionUnsupported`; there is no ordinary-query fallback. Session support on

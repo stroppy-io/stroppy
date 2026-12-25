@@ -178,6 +178,28 @@ func TestSessionCommitFailureRollsBackBeforeReuse(t *testing.T) {
 	require.NoError(t, s.Close(t.Context()))
 }
 
+func TestSessionCursorBusyBeforeInvalidation(t *testing.T) {
+	connection := &sessionTestConnection{valid: true}
+	s := NewSession(connection, func(rows driver.Rows) driver.Rows { return rows }, qmark{}, zap.NewNop(), 0)
+
+	result, err := s.RunQuery(t.Context(), "SELECT 1", nil)
+	require.NoError(t, err)
+
+	connection.valid = false
+
+	_, err = s.RunQuery(t.Context(), "SELECT 2", nil)
+	require.ErrorIs(t, err, driver.ErrSessionBusy)
+
+	connection.valid = true
+
+	require.NoError(t, result.Rows.Close())
+
+	result, err = s.RunQuery(t.Context(), "SELECT 3", nil)
+	require.NoError(t, err)
+	require.NoError(t, result.Rows.Close())
+	require.NoError(t, s.Close(t.Context()))
+}
+
 func TestSessionInvalidatesWithoutReplay(t *testing.T) {
 	connection := &sessionTestConnection{valid: true}
 	s := NewSession(connection, func(rows driver.Rows) driver.Rows { return rows }, qmark{}, zap.NewNop(), 0)

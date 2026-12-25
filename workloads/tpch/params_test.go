@@ -3,6 +3,7 @@ package tpch
 import (
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/stroppy-io/stroppy/v6/pkg/bench"
@@ -220,6 +221,27 @@ func TestOverrideQueryParameters(t *testing.T) {
 	}
 	if params := w.buildParams(); len(params["q1"]) != 0 {
 		t.Fatalf("overridden option retains unused parameters: %v", params["q1"])
+	}
+}
+
+func TestQueryBodyAppliesPicodataOptions(t *testing.T) {
+	t.Parallel()
+
+	w := &workload{
+		sql:          bench.ParseSQL("--+ q1\n--= body\nSELECT 1;\n"),
+		queryOptions: picodataQueryOptions(10, 20),
+	}
+
+	body, ok := w.queryBody("q1")
+	if !ok || !strings.Contains(body, "OPTION (sql_motion_row_max = 10, sql_vdbe_opcode_max = 20)") {
+		t.Fatalf("queryBody(q1) = %q, ok=%v", body, ok)
+	}
+
+	w.queryOptions = ""
+
+	body, ok = w.queryBody("q1")
+	if !ok || body != "SELECT 1;" {
+		t.Fatalf("queryBody without options = %q, ok=%v", body, ok)
 	}
 }
 

@@ -36,13 +36,6 @@ func (ydbDialect) Convert(val any) (any, error) {
 		return nil, nil //nolint:nilnil // allow to set nil in db
 	case uuid.UUID:
 		return v.String(), nil
-	case time.Time:
-		// Promote to *time.Time so toYDBValue's addressable-time case fires.
-		// Workload parameters and generated rows may carry time.Time by value;
-		// without this promotion the native BulkUpsert path would reject the
-		// unaddressable value. Timestamp columns get TimestampValueFromTime;
-		// Date columns accept it via YDB's implicit cast.
-		return &v, nil
 	case decimal.Decimal:
 		return v.String(), nil
 	case *decimal.Decimal:
