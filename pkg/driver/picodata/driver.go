@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -58,15 +59,20 @@ func (p *PoolX) ExecContext(
 }
 
 func (p *PoolX) QueryContext(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	return p.Query(ctx, sql, args...)
+	rows, err := p.Query(ctx, sql, args...)
+
+	return preserveStatementRows(ctx, rows, err)
 }
 
 // Driver implements the driver.Driver interface for Picodata DB.
 type Driver struct {
-	logger       *zap.Logger
-	pool         Executor
-	bulkSize     int
-	queryTimeout time.Duration
+	logger        *zap.Logger
+	pool          Executor
+	sessionMu     sync.Mutex
+	sessionConfig *pgxpool.Config
+	sessionPool   *pgxpool.Pool
+	bulkSize      int
+	queryTimeout  time.Duration
 }
 
 func (*Driver) PoolStats() driver.PoolSnapshot {
@@ -156,10 +162,13 @@ func NewDriver(
 	}
 
 	d.pool = &PoolX{conn}
+	d.sessionConfig = sessionPoolConfig(conn.Config())
 
 	d.logger.Debug("Checking db connection...", zap.String("url", logger.RedactDSN(cfg.URL)))
 
 	if err := sqldriver.WaitForDB(ctx, d.logger, d.pool, dbConnectionTimeout); err != nil {
+		d.pool.Close()
+
 		return nil, err
 	}
 
@@ -171,6 +180,16 @@ func NewDriver(
 // Teardown closes the connection to Picodata.
 func (d *Driver) Teardown(_ context.Context) error {
 	d.logger.Debug("Driver Teardown Start")
+
+	d.sessionMu.Lock()
+	sessionPool := d.sessionPool
+	d.sessionPool = nil
+	d.sessionConfig = nil
+	d.sessionMu.Unlock()
+
+	if sessionPool != nil {
+		sessionPool.Close()
+	}
 
 	if d.pool != nil {
 		d.pool.Close()

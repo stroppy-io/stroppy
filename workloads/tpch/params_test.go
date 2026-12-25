@@ -1,7 +1,9 @@
 package tpch
 
 import (
+	"os"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/stroppy-io/stroppy/v6/pkg/bench"
@@ -17,6 +19,47 @@ func dialectDriver(dialect string) bench.DriverTypeName {
 		return bench.DriverImpala
 	default:
 		return ""
+	}
+}
+
+func TestLoadRecoveryOptOut(t *testing.T) {
+	unsetEnv(t, "LOAD_RECOVERY", "LOAD_ID", "RESUME_LOAD")
+
+	catalog, err := bench.NewCatalog(Test)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	drivers := map[string]bench.DriverConfig{"": {Kind: bench.DriverPostgres}}
+
+	inputs := bench.ParamInputs{CLI: map[string]string{"load-recovery": "false"}}
+	if _, err := catalog.Resolve("tpch/tx", inputs, drivers); err != nil {
+		t.Fatalf("tpch/tx rejected load-recovery=false: %v", err)
+	}
+
+	if _, err := catalog.Resolve("tpch/tx", bench.ParamInputs{CLI: map[string]string{
+		"load-recovery": "false", "load-id": "population-a",
+	}}, drivers); err == nil {
+		t.Fatal("tpch/tx accepted load-recovery=false with load-id")
+	}
+}
+
+func unsetEnv(t *testing.T, names ...string) {
+	t.Helper()
+
+	for _, name := range names {
+		value, present := os.LookupEnv(name)
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
+
+		t.Cleanup(func() {
+			if present {
+				_ = os.Setenv(name, value)
+			} else {
+				_ = os.Unsetenv(name)
+			}
+		})
 	}
 }
 
@@ -192,6 +235,27 @@ func TestOverrideQueryParameters(t *testing.T) {
 	}
 	if params := w.buildParams(); len(params["q1"]) != 0 {
 		t.Fatalf("overridden option retains unused parameters: %v", params["q1"])
+	}
+}
+
+func TestQueryBodyAppliesPicodataOptions(t *testing.T) {
+	t.Parallel()
+
+	w := &workload{
+		sql:          bench.ParseSQL("--+ q1\n--= body\nSELECT 1;\n"),
+		queryOptions: picodataQueryOptions(10, 20),
+	}
+
+	body, ok := w.queryBody("q1")
+	if !ok || !strings.Contains(body, "OPTION (sql_motion_row_max = 10, sql_vdbe_opcode_max = 20)") {
+		t.Fatalf("queryBody(q1) = %q, ok=%v", body, ok)
+	}
+
+	w.queryOptions = ""
+
+	body, ok = w.queryBody("q1")
+	if !ok || body != "SELECT 1;" {
+		t.Fatalf("queryBody without options = %q, ok=%v", body, ok)
 	}
 }
 

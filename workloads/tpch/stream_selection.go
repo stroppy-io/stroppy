@@ -17,7 +17,7 @@ var (
 	errStreamSeed     = errors.New("query-seed plus stream ID must be less than 2147483647")
 	errStreamQuery    = errors.New("TPC-H generated stream needs all 22 query bodies")
 	errStreamDriver   = errors.New("TPC-H generated streams require retained sessions: " +
-		"use postgres, crdb, yugabyte, mysql, tidb, trino or impala")
+		"use postgres, crdb, yugabyte, mysql, tidb, ydb, picodata, recording, trino or impala")
 )
 
 type streamSelection struct {
@@ -121,8 +121,8 @@ func (s streamSelection) validate(settings bench.RunSettings) error {
 func streamDriverSupported(kind bench.DriverTypeName) bool {
 	switch kind {
 	case bench.DriverPostgres, bench.DriverCRDB, bench.DriverYugabyte,
-		bench.DriverMySQL, bench.DriverTiDB, bench.DriverRecording,
-		bench.DriverTrino, bench.DriverImpala:
+		bench.DriverMySQL, bench.DriverTiDB, bench.DriverYDB, bench.DriverPicodata,
+		bench.DriverRecording, bench.DriverTrino, bench.DriverImpala:
 		return true
 	default:
 		return false
@@ -132,7 +132,22 @@ func streamDriverSupported(kind bench.DriverTypeName) bool {
 func refreshDriverSupported(kind bench.DriverTypeName) bool {
 	switch kind {
 	case bench.DriverPostgres, bench.DriverCRDB, bench.DriverYugabyte,
-		bench.DriverMySQL, bench.DriverTiDB, bench.DriverRecording:
+		bench.DriverMySQL, bench.DriverTiDB, bench.DriverYDB, bench.DriverPicodata,
+		bench.DriverRecording:
+		return true
+	default:
+		return false
+	}
+}
+
+// refreshAtomic reports whether RF1/RF2 writes can be committed as one
+// transaction. Picodata accepts BEGIN/COMMIT over pgproto but ROLLBACK does not
+// undo writes (verified on 26.2.1 and master 27.1.0), so its refresh path runs
+// statements non-atomically and documents the tradeoff.
+func refreshAtomic(kind bench.DriverTypeName) bool {
+	switch kind {
+	case bench.DriverPostgres, bench.DriverCRDB, bench.DriverYugabyte,
+		bench.DriverMySQL, bench.DriverTiDB, bench.DriverYDB, bench.DriverRecording:
 		return true
 	default:
 		return false

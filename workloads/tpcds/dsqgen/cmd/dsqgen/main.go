@@ -16,7 +16,7 @@ import (
 )
 
 func main() {
-	dialectName := flag.String("dialect", "postgres", "target dialect: postgres|mysql|mariadb")
+	dialectName := flag.String("dialect", "postgres", "target dialect: postgres|mysql|mariadb|trino|impala|ydb")
 	scale := flag.Float64("scale", 1, "scale factor for rowcount-dependent ranges")
 	seed := flag.Int64("seed", 19620718, "base RNG seed")
 	streams := flag.Int("streams", 1, "number of query streams to generate")
@@ -27,6 +27,11 @@ func main() {
 	dialect, ok := dsqgen.DialectByName(*dialectName)
 	if !ok {
 		fmt.Fprintf(os.Stderr, "unknown dialect %q\n", *dialectName)
+		os.Exit(2)
+	}
+
+	if *qualify && dialect.Name == "ydb" {
+		fmt.Fprintln(os.Stderr, "ydb qualification queries are not generated: workloads/tpcds/ydb.sql is the baked YQL port")
 		os.Exit(2)
 	}
 
@@ -78,19 +83,13 @@ func main() {
 	}
 }
 
-// markStatements splits a query's body on ';' and emits one `--= name[_b]`
-// section per statement (queries 14/23/24/39 are two-part).
+// markStatements emits one `--= name[_b]` section per logical statement
+// (queries 14/23/24/39 are two-part), keeping leading PRAGMAs attached.
 func markStatements(q dsqgen.Query) string {
 	var out strings.Builder
-	parts := strings.Split(q.SQL, ";")
+	stmts := dsqgen.SplitStatements(q.SQL)
 	idx := 0
 	suffix := []string{"_a", "_b", "_c"}
-	var stmts []string
-	for _, p := range parts {
-		if strings.TrimSpace(p) != "" {
-			stmts = append(stmts, strings.TrimSpace(p))
-		}
-	}
 	for _, st := range stmts {
 		name := q.Name
 		if len(stmts) > 1 {

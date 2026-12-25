@@ -109,6 +109,46 @@ func TestFullModeDeclaresTwoJoinedRuns(t *testing.T) {
 	}
 }
 
+func TestFullModeDeclaresTwoJoinedRunsForYDBAndPicodata(t *testing.T) {
+	for _, driver := range []bench.DriverTypeName{bench.DriverYDB, bench.DriverPicodata} {
+		t.Run(string(driver), func(t *testing.T) {
+			graphs, err := bench.DescribeGraphs(Test, bench.RunOptions{
+				Params:  bench.ParamInputs{CLI: map[string]string{"mode": "full", "streams": "2"}},
+				Drivers: map[string]bench.DriverConfig{"default": {Kind: driver}},
+			})
+			require.NoError(t, err)
+			require.Len(t, graphs, 1)
+
+			names := make(map[string]bench.NodeDescription)
+			for _, node := range graphs[0].Nodes {
+				names[strings.TrimPrefix(node.Name, "full/")] = node
+			}
+
+			for _, name := range []string{
+				"run_1/power_rf1", "run_1/power_queries", "run_1/power_rf2",
+				"run_1/throughput_queries", "run_1/throughput_refresh", "run_1/throughput_join",
+				"run_2/power_rf1", "run_2/throughput_join",
+			} {
+				require.True(t, names[name].Selected, name)
+			}
+		})
+	}
+}
+
+func TestModeExecutesRefresh(t *testing.T) {
+	for _, mode := range []string{"power-query-only", "throughput-query-only"} {
+		if modeExecutesRefresh(mode) {
+			t.Errorf("%s does not execute refresh functions", mode)
+		}
+	}
+
+	for _, mode := range []string{"power", "throughput", "full"} {
+		if !modeExecutesRefresh(mode) {
+			t.Errorf("%s executes refresh functions", mode)
+		}
+	}
+}
+
 func syntheticPhase(name string, streams, pairs int, seconds float64, firstSet int64) *benchmarkPhase {
 	start := time.Date(2026, 11, 26, 17, 0, 0, 0, time.UTC)
 	phase := &benchmarkPhase{Name: name}

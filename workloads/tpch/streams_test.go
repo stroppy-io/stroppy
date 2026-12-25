@@ -195,7 +195,8 @@ func TestStreamDriversRequireRetainedSessions(t *testing.T) {
 func TestRefreshDriversExcludeQueryOnlyEngines(t *testing.T) {
 	for _, driver := range []bench.DriverTypeName{
 		bench.DriverPostgres, bench.DriverCRDB, bench.DriverYugabyte,
-		bench.DriverMySQL, bench.DriverTiDB, bench.DriverRecording,
+		bench.DriverMySQL, bench.DriverTiDB, bench.DriverYDB, bench.DriverPicodata,
+		bench.DriverRecording,
 	} {
 		if !refreshDriverSupported(driver) {
 			t.Errorf("driver %s should support refresh functions", driver)

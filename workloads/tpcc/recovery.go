@@ -82,7 +82,7 @@ func (w *workload) recoverLoad(ctx context.Context, b *bench.Bench) error {
 func (w *workload) activateLoad(ctx context.Context, b *bench.Bench) error {
 	w.recoveryActive.Do(func() {
 		if w.loadOptions.ID == "" {
-			w.recoveryErr = b.ActivateLoads(ctx, "tpcc", w.warehouseStart, w.wIDMax)
+			w.recoveryErr = b.ActivateLoads(ctx, "tpcc", w.warehouseStart, w.wIDMax, w.loadOptions)
 
 			return
 		}

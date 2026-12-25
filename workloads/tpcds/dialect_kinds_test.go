@@ -28,7 +28,7 @@ func TestEngineKindsMapToTheirDialects(t *testing.T) {
 		{bench.DriverCRDB, "schema.pg.sql", "pg.sql", "postgres"},
 		{bench.DriverYugabyte, "schema.pg.sql", "pg.sql", "postgres"},
 		{bench.DriverTiDB, "schema.mysql.sql", "mysql.sql", "mysql"},
-		{bench.DriverYDB, "schema.ydb.sql", "ydb.sql", "postgres"},
+		{bench.DriverYDB, "schema.ydb.sql", "ydb.sql", "ydb"},
 		{bench.DriverPicodata, "schema.pico.sql", "pico.sql", "postgres"},
 	} {
 		schema, queries := dialectFiles(tc.driver, false, "", "")
@@ -55,7 +55,7 @@ func TestGeneratedStreamsAreRefusedWhereTheGeneratorCannot(t *testing.T) {
 		{bench.DriverYugabyte, true},
 		{bench.DriverTiDB, true},
 		{bench.DriverPicodata, false},
-		{bench.DriverYDB, false},
+		{bench.DriverYDB, true},
 		{bench.DriverCRDB, false}, // refused earlier, by the TPC-DS support check
 	} {
 		if got := generatedStreamsSupported(tc.driver); got != tc.want {
@@ -65,7 +65,7 @@ func TestGeneratedStreamsAreRefusedWhereTheGeneratorCannot(t *testing.T) {
 }
 
 // TestALoadOnlyRunIsNotRefusedForAStreamItNeverGenerates pins the guard to what it
-// guards. The refusal exists because the generator cannot render those engines' streams,
+// guards. The refusal exists because the generator cannot render Picodata's streams,
 // so a run that excludes the workload step reaches no generator and must be allowed to
 // load — refusing it answered a question nobody asked.
 func TestALoadOnlyRunIsNotRefusedForAStreamItNeverGenerates(t *testing.T) {
@@ -74,7 +74,7 @@ func TestALoadOnlyRunIsNotRefusedForAStreamItNeverGenerates(t *testing.T) {
 		t.Fatalf("NewCatalog: %v", err)
 	}
 
-	for _, driver := range []bench.DriverTypeName{bench.DriverYDB, bench.DriverPicodata} {
+	for _, driver := range []bench.DriverTypeName{bench.DriverPicodata} {
 		options := func(noSteps []string) bench.RunOptions {
 			return bench.RunOptions{
 				Params:  bench.ParamInputs{CLI: map[string]string{"streams": "2"}},
@@ -91,6 +91,16 @@ func TestALoadOnlyRunIsNotRefusedForAStreamItNeverGenerates(t *testing.T) {
 			t.Errorf("%s without the workload step: error = %v, want a loadable definition", driver, err)
 		}
 	}
+
+	for _, noSteps := range [][]string{nil, {"workload"}} {
+		if _, err := catalog.ResolveRun(Test.Name, bench.RunOptions{
+			Params:  bench.ParamInputs{CLI: map[string]string{"streams": "2"}},
+			Drivers: map[string]bench.DriverConfig{"default": {Kind: bench.DriverYDB}},
+			NoSteps: noSteps,
+		}); err != nil {
+			t.Errorf("YDB with no-steps %v: error = %v, want generated streams", noSteps, err)
+		}
+	}
 }
 
 // TestTheDefinitionGeneratesWithTheEnginesDialect closes the gap the unit test leaves:
@@ -103,7 +113,9 @@ func TestTheDefinitionGeneratesWithTheEnginesDialect(t *testing.T) {
 		t.Fatalf("NewCatalog: %v", err)
 	}
 
-	for _, driver := range []bench.DriverTypeName{bench.DriverYugabyte, bench.DriverMySQL, bench.DriverTiDB} {
+	for _, driver := range []bench.DriverTypeName{
+		bench.DriverYugabyte, bench.DriverMySQL, bench.DriverTiDB, bench.DriverYDB,
+	} {
 		for _, params := range []map[string]string{{"query-stream": "0"}, {"streams": "2"}} {
 			if _, err := catalog.ResolveRun(Test.Name, bench.RunOptions{
 				Params:  bench.ParamInputs{CLI: params},
@@ -112,5 +124,26 @@ func TestTheDefinitionGeneratesWithTheEnginesDialect(t *testing.T) {
 				t.Fatalf("%s definition with %v: error = %v, want a generated set", driver, params, err)
 			}
 		}
+	}
+}
+
+func TestYDBQueryBenchmarkAcceptedAndFullBenchmarkRefused(t *testing.T) {
+	catalog, err := bench.NewCatalog(Test)
+	if err != nil {
+		t.Fatalf("NewCatalog: %v", err)
+	}
+
+	if _, err := catalog.ResolveRun(Test.Name, bench.RunOptions{
+		Params:  bench.ParamInputs{CLI: map[string]string{"query-benchmark": "true", "streams": "2"}},
+		Drivers: map[string]bench.DriverConfig{"default": {Kind: bench.DriverYDB}},
+	}); err != nil {
+		t.Fatalf("YDB query benchmark: %v", err)
+	}
+
+	if _, err := catalog.ResolveRun(Test.Name, bench.RunOptions{
+		Params:  bench.ParamInputs{CLI: map[string]string{"benchmark": "true"}},
+		Drivers: map[string]bench.DriverConfig{"default": {Kind: bench.DriverYDB}},
+	}); !errors.Is(err, errBenchmarkOptions) {
+		t.Fatalf("YDB full benchmark error = %v, want errBenchmarkOptions", err)
 	}
 }

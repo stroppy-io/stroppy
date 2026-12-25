@@ -199,12 +199,13 @@ Use workload-local limits without changing cluster-wide settings:
 ```
 
 Both flags default to 0, which leaves the server's setting unchanged. Positive
-values become SQL `OPTION` clauses on each measured query, including SQL file
-overrides. Existing clauses are merged: explicit flags replace matching limits
-and preserve other options. They do not affect setup or other clients. Other drivers reject
-nonzero values. The example limits cover the SF=0.01 smoke test, not every scale
-or cluster: choose finite limits appropriate for available memory and query cost.
-`--query-timeout` bounds statement time independently.
+values become SQL `OPTION` clauses on each measured query in legacy, named
+performance, and generated stream modes, including SQL file overrides. Existing
+clauses are merged: explicit flags replace matching limits and preserve other
+options. They do not affect setup, refresh writes, or other clients. Other drivers
+reject nonzero values. The example limits cover the SF=0.01 smoke test, not every
+scale or cluster: choose finite limits appropriate for available memory and query
+cost. `--query-timeout` bounds statement time independently.
 
 ## Query streams
 
@@ -228,9 +229,9 @@ per-query RNG and the specification's performance substitution domains. Stream I
 effective seed, query order, and parameters are included in the `tpch.streams`
 report. A pinned QGEN 2.17.3 oracle regression covers all 22 parameter sets.
 Generated streams support PostgreSQL (including `--sql-dialect gp`), CockroachDB,
-YugabyteDB, MySQL, TiDB, Trino, and Impala. Picodata, YDB, and noop lack
-retained-session support and reject generated streams before setup; their
-existing qualification paths are unchanged.
+YugabyteDB, MySQL, TiDB, YDB, Picodata, Trino, and Impala. Noop lacks
+retained-session support and rejects generated streams before setup; its
+existing qualification path is unchanged.
 
 Explicit `--streams`, `--query-stream`, or `--query-seed` selects generated mode.
 Its run defaults are S VUs and S total iterations; conflicting values or
@@ -284,6 +285,19 @@ a complete phase; failed or ambiguous writes require reload or reconciliation.
 Full mode rejects filters that remove required setup or phase work before any action.
 Qualification is separate from performance modes and must run before refresh mutation.
 
+YDB and Picodata support the performance modes with retained query sessions. YDB
+runs RF1/RF2 writes in serializable transactions and chunks RF1 inserts to stay
+within YDB's query-text limit. Picodata accepts `BEGIN`/`COMMIT`
+over pgproto but does not undo writes on `ROLLBACK` (verified on 26.2.1 and master
+27.1.0), so Picodata executes RF1/RF2 statements non-atomically without a
+transaction. A failed Picodata refresh can leave partial rows, and queries running
+concurrently with refresh can observe intermediate state; reload or reconcile after
+a failure. Reports mark this tradeoff with `non_atomic_refresh: true` for named
+modes and `non_atomic: true` for `tpch.refresh`; the formula score remains
+diagnostic. Picodata retained sessions use a lazy pool to the configured endpoint;
+the SDK does not expose discovered-instance connections, so sessions do not use
+discovered-instance balancing and their pool budget is separate from the main pool.
+
 Full mode derives seed0 from load completion (`mmddhhmmss`), uses seed0+s per stream,
 and repeats the same seeds in both runs. Minimum stream counts follow the specification:
 SF 1/10/30/100/300/1000/3000/10000/30000/100000 need 2/3/4/5/6/7/8/9/10/11 streams.
@@ -322,9 +336,11 @@ and accepts the same one-pass stream policy, not a fixed-duration executor.
 
 The pool must have at least S+1 connections, including two for power mode. All
 workers are joined before the workload completes; refresh writes cannot outlive
-the report. SQL errors, cancellation, or an ambiguous commit stop the phase. Each
-transaction inserts an order batch and its lineitems together, or deletes matching
-lineitems and old orders together. No automatic write retries are performed.
+the report. SQL errors, cancellation, or an ambiguous commit stop the phase. On
+transactional drivers, each transaction inserts an order batch and its lineitems
+together, or deletes matching lineitems and old orders together. Picodata runs
+the same statements non-atomically (see the named modes note above). No automatic
+write retries are performed.
 
 `--refresh-set` selects the first executable update set (1..999); every pair in a
 throughput phase must fit this range. A fresh load requires set 1. Later sparse-key
@@ -346,8 +362,13 @@ a set. This flag does not automatically persist or discover dataset history.
   --streams 2 --refresh-set 2 --steps workload
 ```
 
-RF mode supports transactional retained-session drivers used by generated streams;
-Picodata/YDB/noop, Trino, and Impala are rejected. `--pg-unlogged` is rejected. SQL overrides must
+RF mode supports retained-session drivers used by generated streams: PostgreSQL
+(including the GP dialect), CockroachDB, YugabyteDB, MySQL, TiDB, and YDB run
+refresh writes in transactions. Picodata uses retained sessions but executes RF1/RF2
+non-atomically because its server does not roll back writes; see the named modes
+note above. Noop, Trino, and Impala are rejected. `--pg-unlogged` applies only to
+PostgreSQL; RF mode rejects it on PostgreSQL, GP dialect selection rejects it,
+durable load recovery rejects it, and other drivers ignore it. SQL overrides must
 preserve the canonical writable `orders`/`lineitem` schema and all 22 query bodies.
 Run qualification validation separately on an unmodified database, not after RFs.
 
@@ -357,7 +378,8 @@ Fractional scales use DBGEN's rounded update cardinality (10 orders at SF=0.01)
 and are diagnostic. Sets and sparse keys match the C DBGEN update stream.
 
 `tpch.refresh` reports attempted functions, committed row counts, elapsed time,
-completion, and safe next set. `tpch_rf1_*` / `tpch_rf2_*` expose duration in
+completion, safe next set, and `non_atomic` when writes cannot be rolled back.
+`tpch_rf1_*` / `tpch_rf2_*` expose duration in
 milliseconds plus runs/errors/elapsed-total counters. Query/refresh reporting
 spans the earliest activity through the latest query result or refresh commit,
 including waits and refresh-side generation/formatting; it is not a certified Ts.

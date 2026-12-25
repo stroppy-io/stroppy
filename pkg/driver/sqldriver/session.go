@@ -54,12 +54,15 @@ func (s *Session[R]) check(transaction *sessionTx[R]) error {
 	switch {
 	case s.closed:
 		return driver.ErrSessionClosed
+	// A driver may report a healthy connection with buffered rows as invalid
+	// (go-sql-driver/mysql does); report the open cursor instead of marking
+	// the session invalid.
+	case s.cursor != nil:
+		return driver.ErrSessionBusy
 	case s.invalid || !s.conn.Valid():
 		s.invalid = true
 
 		return driver.ErrSessionInvalidated
-	case s.cursor != nil:
-		return driver.ErrSessionBusy
 	case s.transaction != transaction:
 		return driver.ErrSessionTransaction
 	default:

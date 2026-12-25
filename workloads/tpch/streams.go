@@ -89,7 +89,7 @@ func (w *workload) runStreamQuery(
 	ctx context.Context, b *bench.Bench, session *bench.Session, stream *queryStream,
 	name string, index int, total float64,
 ) error {
-	body, _ := w.sql.Query(name, "body")
+	body, _ := w.queryBody(name)
 
 	b.Progress(ctx, bench.ProgressUpdate{Activity: name, Unit: "queries", Current: float64(index), Total: &total})
 

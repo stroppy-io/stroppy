@@ -36,7 +36,7 @@ var (
 	errIncompleteQuerySet          = errors.New("tpcds: generated query set is incomplete")
 	errGeneratedStreamsUnsupported = errors.New("[tpcds] this driver runs the baked query set (power test) only; " +
 		"STREAMS>1 and QUERY_STREAM need the in-process generator, which renders a complete " +
-		"99-query set for postgres, mysql, yugabyte, tidb, trino and impala only")
+		"99-query set for postgres, mysql, yugabyte, tidb, trino, impala and ydb only")
 )
 
 type workload struct {
@@ -603,11 +603,11 @@ func (w *workload) validate(ctx context.Context, b *bench.Bench) error {
 	return nil
 }
 
-// Picodata and YDB need their baked rewrites for constructs in generated streams.
+// Picodata still needs its baked rewrites for constructs in generated streams.
 func generatedStreamsSupported(dt bench.DriverTypeName) bool {
 	switch dt {
 	case bench.DriverPostgres, bench.DriverMySQL, bench.DriverYugabyte, bench.DriverTiDB,
-		bench.DriverTrino, bench.DriverImpala:
+		bench.DriverTrino, bench.DriverImpala, bench.DriverYDB:
 		return true
 	default:
 		return false
@@ -708,6 +708,8 @@ func dsqgenDialect(dt bench.DriverTypeName) string {
 		return "trino"
 	case bench.DriverImpala:
 		return "impala"
+	case bench.DriverYDB:
+		return "ydb"
 	default:
 		return "postgres"
 	}
@@ -745,12 +747,11 @@ func generateStream(dialect string, scale float64, seed int64, stream int) ([]na
 
 	out := make([]namedQuery, 0, len(res.Queries))
 	for _, q := range res.Queries {
-		stmts := strings.Split(strings.TrimRight(strings.TrimSpace(q.SQL), ";"), ";")
+		stmts := dsqgen.SplitStatements(q.SQL)
 
 		var n int
 
 		for _, s := range stmts {
-			s = strings.TrimSpace(s)
 			if s == "" {
 				continue
 			}

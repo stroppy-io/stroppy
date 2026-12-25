@@ -194,7 +194,7 @@ func TestCustomQueryMetricNamesPreserveIdentity(t *testing.T) {
 }
 
 func TestGeneratedMetricNamesMatchBaked(t *testing.T) {
-	for _, dialect := range []string{"postgres", "mysql", "mariadb"} {
+	for _, dialect := range []string{"postgres", "mysql", "mariadb", "ydb"} {
 		queries, err := generateStream(dialect, 0.01, 19620718, 0)
 		if err != nil {
 			t.Fatal(err)

@@ -436,16 +436,31 @@ func (w *workload) prepareParams(base map[string]map[string]any) map[string]map[
 			p["shipdate_cutoff"] = shiftDate("1998-12-01", -delta, 0, 0)
 		}
 
-		if w.sql != nil {
-			if body, ok := w.sql.Query(name, "body"); ok {
-				p = sqldriver.ReferencedArgs(picodataSQL(body, w.queryOptions), p)
-			}
+		if body, ok := w.queryBody(name); ok {
+			p = sqldriver.ReferencedArgs(body, p)
 		}
 
 		params[name] = p
 	}
 
 	return params
+}
+
+func (w *workload) queryBody(name string) (string, bool) {
+	if w.sql == nil {
+		return "", false
+	}
+
+	body, ok := w.sql.Query(name, "body")
+	if !ok {
+		return "", false
+	}
+
+	if w.queryOptions != "" {
+		body = picodataSQL(body, w.queryOptions)
+	}
+
+	return body, true
 }
 
 // runQueries executes q1..q22 once each with pinned defaults, draining rows and
@@ -463,7 +478,7 @@ func (w *workload) runQueries(ctx context.Context, b *bench.Bench) error {
 	finished := 0.0
 
 	for _, name := range queryNames {
-		body, ok := w.sql.Query(name, "body")
+		body, ok := w.queryBody(name)
 		if !ok {
 			lg.Info("query skipped", "query", name)
 
@@ -473,10 +488,6 @@ func (w *workload) runQueries(ctx context.Context, b *bench.Bench) error {
 		b.Progress(ctx, bench.ProgressUpdate{Activity: name, Unit: "queries", Current: finished, Total: &total})
 
 		start := time.Now()
-
-		if w.queryOptions != "" {
-			body = picodataSQL(body, w.queryOptions)
-		}
 
 		args := w.params[name]
 

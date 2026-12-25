@@ -13,7 +13,7 @@ func (w *workload) declarePerformanceNodes(
 ) {
 	prepare := g.Node("prepare_streams", func(ctx context.Context, b *bench.Bench) error {
 		if options.name != "power-query-only" && options.name != "throughput-query-only" {
-			if err := b.ActivateLoads(ctx, "tpch", 0, 0); err != nil {
+			if err := b.ActivateLoads(ctx, "tpch", 0, 0, w.loadOptions); err != nil {
 				return err
 			}
 		}

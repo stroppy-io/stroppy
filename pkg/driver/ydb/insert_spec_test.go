@@ -270,3 +270,26 @@ func TestDialectConvertAnySliceMixedTypes(t *testing.T) {
 		t.Fatalf("expected ErrUnsupportedType, got %v", err)
 	}
 }
+
+func TestDialectConvertPreservesTimeValue(t *testing.T) {
+	t.Parallel()
+
+	value := time.Date(1996, time.January, 2, 0, 0, 0, 0, time.UTC)
+
+	got, err := ydbDialect{}.Convert(value)
+	if err != nil {
+		t.Fatalf("Convert() unexpected error: %v", err)
+	}
+
+	if _, ok := got.(time.Time); !ok {
+		t.Fatalf("Convert() = %T, want time.Time", got)
+	}
+
+	if _, err := toYDBValue(got); err != nil {
+		t.Fatalf("toYDBValue() unexpected error: %v", err)
+	}
+
+	if typ, ok := inferYDBType(got); !ok || typ != types.TypeTimestamp {
+		t.Fatalf("inferYDBType() = %v, %v; want Timestamp", typ, ok)
+	}
+}
