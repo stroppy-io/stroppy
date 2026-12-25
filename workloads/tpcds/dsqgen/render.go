@@ -38,6 +38,8 @@ func DialectByName(name string) (Dialect, bool) {
 		return Trino, true
 	case "impala":
 		return Impala, true
+	case "ydb", "yql":
+		return YDB, true
 	default:
 		return Dialect{}, false
 	}

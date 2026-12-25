@@ -6,7 +6,7 @@ import (
 )
 
 func TestStreamParametersAreDistinctAndReproducible(t *testing.T) {
-	for _, dialect := range []Dialect{Postgres, MySQL} {
+	for _, dialect := range []Dialect{Postgres, MySQL, YDB} {
 		t.Run(dialect.Name, func(t *testing.T) {
 			first, err := Generate(dialect, 0.01, 19620718, 0)
 			if err != nil {
