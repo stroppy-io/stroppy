@@ -197,7 +197,48 @@ func RunQuery[R any](
 	args map[string]any,
 	timeout time.Duration,
 ) (*driver.QueryResult, error) {
-	return runQuery(ctx, db, wrapRows, dialect, lg, sqlStr, args, timeout, nil)
+	return runQuery(ctx, db, wrapRows, dialect, lg, sqlStr, args, timeout, nil, true)
+}
+
+// RunQueryLiteral executes literal SQL without scanning for :arg placeholders.
+// Query engines that render parameters into SQL use this to preserve comments
+// and quoted identifiers exactly.
+func RunQueryLiteral[R any](
+	ctx context.Context,
+	db QueryContext[R],
+	wrapRows func(R) driver.Rows,
+	dialect queries.Dialect,
+	lg *zap.Logger,
+	sqlStr string,
+	timeout time.Duration,
+) (*driver.QueryResult, error) {
+	return runQuery(ctx, db, wrapRows, dialect, lg, sqlStr, nil, timeout, nil, false)
+}
+
+func processQueryArgs(
+	dialect queries.Dialect, sqlStr string, args map[string]any, buffer *[]any, lg *zap.Logger,
+) (processedSQL string, argsArr []any, err error) {
+	var destination []any
+	if buffer != nil {
+		destination = *buffer
+	}
+
+	processedSQL, argsArr, err = ProcessArgsInto(dialect, sqlStr, args, destination)
+	if buffer != nil && argsArr != nil {
+		*buffer = argsArr
+	}
+
+	if err != nil {
+		if errors.Is(err, ErrExtraArgument) {
+			lg.Warn("unused query arguments ignored; query execution continues", zap.Error(err), zap.String("sql", sqlStr))
+		} else {
+			lg.Error("arguments processing error", zap.String("sql", sqlStr), zap.Error(err))
+
+			return "", nil, fmt.Errorf("arguments processing error: %w", err)
+		}
+	}
+
+	return processedSQL, argsArr, nil
 }
 
 func runQuery[R any](
@@ -210,24 +251,18 @@ func runQuery[R any](
 	args map[string]any,
 	timeout time.Duration,
 	buffer *[]any,
+	parseArgs bool,
 ) (*driver.QueryResult, error) {
-	var destination []any
-	if buffer != nil {
-		destination = *buffer
-	}
+	processedSQL := sqlStr
 
-	processedSQL, argsArr, err := ProcessArgsInto(dialect, sqlStr, args, destination)
-	if buffer != nil && argsArr != nil {
-		*buffer = argsArr
-	}
+	var argsArr []any
 
-	if err != nil {
-		if errors.Is(err, ErrExtraArgument) {
-			lg.Warn("unused query arguments ignored; query execution continues", zap.Error(err), zap.String("sql", sqlStr))
-		} else {
-			lg.Error("arguments processing error", zap.String("sql", sqlStr), zap.Error(err))
+	if parseArgs {
+		var err error
 
-			return nil, fmt.Errorf("arguments processing error: %w", err)
+		processedSQL, argsArr, err = processQueryArgs(dialect, sqlStr, args, buffer, lg)
+		if err != nil {
+			return nil, err
 		}
 	}
 

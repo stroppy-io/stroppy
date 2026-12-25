@@ -1,26 +1,30 @@
 // Package tpch owns Stroppy's TPC-H implementation, tests, dialect SQL, and
 // answer data. It loads eight tables through the canonical generator and runs
 // q1–q22 once with §2.4 pinned defaults, and SF=1 answer validation
-// (postgres only). Supports pg/mysql/pico/ydb dialect files; date shifts for pico/ydb
-// are precomputed client-side.
+// (postgres only). Supports pg/mysql/pico/ydb/trino/impala dialect files; date
+// bounds are precomputed for pico/ydb and rendered as DATE literals for
+// trino/impala.
 package tpch
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/stroppy-io/stroppy/v6/pkg/bench"
 	"github.com/stroppy-io/stroppy/v6/pkg/bench/mpp"
+	"github.com/stroppy-io/stroppy/v6/pkg/driver"
 	"github.com/stroppy-io/stroppy/v6/pkg/driver/sqldriver"
 	"github.com/stroppy-io/stroppy/v6/workloads/tpch/tpchgen"
 )
 
 var (
-	errScaleFactorMustBePositive = errors.New("SCALE_FACTOR must be positive")
+	errScaleFactorMustBePositive = errors.New("SCALE_FACTOR must be finite and positive")
 	errPicodataLimitsDriver      = errors.New("picodata query limits require the picodata driver")
 )
 
@@ -95,7 +99,7 @@ func define(d *bench.Def) error {
 		"Built-in SQL dialect: pg, or gp for Greenplum-family MPP servers; empty selects by driver.",
 		bench.OneOf("", "pg", mpp.Dialect))
 
-	if w.scaleFactor <= 0 {
+	if math.IsNaN(w.scaleFactor) || math.IsInf(w.scaleFactor, 0) || w.scaleFactor <= 0 {
 		return fmt.Errorf("%w, got %v", errScaleFactorMustBePositive, w.scaleFactor)
 	}
 
@@ -124,7 +128,7 @@ func define(d *bench.Def) error {
 	w.useUnlogged = w.useUnlogged && w.driverType == bench.DriverPostgres
 	w.ydbColumn = w.driverType == bench.DriverYDB && w.ydbStoreMode == "column"
 	w.isPicodata = w.driverType == bench.DriverPicodata
-	w.needsEndDates = w.isPicodata || w.driverType == bench.DriverYDB
+	w.needsEndDates = w.isPicodata || w.driverType == bench.DriverYDB || queryOnlyDriver(w.driverType)
 
 	if err := w.loadSQL(d, dialectChoice.GP()); err != nil {
 		return err
@@ -159,27 +163,35 @@ func (w *workload) executeLegacyGraph(
 
 		return node
 	}
-	for _, name := range []string{"drop_schema", "create_schema"} {
-		section := sqlSection{w, name}
-		step(name, section.Run)
-	}
 
-	if w.useUnlogged {
-		section := sqlSection{w, "set_unlogged"}
+	if queryOnlyDriver(w.driverType) {
+		setup = w.queryOnlySetup(g, dialectChoice)
+		if len(setup) > 0 {
+			previous = []bench.NodeRef{setup[len(setup)-1]}
+		}
+	} else {
+		for _, name := range []string{"drop_schema", "create_schema"} {
+			section := sqlSection{w, name}
+			step(name, section.Run)
+		}
+
+		if w.useUnlogged {
+			section := sqlSection{w, "set_unlogged"}
+			step(section.name, section.Run)
+		}
+
+		step("load_data", w.load)
+		section := sqlSection{w, "create_indexes"}
+		step(section.name, section.Run)
+
+		if w.useUnlogged {
+			loggedSection := sqlSection{w, "set_logged"}
+			step(loggedSection.name, loggedSection.Run)
+		}
+
+		section = sqlSection{w, "analyze"}
 		step(section.name, section.Run)
 	}
-
-	step("load_data", w.load)
-	section := sqlSection{w, "create_indexes"}
-	step(section.name, section.Run)
-
-	if w.useUnlogged {
-		loggedSection := sqlSection{w, "set_logged"}
-		step(loggedSection.name, loggedSection.Run)
-	}
-
-	section = sqlSection{w, "analyze"}
-	step(section.name, section.Run)
 
 	legacySetup := slices.Clone(setup)
 
@@ -189,6 +201,8 @@ func (w *workload) executeLegacyGraph(
 	)
 
 	switch {
+	case !selection.enabled && queryOnlyDriver(w.driverType):
+		legacy = append(legacy, step("workload", w.runQueries, settings.Policy()))
 	case !selection.enabled:
 		qualification = step("validate_answers", w.validate)
 		legacy = append(legacy, qualification, step("workload", w.runQueries, settings.Policy()))
@@ -201,7 +215,7 @@ func (w *workload) executeLegacyGraph(
 
 	g.Mode("legacy", "Preserve existing run and stream flags", append(legacySetup, legacy...)...)
 
-	if !selection.enabled {
+	if !selection.enabled && !queryOnlyDriver(w.driverType) {
 		g.Mode("qualification", "Qualification on unmodified data; no performance score",
 			append(slices.Clone(legacySetup), qualification)...)
 	}
@@ -254,12 +268,62 @@ func (w *workload) loadSQL(d *bench.Def, gp bool) error {
 		w.schema, err = d.Queries.Load(files, "schema.gp.sql")
 	}
 
+	if w.driverType == bench.DriverImpala && w.sqlFile == "" {
+		w.schema, err = d.Queries.Load(files, "schema.impala.sql")
+	}
+
 	return err
 }
 
 type sqlSection struct {
 	workload *workload
 	name     string
+}
+
+func (w *workload) queryOnlySetup(g *bench.Graph, dialect *mpp.Selection) []bench.NodeRef {
+	if w.driverType != bench.DriverImpala {
+		return nil
+	}
+
+	create := g.Node("create_schema", dialect.Step(sqlSection{w, "create_schema"}.Run))
+	refresh := g.Node("refresh_schema", dialect.Step(w.refreshSchema)).After(create)
+
+	return []bench.NodeRef{create, refresh}
+}
+
+func (w *workload) refreshSchema(ctx context.Context, b *bench.Bench) error {
+	for _, table := range tpchTables {
+		if w.sqlFile == "" {
+			rows, err := b.RawRows(ctx, "SHOW CREATE TABLE "+table, nil)
+			if err != nil {
+				return err
+			}
+
+			if err := validateImpalaRegistration(table, fmt.Sprint(rows)); err != nil {
+				return err
+			}
+		}
+
+		if err := b.Exec(ctx, "REFRESH "+table, nil); err != nil {
+			return fmt.Errorf("refresh %s: %w", table, err)
+		}
+	}
+
+	return nil
+}
+
+func validateImpalaRegistration(table, ddl string) error {
+	if !strings.Contains(strings.ToUpper(ddl), "STORED AS ICEBERG") {
+		return fmt.Errorf("%w: %s must be registered as an Iceberg catalog table", errS3Schema, table)
+	}
+
+	if !strings.Contains(ddl, "'iceberg.catalog'='tpch_rest'") ||
+		!strings.Contains(ddl, "'iceberg.table_identifier'='tpch."+table+"'") {
+		return fmt.Errorf("%w: %s must be registered against tpch_rest as tpch.%s",
+			errS3Schema, table, table)
+	}
+
+	return nil
 }
 
 func (s sqlSection) Run(ctx context.Context, b *bench.Bench) error {
@@ -343,10 +407,18 @@ func (w *workload) initMetrics(b *bench.MetricDeclarations) map[string]*queryMet
 	return m
 }
 
-// buildParams assembles per-query params: base §2.4 values, with pico/ydb end
-// dates and the q1 picodata shipdate_cutoff precomputed once.
+// buildParams assembles per-query params: base §2.4 values, with pico/ydb and
+// query-only end dates plus the q1 picodata shipdate_cutoff precomputed once.
 func (w *workload) buildParams() map[string]map[string]any {
 	return w.prepareParams(queryParams(w.scaleFactor))
+}
+
+func (w *workload) queryContext(ctx context.Context) context.Context {
+	if literalParamsDriver(w.driverType) {
+		return driver.WithLiteralSQL(ctx)
+	}
+
+	return ctx
 }
 
 func (w *workload) prepareParams(base map[string]map[string]any) map[string]map[string]any {
@@ -359,7 +431,7 @@ func (w *workload) prepareParams(base map[string]map[string]any) map[string]map[
 		}
 
 		p = withEndDates(p, w.needsEndDates)
-		if name == "q1" && w.isPicodata {
+		if name == "q1" && (w.isPicodata || literalParamsDriver(w.driverType)) {
 			delta, _ := p["delta"].(int)
 			p["shipdate_cutoff"] = shiftDate("1998-12-01", -delta, 0, 0)
 		}
@@ -417,7 +489,16 @@ func (w *workload) runQueries(ctx context.Context, b *bench.Bench) error {
 
 		start := time.Now()
 
-		_, err := b.RawRows(ctx, body, w.params[name])
+		args := w.params[name]
+
+		body, args, renderErr := w.queryArgs(body, args)
+		if renderErr != nil {
+			return renderErr
+		}
+
+		queryCtx := w.queryContext(ctx)
+
+		_, err := b.RawRows(queryCtx, body, args)
 		elapsed := time.Since(start).Milliseconds()
 		finished++
 		b.Progress(ctx, bench.ProgressUpdate{Activity: name, Unit: "queries", Current: finished, Total: &total})

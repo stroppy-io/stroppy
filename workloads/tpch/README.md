@@ -1,9 +1,9 @@
 # TPC-H workload
 
 `tpch/tx` loads all eight TPC-H tables and executes q1–q22. PostgreSQL,
-MySQL, Picodata, and YDB each have a dialect SQL file. Data comes from the
-canonical dbgen implementation through the `pkg/datagen/tpchgen` batch adapter;
-`o_totalprice` is computed during generation.
+MySQL, Picodata, YDB, Trino and Impala each have a dialect SQL file. Data comes
+from the canonical dbgen implementation through the `workloads/tpch/tpchgen`
+batch adapter; `o_totalprice` is computed during generation.
 
 ## Run it
 
@@ -54,16 +54,126 @@ The server is checked before the first step: a Greenplum-family server without
 statement changes the database. A run with `--sql-file` skips this check, because
 that file replaces the schema and the queries and its author owns what it runs.
 
+## Object-store engines (Trino and Impala)
+
+`tpch/s3` loads the eight TPC-H tables as Iceberg v2 tables on S3. It shares the
+catalog and S3 flags of `tpcds/s3`: `--catalog-uri`, `--catalog-warehouse`,
+`--catalog-credential`, `--catalog-scope`, `--catalog-oauth2-server-uri`,
+`--warehouse`, `--namespace`, `--s3-endpoint`, `--s3-region`, `--scale-factor`,
+`--load-workers`, `--file-rows`, `--load-retries`, and `--reset`. S3 credentials
+come from the AWS default chain (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, or
+a profile), not from workload flags. `--load-retries` retries a table load from a
+fresh source after a transient S3 insert error when reset is enabled; append
+loads with `--reset=false` do not retry. `--reset` defaults to true: for an
+existing matching dataset, reset drops catalog registrations and purges captured
+files before loading replacements. `--reset=false` reuses existing tables and
+may append duplicate data.
+
+```bash
+AWS_ACCESS_KEY_ID=stroppy AWS_SECRET_ACCESS_KEY=stroppy-local-only \
+./build/stroppy run tpch/s3 --catalog-uri http://localhost:8181 \
+  --warehouse s3://warehouse --s3-endpoint http://localhost:19000 \
+  --scale-factor 0.01
+
+./build/stroppy run tpch/tx -d trino \
+  -D url='http://trino@localhost:8080?catalog=iceberg&schema=tpch' \
+  --scale-factor 0.01 --mode power-query-only --query-seed 19620718
+```
+
+For Impala, load with an `s3a://` warehouse and select the Hive database that
+holds the external registrations (create it once if needed):
+
+```bash
+AWS_ACCESS_KEY_ID=stroppy AWS_SECRET_ACCESS_KEY=stroppy-local-only \
+./build/stroppy run tpch/s3 --catalog-uri http://localhost:8181 \
+  --warehouse s3a://warehouse --s3-endpoint http://localhost:19000 \
+  --scale-factor 0.01
+
+./build/stroppy run tpch/tx -d impala \
+  -D url='impala://localhost:21050/tpch?auth=NOSASL' \
+  --scale-factor 0.01 --mode power-query-only --query-seed 19620718
+```
+
+Trino needs the matching Iceberg REST catalog settings in its catalog properties
+file (see the `tpcds/s3` documentation for OAuth2/Polaris examples). Impala
+registers external Iceberg tables through the REST catalog configured as
+`tpch_rest` in `hive-site.xml`; `schema.impala.sql` maps each table to
+`tpch.<table>` in that catalog. Because the built-in schema hardcodes both the
+catalog and namespace, load with `tpch/s3 --namespace tpch` (the default) for
+built-in Impala queries; another namespace requires a `--sql-file` override whose
+`create_schema` maps the tables to that namespace. Impala 4.5.3 maps only
+`s3a://` paths to its S3
+filesystem, so load with an `s3a://` warehouse when Impala reads the dataset.
+The local fixture (`test/impala_conf/hive-site.xml`) defines both `tpcds_rest`
+and `tpch_rest` against the same REST catalog. Existing deployments whose
+`hive-site.xml` predates `tpch_rest` must either add that catalog (copy the
+`tpcds_rest` properties with the new name) or pass a `--sql-file` override
+containing all 22 query bodies and a schema that uses the catalog identifier
+they configured (copy `impala.sql`, add the `create_schema` section from
+`schema.impala.sql`, and change the catalog identifier; `schema.impala.sql`
+alone is not a valid override). Before running queries with an override, verify
+every existing table registration references the intended catalog and tables
+(for example with `SHOW CREATE TABLE`), because the override replaces the
+built-in schema validation. The shared stroppy-vm
+fixture only defines `tpcds_rest`, so Impala verification there used a
+`--sql-file` override mapping the built-in schema to `tpcds_rest`; the built-in
+`tpch_rest` path was not exercised on that VM.
+
+When the driver is `trino` or `impala`, `tpch/tx` expects the tables to already
+exist. It does not run `drop_schema`, `load_data`, `create_indexes`, or `analyze`;
+Impala runs `create_schema` and `refresh_schema` to register or refresh the
+external Iceberg tables. On Impala in legacy mode, use
+`--steps create_schema,refresh_schema,workload` to register tables, or
+`--steps refresh_schema,workload` to refresh existing snapshot-aware
+registrations. Trino tables live in the Iceberg catalog, so Trino declares no
+schema step and needs no setup steps. Named query-only modes include setup
+automatically; selecting their nodes by hand uses mode-prefixed names such as
+`power-query-only/prepare_streams` and
+`power-query-only/run_1/power_queries`. On Impala, also include the unprefixed
+`create_schema,refresh_schema` steps when selecting nodes by hand so external
+Iceberg tables are registered or refreshed.
+
+Query-only engines support `--mode power-query-only` and
+`--mode throughput-query-only`, plus legacy query runs and generated streams.
+The named query-only modes require an explicit `--query-seed` because no load or
+analyze step supplies one; legacy query runs without stream flags use pinned
+§2.4 substitutions, while generated streams use the default or explicit seed.
+Query parameters are rendered as literal SQL
+for both engines (Impala rejects bound parameters). RF1/RF2 refresh functions
+and the `power`, `throughput`, and `full` modes are rejected on Trino and
+Impala: those engines lack managed transactions, and `tpch/tx` does not load or
+mutate Iceberg tables. `qualification` is also rejected because it compares
+PostgreSQL SF=1 answers and these engines do not run that load/validation path.
+This is a documented limitation; use the query-only modes until Iceberg refresh
+support is implemented. `tpch/s3` reset uses the shared TPC-DS table-reset
+procedure; if a reset is interrupted after moving a table to its unique
+`__stroppy_reset_<table>_<token>` registration, retry with the current binary so
+recovery reconciles it before downgrading or removing S3 data. Do not run resets
+or recovery for the same table concurrently: a second reset can restore the
+temporary registration to the public name or reset the replacement created by the
+first, so concurrent operations can fail without purging captured files or remove
+a replacement registration. Reset requires REST catalog table listing and rename
+operations in addition to load and drop; catalogs or credentials that cannot list
+or rename tables fail before moving the table. Reset refuses an existing table
+whose schema does not match the workload, preflights all target tables, moves
+every existing target aside before dropping any, and verifies temporary
+registrations are listed; a rename refusal aborts without purging earlier
+tables. If rollback cannot restore a table after an inconclusive drop probe,
+check whether its temporary or public registration survived: use rename/retry
+recovery when the temporary registration exists, and re-register the metadata
+from the error only when it is absent and the public table has not been restored.
+Use a dedicated namespace per workload.
+
 ## Setup and execution
 
-Setup runs these gatable steps in order:
+For load-capable drivers, setup runs these gatable steps in order:
 
 1. `drop_schema`
 2. `create_schema` (or `create_schema_column` for YDB column storage)
 3. `set_unlogged` when requested on PostgreSQL
 4. `load_data`, which streams `region`, `nation`, `part`, `supplier`,
    `partsupp`, `customer`, `orders`, and `lineitem` through
-   `Bench.InsertTpch` and `driver.InsertRequest`
+   `Bench.Insert` and `driver.InsertRequest`
 5. `create_indexes`
 6. `set_logged` when unlogged loading was enabled
 7. `analyze`
@@ -71,8 +181,9 @@ Setup runs these gatable steps in order:
 
 Each `workload` iteration executes q1–q22 in order with the TPC-H §2.4
 parameter values, drains each result set, and records per-query duration,
-run, and error metrics. Picodata and YDB date bounds are computed in Go for
-SQL dialects without the required interval expressions.
+run, and error metrics. Picodata, YDB, Trino and Impala date bounds are
+precomputed in Go; Trino and Impala queries render those bounds and other
+parameters as literal SQL.
 
 ## Picodata query limits
 
@@ -118,9 +229,9 @@ per-query RNG and the specification's performance substitution domains. Stream I
 effective seed, query order, and parameters are included in the `tpch.streams`
 report. A pinned QGEN 2.17.3 oracle regression covers all 22 parameter sets.
 Generated streams support PostgreSQL (including `--sql-dialect gp`), CockroachDB,
-YugabyteDB, MySQL, TiDB, YDB, and Picodata. Noop lacks retained-session support
-and rejects generated streams before setup; its existing qualification path is
-unchanged.
+YugabyteDB, MySQL, TiDB, YDB, Picodata, Trino, and Impala. Noop lacks
+retained-session support and rejects generated streams before setup; its
+existing qualification path is unchanged.
 
 Explicit `--streams`, `--query-stream`, or `--query-seed` selects generated mode.
 Its run defaults are S VUs and S total iterations; conflicting values or
@@ -151,6 +262,11 @@ The explicit graph modes are:
 - `throughput`: S query sessions and one refresh session executing S serial RF1/RF2 pairs, joined together.
 - `throughput-query-only`: diagnostic query streams without refreshes.
 - `full`: fresh load followed by two power/throughput runs on the evolving database.
+
+On Trino and Impala only `power-query-only` and `throughput-query-only` are
+available; `qualification` is rejected because it requires the PostgreSQL SF=1
+answer-validation path, and `power`, `throughput`, and `full` are rejected
+because those engines cannot run RF1/RF2.
 
 ```bash
 # Complete two-run schedule; SF=1 defaults to two throughput streams.
@@ -250,9 +366,9 @@ RF mode supports retained-session drivers used by generated streams: PostgreSQL
 (including the GP dialect), CockroachDB, YugabyteDB, MySQL, TiDB, and YDB run
 refresh writes in transactions. Picodata uses retained sessions but executes RF1/RF2
 non-atomically because its server does not roll back writes; see the named modes
-note above. Noop is rejected. `--pg-unlogged` applies only to PostgreSQL; RF mode
-rejects it on PostgreSQL, GP dialect selection rejects it, durable load recovery
-rejects it, and other drivers ignore it. SQL overrides must
+note above. Noop, Trino, and Impala are rejected. `--pg-unlogged` applies only to
+PostgreSQL; RF mode rejects it on PostgreSQL, GP dialect selection rejects it,
+durable load recovery rejects it, and other drivers ignore it. SQL overrides must
 preserve the canonical writable `orders`/`lineitem` schema and all 22 query bodies.
 Run qualification validation separately on an unmodified database, not after RFs.
 

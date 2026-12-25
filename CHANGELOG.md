@@ -12,6 +12,9 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 
 ### Added
 
+- `tpch/s3` loads all eight TPC-H tables as Iceberg v2 tables on S3 with the same catalog and S3 flags as `tpcds/s3`. ([#326](https://github.com/stroppy-io/stroppy/pull/326))
+- TPC-H query-only modes run on Trino and Impala over Iceberg tables, with engine-specific query assets; RF1/RF2 refresh functions and `full` mode remain unavailable on those engines. ([#326](https://github.com/stroppy-io/stroppy/pull/326))
+- The `trino` driver supports retained query sessions for TPC-H query streams and marks dead connections invalidated so streams reopen them. ([#326](https://github.com/stroppy-io/stroppy/pull/326))
 - TPC-DS generated query streams and read-only `--query-benchmark` now run on YDB, rendering YQL for YDB cross joins, date-string comparisons, builtins, and CTE column aliases. Full `--benchmark=true` maintenance on YDB remains unavailable. ([#329](https://github.com/stroppy-io/stroppy/pull/329))
 - TPC-H generated streams, power/throughput modes, and RF1/RF2 refresh functions now run on YDB and Picodata with retained sessions; YDB refresh writes use serializable transactions, while Picodata reports `non_atomic_refresh`/`non_atomic` because its server accepts `BEGIN`/`COMMIT` but does not roll back writes. ([#327](https://github.com/stroppy-io/stroppy/pull/327))
 - YDB and Picodata drivers now provide dedicated retained sessions for query streams and refresh workers. ([#327](https://github.com/stroppy-io/stroppy/pull/327))
@@ -19,6 +22,12 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 
 ### Fixed
 
+- Retried and reset `tpcds/s3` and `tpch/s3` loads delete only failed-attempt or pre-reset files, and reset drops only the verified old table instance under a unique temporary registration, so a pending drop cannot remove a successor's distinct registration; concurrent resets remain unsupported. ([#326](https://github.com/stroppy-io/stroppy/pull/326))
+- `tpcds/s3` and `tpch/s3` reset refuses existing tables whose schema does not match the workload, validates all targets, and moves every existing target aside before dropping any, so a rename refusal aborts without purging earlier tables. ([#326](https://github.com/stroppy-io/stroppy/pull/326))
+- `tpcds/s3` and `tpch/s3` reset recovers temporary registrations from interrupted runs, including older unsuffixed names, and requires catalog table listing and rename operations before moving a table. ([#326](https://github.com/stroppy-io/stroppy/pull/326))
+- `tpcds/s3` and `tpch/s3` preserve the provisioned table identity and snapshot across steps, and verification reopens tables without provisioning replacements. ([#326](https://github.com/stroppy-io/stroppy/pull/326))
+- Trino and Impala execute literal-rendered SQL without rescanning it for bind parameters, so queries containing comments or quoted colons such as `/* :USD */` run unchanged. ([#326](https://github.com/stroppy-io/stroppy/pull/326))
+- Built-in Impala TPC-H setup refuses existing external table registrations that point to a different catalog or table identifier; `--sql-file` overrides skip that fixed identifier check. ([#326](https://github.com/stroppy-io/stroppy/pull/326))
 - TPC-H named modes and generated streams apply `--pico-motion-row-max` and `--pico-vdbe-opcode-max` options to measured Picodata queries, matching legacy query runs. ([#327](https://github.com/stroppy-io/stroppy/pull/327))
 - Retained-session connection validation no longer deadlocks when a YDB or MySQL session loses its connection during an active transaction or result set. ([#327](https://github.com/stroppy-io/stroppy/pull/327))
 - MySQL and TiDB retained sessions report an open result cursor as busy instead of invalidating a healthy connection. ([#327](https://github.com/stroppy-io/stroppy/pull/327))

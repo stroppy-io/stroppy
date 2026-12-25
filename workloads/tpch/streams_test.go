@@ -181,12 +181,31 @@ func TestStreamDriversRequireRetainedSessions(t *testing.T) {
 	for _, driver := range []bench.DriverTypeName{
 		bench.DriverPostgres, bench.DriverCRDB, bench.DriverYugabyte,
 		bench.DriverMySQL, bench.DriverTiDB, bench.DriverPicodata, bench.DriverYDB, bench.DriverNoop,
+		bench.DriverTrino, bench.DriverImpala,
 	} {
 		_, resolveErr := catalog.Resolve("tpch/tx",
 			bench.ParamInputs{CLI: map[string]string{"streams": "2"}},
 			map[string]bench.DriverConfig{"": {Kind: driver}})
 		if (resolveErr == nil) != streamDriverSupported(driver) {
 			t.Errorf("driver %s: unexpected stream support: %v", driver, resolveErr)
+		}
+	}
+}
+
+func TestRefreshDriversExcludeQueryOnlyEngines(t *testing.T) {
+	for _, driver := range []bench.DriverTypeName{
+		bench.DriverPostgres, bench.DriverCRDB, bench.DriverYugabyte,
+		bench.DriverMySQL, bench.DriverTiDB, bench.DriverYDB, bench.DriverPicodata,
+		bench.DriverRecording,
+	} {
+		if !refreshDriverSupported(driver) {
+			t.Errorf("driver %s should support refresh functions", driver)
+		}
+	}
+
+	for _, driver := range []bench.DriverTypeName{bench.DriverTrino, bench.DriverImpala} {
+		if refreshDriverSupported(driver) {
+			t.Errorf("driver %s should not support refresh functions", driver)
 		}
 	}
 }

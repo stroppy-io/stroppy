@@ -29,19 +29,21 @@ func TestYDBRowPartitionFloorDoesNotChangeColumnLayout(t *testing.T) {
 }
 
 func TestEmbeddedAssetContract(t *testing.T) {
-	dialects := []string{"pg.sql", "crdb.sql", "mysql.sql", "pico.sql", "ydb.sql"}
+	dialects := []string{"pg.sql", "crdb.sql", "mysql.sql", "pico.sql", "ydb.sql", "trino.sql", "impala.sql"}
 	workloadtest.Files(
 		t,
 		files,
-		append([]string{"README.md", "answers_sf1.json", "distributions.json"}, dialects...)...,
+		append([]string{"README.md", "answers_sf1.json", "distributions.json", "schema.impala.sql"}, dialects...)...,
 	)
 
 	sections := map[string][]string{
-		"pg.sql":    {"drop_schema", "create_schema", "set_unlogged", "create_indexes", "set_logged", "analyze"},
-		"crdb.sql":  {"drop_schema", "create_schema", "set_unlogged", "create_indexes", "set_logged", "analyze"},
-		"mysql.sql": {"drop_schema", "create_schema", "create_indexes", "analyze"},
-		"pico.sql":  {"drop_schema", "create_schema", "create_indexes"},
-		"ydb.sql":   {"drop_schema", "create_schema", "create_schema_column", "create_indexes"},
+		"pg.sql":     {"drop_schema", "create_schema", "set_unlogged", "create_indexes", "set_logged", "analyze"},
+		"crdb.sql":   {"drop_schema", "create_schema", "set_unlogged", "create_indexes", "set_logged", "analyze"},
+		"mysql.sql":  {"drop_schema", "create_schema", "create_indexes", "analyze"},
+		"pico.sql":   {"drop_schema", "create_schema", "create_indexes"},
+		"ydb.sql":    {"drop_schema", "create_schema", "create_schema_column", "create_indexes"},
+		"trino.sql":  nil,
+		"impala.sql": nil,
 	}
 	queries := make([]workloadtest.Query, 0, len(queryNames))
 
@@ -58,4 +60,6 @@ func TestEmbeddedAssetContract(t *testing.T) {
 	// The MPP dialect supplies only the schema; its queries are pg.sql's.
 	workloadtest.Files(t, files, "schema.gp.sql")
 	workloadtest.SQL(t, files, "schema.gp.sql", []string{"drop_schema", "create_schema", "analyze"}, nil)
+
+	workloadtest.SQL(t, files, "schema.impala.sql", []string{"drop_schema", "create_schema"}, nil)
 }

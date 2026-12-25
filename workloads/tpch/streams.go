@@ -74,43 +74,56 @@ func (w *workload) streamAction() bench.Action {
 				return fmt.Errorf("open TPC-H stream session: %w", err)
 			}
 
-			name := queryNames[number-1]
-			body, _ := w.queryBody(name)
-
-			b.Progress(ctx, bench.ProgressUpdate{Activity: name, Unit: "queries", Current: float64(index), Total: &total})
-
-			start := time.Now()
-			if stream.started.IsZero() {
-				stream.started = start
+			if err := w.runStreamQuery(ctx, b, session, stream, queryNames[number-1], index, total); err != nil {
+				return err
 			}
-
-			_, err = session.RawRows(ctx, body, stream.Parameters[name])
-			stream.finished = time.Now()
-			elapsed := stream.finished.Sub(start).Seconds() * 1000
-
-			b.Progress(ctx, bench.ProgressUpdate{Activity: name, Unit: "queries", Current: float64(index + 1), Total: &total})
-			w.recordAttempt(ctx, name, elapsed, err != nil)
-
-			stream.Attempted++
-			if err != nil {
-				stream.Errors++
-
-				if failure := w.streamQueryError(ctx, b, session, name, err); failure != nil {
-					return failure
-				}
-
-				continue
-			}
-
-			stream.Succeeded++
-			b.Log.Info("query completed", "query", name, "stream", stream.ID,
-				"seed", stream.Seed, "milliseconds", elapsed)
 		}
 
 		stream.Complete = stream.Attempted == len(queryNames)
 
 		return nil
 	}
+}
+
+func (w *workload) runStreamQuery(
+	ctx context.Context, b *bench.Bench, session *bench.Session, stream *queryStream,
+	name string, index int, total float64,
+) error {
+	body, _ := w.queryBody(name)
+
+	b.Progress(ctx, bench.ProgressUpdate{Activity: name, Unit: "queries", Current: float64(index), Total: &total})
+
+	start := time.Now()
+	if stream.started.IsZero() {
+		stream.started = start
+	}
+
+	body, args, renderErr := w.queryArgs(body, stream.Parameters[name])
+	if renderErr != nil {
+		return renderErr
+	}
+
+	queryCtx := w.queryContext(ctx)
+
+	_, err := session.RawRows(queryCtx, body, args)
+	stream.finished = time.Now()
+	elapsed := stream.finished.Sub(start).Seconds() * 1000
+
+	b.Progress(ctx, bench.ProgressUpdate{Activity: name, Unit: "queries", Current: float64(index + 1), Total: &total})
+	w.recordAttempt(ctx, name, elapsed, err != nil)
+
+	stream.Attempted++
+	if err != nil {
+		stream.Errors++
+
+		return w.streamQueryError(ctx, b, session, name, err)
+	}
+
+	stream.Succeeded++
+	b.Log.Info("query completed", "query", name, "stream", stream.ID,
+		"seed", stream.Seed, "milliseconds", elapsed)
+
+	return nil
 }
 
 func (w *workload) streamQueryError(

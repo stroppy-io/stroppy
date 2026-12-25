@@ -118,6 +118,11 @@ func trimStatement(sqlStr string) string {
 func (d *Driver) RunQuery(
 	ctx context.Context, sqlStr string, args map[string]any,
 ) (*driver.QueryResult, error) {
+	if driver.LiteralSQL(ctx) {
+		return sqldriver.RunQueryLiteral(ctx, d.db, sqldriver.NewRows, dialect{}, d.lg,
+			trimStatement(sqlStr), d.timeout)
+	}
+
 	return sqldriver.RunQuery(ctx, d.db, sqldriver.NewRows, dialect{}, d.lg, trimStatement(sqlStr), args, d.timeout)
 }
 

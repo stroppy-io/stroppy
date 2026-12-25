@@ -2,8 +2,8 @@
 
 The registered `tpcds` workload loads all 24 TPC-DS tables and runs the
 99-query suite (103 SQL statements because queries 14, 23, 24, and 39 have two
-parts). Canonical dsdgen rows stream through the `pkg/datagen/tpcdsgen` batch
-adapter and `Bench.InsertTpcds`.
+parts). Canonical dsdgen rows stream through the `workloads/tpcds/tpcdsgen`
+batch adapter and `Bench.Insert`.
 
 ## Run it
 
@@ -398,13 +398,35 @@ Run `test/impala_conf/prepare.sh` first: it extracts the `hadoop-aws` and AWS
 SDK v2 jars the Hive metastore image does not ship.
 
 `--file-rows` controls rows per Parquet file (default 65536); `--load-retries`
-retries a table from a fresh source after a transient S3 error. A reset purges
-only the table's data prefix and validates the catalog, warehouse, namespace,
-and endpoint first. It deletes that prefix only when the catalog still owns the
-table; if the catalog has no table there, a non-empty prefix is refused so a
-shared warehouse is never purged. If a reset drops the catalog table but its
-purge then fails, remove the remaining prefix with an S3 client before retrying:
-the next run cannot prove that the prefix belongs to it. Selecting `load_data`
+retries a table from a fresh source after a transient S3 insert error when reset
+is enabled; append loads with `--reset=false` do not retry. `--reset`
+defaults to true: for an existing matching dataset, reset drops catalog
+registrations and purges captured files before loading replacements;
+`--reset=false` reuses existing tables and may append duplicate data. A reset
+captures the table's data prefix and validates the catalog, warehouse, namespace,
+and endpoint first, then moves the catalog table aside before dropping it and
+purging only the captured files. If the catalog has no table there, a non-empty
+prefix is refused so a shared warehouse is never purged. A reset interrupted
+after moving the table leaves a unique `__stroppy_reset_<table>_<token>`
+registration; retry with the current binary so recovery lists the namespace and
+reconciles that temporary name before downgrading or removing S3 data. Do not
+run resets or recovery for the same table concurrently: a second reset can
+restore the temporary registration to the public name or reset the replacement
+created by the first, so concurrent operations can fail without purging captured
+files or remove a replacement registration; stop it and retry. Reset requires
+REST catalog table listing and rename operations in addition to load and drop;
+catalogs or credentials that cannot list or rename tables now fail before moving
+the table. Reset refuses an existing table whose schema does not match the
+workload, preflights all target tables, moves every existing target aside before
+dropping any, and verifies temporary registrations are listed; a rename refusal
+aborts without purging earlier tables. Use a dedicated namespace per workload.
+If a reset drops the catalog table but its purge then fails, remove the remaining
+prefix with an S3 client before retrying: the next run cannot prove that the
+prefix belongs to it. If rollback cannot restore a table after an inconclusive
+drop probe, check whether its temporary or public registration survived: use
+rename/retry recovery when the temporary registration exists, and re-register the
+metadata from the error only when it is absent and the public table has not been
+restored. Selecting `load_data`
 without `create_tables` requires an explicit `--reset=false` to append to the
 existing tables; otherwise the run is refused rather than silently duplicating
 the generated set. A failed insert or append clears just that attempt's upload;

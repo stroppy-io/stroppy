@@ -15,6 +15,9 @@ import (
 var errBenchmarkMode = errors.New("TPC-H mode requires complete query streams, " +
 	"writable retained sessions and a valid refresh range")
 
+var errQueryOnlyMode = errors.New("TPC-H query-only engines support legacy query runs " +
+	"and power-query-only/throughput-query-only modes only")
+
 const benchmarkScope = "Unaudited execution and formula result; " +
 	"not a certified TPC-H disclosure or price/performance result."
 
@@ -116,35 +119,45 @@ func (w *workload) declareModes(d *bench.Def, dialect *mpp.Selection, options mo
 	g := d.Execution.Graph("tpch")
 
 	var setup []bench.NodeRef
-	for _, name := range []string{"drop_schema", "create_schema"} {
-		setup = append(setup, g.Node(name, dialect.Step(sqlSection{w, name}.Run)))
-	}
-
-	setup = append(setup, g.Node("load_data", dialect.Step(w.load)))
-	for _, name := range []string{"create_indexes", "analyze"} {
-		action := sqlSection{w, name}.Run
-		if name == "analyze" {
-			action = func(ctx context.Context, b *bench.Bench) error {
-				if err := (sqlSection{w, "analyze"}).Run(ctx, b); err != nil {
-					return err
-				}
-
-				w.modeLoadCompleted = time.Now()
-
-				return nil
-			}
+	if queryOnlyDriver(w.driverType) {
+		setup = w.queryOnlySetup(g, dialect)
+	} else {
+		for _, name := range []string{"drop_schema", "create_schema"} {
+			setup = append(setup, g.Node(name, dialect.Step(sqlSection{w, name}.Run)))
 		}
 
-		setup = append(setup, g.Node(name, dialect.Step(action)))
+		setup = append(setup, g.Node("load_data", dialect.Step(w.load)))
+		for _, name := range []string{"create_indexes", "analyze"} {
+			action := sqlSection{w, name}.Run
+			if name == "analyze" {
+				action = func(ctx context.Context, b *bench.Bench) error {
+					if err := (sqlSection{w, "analyze"}).Run(ctx, b); err != nil {
+						return err
+					}
+
+					w.modeLoadCompleted = time.Now()
+
+					return nil
+				}
+			}
+
+			setup = append(setup, g.Node(name, dialect.Step(action)))
+		}
+
+		for index := 1; index < len(setup); index++ {
+			setup[index].After(setup[index-1])
+		}
 	}
 
-	for index := 1; index < len(setup); index++ {
-		setup[index].After(setup[index-1])
-	}
+	if !queryOnlyDriver(w.driverType) {
+		qualify := g.Node("validate_answers", dialect.Step(w.validate))
+		if len(setup) > 0 {
+			qualify.After(setup[len(setup)-1])
+		}
 
-	qualify := g.Node("validate_answers", dialect.Step(w.validate)).After(setup[len(setup)-1])
-	g.Mode("qualification", "Qualification on unmodified data; no performance score",
-		append(slices.Clone(setup), qualify)...)
+		g.Mode("qualification", "Qualification on unmodified data; no performance score",
+			append(slices.Clone(setup), qualify)...)
+	}
 
 	w.declarePerformanceModes(d, g, dialect, options, setup)
 
@@ -261,7 +274,29 @@ func validateFullSelection(d *bench.Def) error {
 	return nil
 }
 
+func (w *workload) validateQueryOnlyMode(options modeOptions) error {
+	if !queryOnlyDriver(w.driverType) {
+		return nil
+	}
+
+	switch options.name {
+	case "power-query-only", "throughput-query-only":
+	default:
+		return fmt.Errorf("%w: %s", errQueryOnlyMode, options.name)
+	}
+
+	if !options.seedExplicit {
+		return inputModeError("existing data needs an explicit query-seed")
+	}
+
+	return nil
+}
+
 func (w *workload) validateMode(d *bench.Def, options modeOptions) error {
+	if err := w.validateQueryOnlyMode(options); err != nil {
+		return err
+	}
+
 	if options.name == "qualification" {
 		return nil
 	}
@@ -275,11 +310,7 @@ func (w *workload) validateMode(d *bench.Def, options modeOptions) error {
 	}
 
 	if options.name == "full" {
-		if minimumStreams(w.scaleFactor) == 0 || options.streams < minimumStreams(w.scaleFactor) || options.seedExplicit {
-			return inputModeError("full mode needs an eligible scale, minimum streams, fresh load and load-derived seed")
-		}
-
-		if err := validateFullSelection(d); err != nil {
+		if err := validateFullMode(d, options, w.scaleFactor); err != nil {
 			return err
 		}
 	}
@@ -297,6 +328,18 @@ func (w *workload) validateMode(d *bench.Def, options modeOptions) error {
 		return err
 	}
 
+	return w.validateQueryBodies()
+}
+
+func validateFullMode(d *bench.Def, options modeOptions, scaleFactor float64) error {
+	if minimumStreams(scaleFactor) == 0 || options.streams < minimumStreams(scaleFactor) || options.seedExplicit {
+		return inputModeError("full mode needs an eligible scale, minimum streams, fresh load and load-derived seed")
+	}
+
+	return validateFullSelection(d)
+}
+
+func (w *workload) validateQueryBodies() error {
 	for _, name := range queryNames {
 		if _, ok := w.sql.Lookup(name, "body"); !ok {
 			return fmt.Errorf("%w: missing %s", errStreamQuery, name)

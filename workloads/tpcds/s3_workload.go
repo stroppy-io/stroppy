@@ -8,22 +8,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
-	"net"
 	"net/http"
-	"net/url"
-	"regexp"
-	"strings"
 	"time"
 
 	"github.com/apache/iceberg-go"
 	"github.com/apache/iceberg-go/catalog"
 	"github.com/apache/iceberg-go/catalog/rest"
-	iceio "github.com/apache/iceberg-go/io"
 	"github.com/apache/iceberg-go/table"
 
 	"github.com/stroppy-io/stroppy/v6/pkg/bench"
 	"github.com/stroppy-io/stroppy/v6/pkg/driver/s3"
+	"github.com/stroppy-io/stroppy/v6/pkg/gen"
+	"github.com/stroppy-io/stroppy/v6/pkg/icebergs3"
 	"github.com/stroppy-io/stroppy/v6/workloads/tpcds/tpcdsgen"
 )
 
@@ -34,9 +30,12 @@ import (
 var (
 	S3 = bench.Test{Name: "tpcds/s3", Define: defineS3, Source: publication("S3")}
 
-	errS3Schema        = errors.New("tpcds/s3: invalid schema asset")
-	errS3Configuration = errors.New("tpcds/s3: invalid configuration")
+	errS3Schema        = icebergs3.ErrSchema
+	errS3Configuration = icebergs3.ErrConfiguration
 )
+
+// attemptCleanupTimeout bounds detached maintenance cleanup after cancellation.
+const attemptCleanupTimeout = 30 * time.Second
 
 type s3Workload struct {
 	catalogURI             string
@@ -55,16 +54,12 @@ type s3Workload struct {
 	fileRows    int
 	loadRetries int
 	reset       bool
+	provisioned bool
+	identities  map[string]icebergs3.TableIdentity
 
 	catalog *rest.Catalog
-	tables  []s3TableEntry
+	tables  []icebergs3.Table
 	report  s3LoadReport
-}
-
-type s3TableEntry struct {
-	schema  s3TableSchema
-	iceberg *iceberg.Schema
-	tbl     *table.Table
 }
 
 // s3LoadReport is the dataset identity consumed by query benchmarks and
@@ -95,14 +90,8 @@ type s3TableStat struct {
 
 func init() { bench.Register(S3) }
 
-func defineS3(d *bench.Def) (err error) {
+func defineS3(d *bench.Def) error {
 	w := &s3Workload{}
-
-	// Close the workload-owned catalog even when step filters exclude the
-	// close_catalog step; a filtered run still opens it for load or verify.
-	defer func() {
-		err = errors.Join(err, w.closeCatalog(context.Background(), nil))
-	}()
 
 	w.catalogURI, _ = d.Param.String("catalog-uri", "http://localhost:8181", "Iceberg REST catalog URL.")
 	w.catalogWarehouse, _ = d.Param.String("catalog-warehouse", "",
@@ -122,7 +111,8 @@ func defineS3(d *bench.Def) (err error) {
 	w.fileRows, _ = d.Param.Int("file-rows", 65536,
 		"Rows per Parquet file; larger files reduce lakehouse scan overhead.", bench.Min(1))
 	w.loadRetries, _ = d.Param.Int("load-retries", 2,
-		"Retry a table load from a fresh source after a transient S3 error.", bench.Min(0), bench.Max(100))
+		"Retry a table load from a fresh source after a transient S3 insert error when reset is enabled.",
+		bench.Min(0), bench.Max(100))
 
 	var resetInfo bench.ParamInfo
 
@@ -143,17 +133,7 @@ func defineS3(d *bench.Def) (err error) {
 		w.reset = false
 	}
 
-	if err := validateS3LoadTargets(w.catalogURI, w.warehouse, w.namespace, w.endpoint); err != nil {
-		return err
-	}
-
-	if w.catalogOAuth2ServerURI != "" {
-		if err := validateHTTPURL(w.catalogOAuth2ServerURI, "catalog-oauth2-server-uri"); err != nil {
-			return err
-		}
-	}
-
-	if err := validateOAuthTransport(w.catalogURI, w.catalogOAuth2ServerURI, w.catalogCredential); err != nil {
+	if err := w.config().Validate(); err != nil {
 		return err
 	}
 
@@ -162,175 +142,52 @@ func defineS3(d *bench.Def) (err error) {
 	}
 
 	w.report = s3LoadReport{
-		CatalogURI: redactURL(w.catalogURI), Warehouse: redactURL(w.warehouse), Namespace: w.namespace,
-		ScaleFactor: w.scaleFactor, Workers: w.workers,
+		CatalogURI: icebergs3.RedactURL(w.catalogURI), Warehouse: icebergs3.RedactURL(w.warehouse),
+		Namespace: w.namespace, ScaleFactor: w.scaleFactor, Workers: w.workers,
 	}
 
 	d.Report.Contribute("tpcds.s3_load", 1, w.loadContribution)
 	d.Report.Render("tpcds.s3_load", renderS3Load)
 
 	d.Drivers.Declare("default", bench.DriverConfig{Kind: bench.DriverS3, URL: w.endpointOrS3()})
+
 	d.Execution.Step("create_tables", w.createTables)
 	d.Execution.Step("load_data", w.load)
 	d.Execution.Step("verify", w.verify)
+
 	d.Execution.Step("close_catalog", w.closeCatalog, bench.Always(30*time.Second))
 
 	return d.Execution.Err()
 }
 
-func (w *s3Workload) endpointOrS3() string {
-	if w.endpoint == "" {
-		return "s3://"
+func (w *s3Workload) config() *icebergs3.Config {
+	return &icebergs3.Config{
+		CatalogURI: w.catalogURI, CatalogWarehouse: w.catalogWarehouse,
+		CatalogCredential: w.catalogCredential, CatalogScope: w.catalogScope,
+		CatalogOAuth2ServerURI: w.catalogOAuth2ServerURI, TransportBase: w.transportBase,
+		Warehouse: w.warehouse, Namespace: w.namespace, Endpoint: w.endpoint, Region: w.region,
 	}
-
-	return w.endpoint
 }
 
-func (w *s3Workload) tableLocation(name string) string {
-	return strings.TrimRight(w.warehouse, "/") + "/" + w.namespace + "/" + name
-}
+func (w *s3Workload) endpointOrS3() string { return w.config().EndpointOrS3() }
 
-func (w *s3Workload) dataLocation(name string) string {
-	return w.tableLocation(name) + "/data"
-}
+func (w *s3Workload) dataLocation(name string) string { return w.config().DataLocation(name) }
 
-// attemptCleanupTimeout bounds the detached cleanup of an uncommitted upload,
-// where the parent context is already canceled.
-const attemptCleanupTimeout = 30 * time.Second
+func (w *s3Workload) properties() iceberg.Properties { return w.config().Properties() }
 
-// purgeAttempt removes only this attempt's uploaded files. The data directory
-// can hold committed files from earlier runs, so a failed
-// insert or append must not delete them.
-func purgeAttempt(ctx context.Context, props iceberg.Properties, paths []string) error {
-	if len(paths) == 0 {
+func (w *s3Workload) catalogWarehouseName() string { return w.config().CatalogWarehouseName() }
+
+func (w *s3Workload) connect(ctx context.Context) error {
+	if w.catalog != nil {
 		return nil
 	}
 
-	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), attemptCleanupTimeout)
-	defer cancel()
-
-	storage, err := iceio.LoadFS(cleanupCtx, props, paths[0])
+	cat, err := w.config().Connect(ctx)
 	if err != nil {
 		return err
 	}
 
-	if closer, ok := storage.(io.Closer); ok {
-		defer closer.Close()
-	}
-
-	var cleanupErr error
-
-	for _, path := range paths {
-		if err := storage.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("remove %s: %w", path, err))
-		}
-	}
-
-	return cleanupErr
-}
-
-// prefixEmpty reports whether the location holds no objects. A reset may reuse
-// an empty prefix without catalog ownership, but must not delete files another
-// catalog sharing the warehouse may own.
-func prefixEmpty(ctx context.Context, props iceberg.Properties, location string) (bool, error) {
-	storage, err := iceio.LoadFS(ctx, props, location)
-	if err != nil {
-		return false, err
-	}
-
-	if closer, ok := storage.(io.Closer); ok {
-		defer closer.Close()
-	}
-
-	listable, ok := storage.(iceio.ListableIO)
-	if !ok {
-		return false, fmt.Errorf("%w: storage cannot list %s", errS3Configuration, location)
-	}
-
-	empty := true
-
-	err = listable.WalkDir(location, func(_ string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			if errors.Is(walkErr, fs.ErrNotExist) {
-				return fs.SkipAll
-			}
-
-			return walkErr
-		}
-
-		if !entry.IsDir() {
-			empty = false
-
-			return fs.SkipAll
-		}
-
-		return nil
-	})
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return false, err
-	}
-
-	return empty, nil
-}
-
-// purgeDataPrefix removes Parquet files left by an earlier load. Regenerated
-// data must never mix with stale files because Impala scans this directory.
-func purgeDataPrefix(ctx context.Context, props iceberg.Properties, location string) error {
-	storage, err := iceio.LoadFS(ctx, props, location)
-	if err != nil {
-		return err
-	}
-
-	if closer, ok := storage.(io.Closer); ok {
-		defer closer.Close()
-	}
-
-	if remover, ok := storage.(iceio.RemoveAllIO); ok {
-		if err := remover.RemoveAll(location); err != nil {
-			return fmt.Errorf("remove %s: %w", location, err)
-		}
-
-		return nil
-	}
-
-	listable, ok := storage.(iceio.ListableIO)
-	if !ok {
-		return fmt.Errorf("%w: storage cannot list %s", errS3Configuration, location)
-	}
-
-	var paths []string
-
-	err = listable.WalkDir(location, func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			if errors.Is(walkErr, fs.ErrNotExist) {
-				return fs.SkipDir
-			}
-
-			return walkErr
-		}
-
-		if !entry.IsDir() {
-			paths = append(paths, path)
-		}
-
-		return nil
-	})
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("walk %s: %w", location, err)
-	}
-
-	if len(paths) == 0 {
-		return nil
-	}
-
-	bulk, ok := storage.(iceio.BulkRemovableIO)
-	if !ok {
-		return fmt.Errorf("%w: storage cannot delete files in %s", errS3Configuration, location)
-	}
-
-	if _, err := bulk.DeleteFiles(ctx, paths); err != nil {
-		return fmt.Errorf("delete %s: %w", location, err)
-	}
+	w.catalog = cat
 
 	return nil
 }
@@ -369,340 +226,13 @@ func shortHash(hash string) string {
 	return hash
 }
 
-var namespaceRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
+func (w *s3Workload) createTables(ctx context.Context, b *bench.Bench) (err error) {
+	defer func() {
+		err = errors.Join(err, w.closeCatalog(context.Background(), b))
+	}()
 
-func validateS3LoadTargets(catalogURI, warehouse, namespace, endpoint string) error {
-	if err := validateHTTPURL(catalogURI, "catalog-uri"); err != nil {
+	if err := w.ensureTables(ctx, w.reset); err != nil {
 		return err
-	}
-
-	parsed, err := url.Parse(warehouse)
-	if err != nil || (parsed.Scheme != "s3" && parsed.Scheme != "s3a") || parsed.Host == "" ||
-		parsed.ForceQuery || parsed.RawQuery != "" || parsed.Fragment != "" ||
-		parsed.User != nil || strings.ContainsAny(warehouse, "?#") {
-		return fmt.Errorf("%w: warehouse must be s3:// or s3a://bucket/prefix", errS3Configuration)
-	}
-
-	if namespace == "" || !namespaceRE.MatchString(namespace) {
-		return fmt.Errorf("%w: namespace must be a simple identifier", errS3Configuration)
-	}
-
-	if endpoint != "" {
-		if err := validateHTTPURL(endpoint, "s3-endpoint"); err != nil {
-			return err
-		}
-	}
-
-	return nil
-}
-
-func validateHTTPURL(raw, name string) error {
-	parsed, err := url.Parse(raw)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		return fmt.Errorf("%w: %s must be an HTTP or HTTPS URL", errS3Configuration, name)
-	}
-
-	return nil
-}
-
-func validateOAuthTransport(catalogURI, authURI, credential string) error {
-	if credential == "" {
-		return nil
-	}
-
-	if err := requireSecureOAuthURL(catalogURI, "catalog-uri"); err != nil {
-		return err
-	}
-
-	if authURI != "" {
-		if err := requireSecureOAuthURL(authURI, "catalog-oauth2-server-uri"); err != nil {
-			return err
-		}
-	}
-
-	return nil
-}
-
-func requireSecureOAuthURL(raw, name string) error {
-	parsed, err := url.Parse(raw)
-	if err != nil {
-		return fmt.Errorf("%w: %s must be an HTTP or HTTPS URL", errS3Configuration, name)
-	}
-
-	if parsed.Scheme == "https" || isLoopbackHost(parsed.Hostname()) {
-		return nil
-	}
-
-	return fmt.Errorf("%w: %s must use https when catalog-credential is set "+
-		"(plain http is allowed only for loopback hosts)", errS3Configuration, name)
-}
-
-func isLoopbackHost(host string) bool {
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-
-	ip := net.ParseIP(host)
-
-	return ip != nil && ip.IsLoopback()
-}
-
-// oauthOriginTransport keeps bearer tokens and configured header.* defaults
-// from following redirects or discovered endpoints to another origin.
-type oauthOriginTransport struct {
-	base          http.RoundTripper
-	catalogOrigin string
-	authOrigin    string
-	authPath      string
-}
-
-func newOAuthOriginTransportWithBase(
-	base http.RoundTripper, catalogURI, authURI string,
-) (http.RoundTripper, error) {
-	catalogOrigin, err := urlOrigin(catalogURI)
-	if err != nil {
-		return nil, err
-	}
-
-	authOrigin, authPath := catalogOrigin, ""
-
-	if authURI != "" {
-		parsed, err := url.Parse(authURI)
-		if err != nil {
-			return nil, err
-		}
-
-		authOrigin, err = urlOrigin(authURI)
-		if err != nil {
-			return nil, err
-		}
-
-		authPath = parsed.Path
-	}
-
-	return &oauthOriginTransport{
-		base: base, catalogOrigin: catalogOrigin, authOrigin: authOrigin, authPath: authPath,
-	}, nil
-}
-
-func (t *oauthOriginTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.URL.Scheme != "https" && !isLoopbackHost(req.URL.Hostname()) {
-		return nil, fmt.Errorf("%w: refusing OAuth request to non-HTTPS host %s",
-			errS3Configuration, req.URL.Host)
-	}
-
-	origin, err := urlOrigin(req.URL.String())
-	if err != nil {
-		return nil, err
-	}
-
-	if !t.allows(req, origin) {
-		return nil, fmt.Errorf("%w: refusing OAuth request to unexpected origin %s",
-			errS3Configuration, origin)
-	}
-
-	resp, err := t.base.RoundTrip(req)
-	if err != nil {
-		return nil, err
-	}
-
-	if err := rejectCrossOriginRedirect(req, resp); err != nil {
-		resp.Body.Close()
-
-		return nil, err
-	}
-
-	return resp, nil
-}
-
-func (t *oauthOriginTransport) allows(req *http.Request, origin string) bool {
-	if t.authOrigin == t.catalogOrigin {
-		return origin == t.catalogOrigin
-	}
-
-	if isOAuthTokenRequest(req) {
-		return origin == t.authOrigin && sameOAuthPath(req.URL.Path, t.authPath)
-	}
-
-	return origin == t.catalogOrigin
-}
-
-func isOAuthTokenRequest(req *http.Request) bool {
-	if req.Method != http.MethodPost {
-		return false
-	}
-
-	return strings.HasPrefix(strings.ToLower(req.Header.Get("Content-Type")), "application/x-www-form-urlencoded")
-}
-
-func sameOAuthPath(path, expected string) bool {
-	return strings.TrimSuffix(path, "/") == strings.TrimSuffix(expected, "/")
-}
-
-func rejectCrossOriginRedirect(req *http.Request, resp *http.Response) error {
-	if resp.StatusCode < http.StatusMultipleChoices || resp.StatusCode >= http.StatusBadRequest {
-		return nil
-	}
-
-	location := resp.Header.Get("Location")
-	if location == "" {
-		return nil
-	}
-
-	target, err := req.URL.Parse(location)
-	if err != nil {
-		return fmt.Errorf("%w: invalid OAuth redirect location %q: %w", errS3Configuration, location, err)
-	}
-
-	targetOrigin, err := urlOrigin(target.String())
-	if err != nil {
-		return err
-	}
-
-	sourceOrigin, err := urlOrigin(req.URL.String())
-	if err != nil {
-		return err
-	}
-
-	if targetOrigin != sourceOrigin {
-		return fmt.Errorf("%w: refusing cross-origin OAuth redirect from %s to %s",
-			errS3Configuration, sourceOrigin, targetOrigin)
-	}
-
-	return nil
-}
-
-func urlOrigin(raw string) (string, error) {
-	parsed, err := url.Parse(raw)
-	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
-		return "", fmt.Errorf("%w: invalid OAuth URL %q", errS3Configuration, raw)
-	}
-
-	scheme := strings.ToLower(parsed.Scheme)
-	host := strings.ToLower(parsed.Hostname())
-
-	port := parsed.Port()
-	if port == "" {
-		switch scheme {
-		case "https":
-			port = "443"
-		case "http":
-			port = "80"
-		}
-	}
-
-	if strings.Contains(host, ":") {
-		host = "[" + host + "]"
-	}
-
-	return scheme + "://" + host + ":" + port, nil
-}
-
-// redactURL removes credentials and request metadata before report storage.
-func redactURL(raw string) string {
-	parsed, err := url.Parse(raw)
-	if err != nil {
-		return raw
-	}
-
-	parsed.User = nil
-	parsed.RawQuery = ""
-	parsed.Fragment = ""
-
-	return parsed.String()
-}
-
-// properties carries non-secret S3 options; S3 credentials come from the
-// default AWS credential chain (environment or profile), never from workload
-// parameters.
-func (w *s3Workload) properties() iceberg.Properties {
-	props := iceberg.Properties{}
-	if w.endpoint != "" {
-		props[iceio.S3EndpointURL] = w.endpoint
-	}
-
-	if w.region != "" {
-		props[iceio.S3Region] = w.region
-	}
-
-	return props
-}
-
-func (w *s3Workload) catalogWarehouseName() string {
-	if w.catalogWarehouse != "" {
-		return w.catalogWarehouse
-	}
-
-	return w.warehouse
-}
-
-func (w *s3Workload) connect(ctx context.Context) error {
-	if w.catalog != nil {
-		return nil
-	}
-
-	catalogProps := w.properties()
-	if w.catalogScope != "" {
-		catalogProps["scope"] = w.catalogScope
-	}
-
-	opts := []rest.Option{
-		rest.WithWarehouseLocation(w.catalogWarehouseName()),
-		rest.WithAdditionalProps(catalogProps),
-	}
-
-	if w.catalogCredential != "" {
-		base := w.transportBase
-		if base == nil {
-			base = http.DefaultTransport
-		}
-
-		transport, err := newOAuthOriginTransportWithBase(base, w.catalogURI, w.catalogOAuth2ServerURI)
-		if err != nil {
-			return err
-		}
-
-		opts = append(opts, rest.WithCredential(w.catalogCredential), rest.WithCustomTransport(transport))
-	}
-
-	if w.catalogScope != "" {
-		opts = append(opts, rest.WithScope(w.catalogScope))
-	}
-
-	if w.catalogOAuth2ServerURI != "" {
-		authURI, err := url.Parse(w.catalogOAuth2ServerURI)
-		if err != nil {
-			return err
-		}
-
-		opts = append(opts, rest.WithAuthURI(authURI))
-	}
-
-	cat, err := rest.NewCatalog(ctx, w.namespace, w.catalogURI, opts...)
-	if err != nil {
-		return err
-	}
-
-	w.catalog = cat
-
-	return nil
-}
-
-func (w *s3Workload) createTables(ctx context.Context, b *bench.Bench) error {
-	tables, err := w.prepareCatalog(ctx)
-	if err != nil {
-		return err
-	}
-
-	w.tables = make([]s3TableEntry, 0, len(tables))
-
-	for _, schema := range tables {
-		entry, err := w.provisionTable(ctx, schema)
-		if err != nil {
-			return err
-		}
-
-		w.tables = append(w.tables, entry)
 	}
 
 	if w.reset {
@@ -717,11 +247,108 @@ func (w *s3Workload) createTables(ctx context.Context, b *bench.Bench) error {
 	return nil
 }
 
+func (w *s3Workload) ensureTables(ctx context.Context, reset bool) error {
+	tables, err := w.prepareCatalog(ctx)
+	if err != nil {
+		return err
+	}
+
+	cfg := w.config()
+	if reset {
+		if err := cfg.ResetTables(ctx, w.catalog, tables); err != nil {
+			return err
+		}
+	}
+
+	w.tables = make([]icebergs3.Table, 0, len(tables))
+
+	for _, schema := range tables {
+		var (
+			entry icebergs3.Table
+			err   error
+		)
+		if reset {
+			entry, err = cfg.CreateTable(ctx, w.catalog, schema)
+		} else {
+			entry, err = cfg.ProvisionTable(ctx, w.catalog, schema, false)
+		}
+
+		if err != nil {
+			return err
+		}
+
+		w.tables = append(w.tables, entry)
+	}
+
+	w.rememberTableIdentities()
+	w.provisioned = true
+
+	return nil
+}
+
+func (w *s3Workload) rememberTableIdentities() {
+	identities := make(map[string]icebergs3.TableIdentity, len(w.tables))
+	for i := range w.tables {
+		entry := &w.tables[i]
+		identities[entry.Schema.Name] = icebergs3.IdentityOf(entry.Tbl)
+	}
+
+	w.identities = identities
+}
+
+func (w *s3Workload) reopenTables(ctx context.Context) error {
+	if len(w.identities) == 0 {
+		return fmt.Errorf("%w: no provisioned tables to reopen", errS3Configuration)
+	}
+
+	if err := w.connect(ctx); err != nil {
+		return err
+	}
+
+	tables, err := w.loadSchema()
+	if err != nil {
+		return err
+	}
+
+	cfg := w.config()
+	w.tables = make([]icebergs3.Table, 0, len(tables))
+
+	for _, schema := range tables {
+		expected, ok := w.identities[schema.Name]
+		if !ok {
+			return fmt.Errorf("%w: no provisioned identity for %s", errS3Configuration, schema.Name)
+		}
+
+		entry, err := cfg.ReopenTable(ctx, w.catalog, schema, expected)
+		if err != nil {
+			return err
+		}
+
+		w.tables = append(w.tables, entry)
+	}
+
+	return nil
+}
+
 func (w *s3Workload) prepareCatalog(ctx context.Context) ([]s3TableSchema, error) {
 	if err := w.connect(ctx); err != nil {
 		return nil, err
 	}
 
+	tables, err := w.loadSchema()
+	if err != nil {
+		return nil, err
+	}
+
+	if err := w.catalog.CreateNamespace(ctx, table.Identifier{w.namespace}, nil); err != nil &&
+		!errors.Is(err, catalog.ErrNamespaceAlreadyExists) {
+		return nil, err
+	}
+
+	return tables, nil
+}
+
+func (w *s3Workload) loadSchema() ([]s3TableSchema, error) {
 	tables, err := readS3Schema()
 	if err != nil {
 		return nil, err
@@ -735,141 +362,20 @@ func (w *s3Workload) prepareCatalog(ctx context.Context) ([]s3TableSchema, error
 	sum := sha256.Sum256(schemaBytes)
 	w.report.SchemaSHA256 = hex.EncodeToString(sum[:])
 
-	if err := w.catalog.CreateNamespace(ctx, table.Identifier{w.namespace}, nil); err != nil &&
-		!errors.Is(err, catalog.ErrNamespaceAlreadyExists) {
-		return nil, err
-	}
-
 	return tables, nil
 }
 
-func (w *s3Workload) provisionTable(ctx context.Context, schema s3TableSchema) (s3TableEntry, error) {
-	identifier := table.Identifier{w.namespace, schema.name}
+func (w *s3Workload) load(ctx context.Context, b *bench.Bench) (err error) {
+	defer func() {
+		err = errors.Join(err, w.closeCatalog(context.Background(), b))
+	}()
 
-	if w.reset {
-		if err := w.resetTable(ctx, identifier, schema.name); err != nil {
-			return s3TableEntry{}, err
-		}
-	}
-
-	icebergSchema, err := table.ArrowSchemaToIcebergWithFreshIDs(schema.arrowSchema(), false)
-	if err != nil {
-		return s3TableEntry{}, fmt.Errorf("convert %s schema: %w", schema.name, err)
-	}
-
-	tbl, err := w.catalog.CreateTable(ctx, identifier, icebergSchema,
-		catalog.WithLocation(w.tableLocation(schema.name)),
-		catalog.WithProperties(iceberg.Properties{"format-version": "2"}))
-	if err != nil && !w.reset && errors.Is(err, catalog.ErrTableAlreadyExists) {
-		// Without reset, reuse tables an earlier run or tpcds/s3 created
-		// instead of failing because create_tables was not selected.
-		tbl, err = w.reuseTable(ctx, identifier, schema.name)
-	}
-
-	if err != nil {
-		return s3TableEntry{}, fmt.Errorf("create %s: %w", schema.name, err)
-	}
-
-	return s3TableEntry{schema: schema, iceberg: icebergSchema, tbl: tbl}, nil
-}
-
-func (w *s3Workload) reuseTable(
-	ctx context.Context, identifier table.Identifier, name string,
-) (*table.Table, error) {
-	tbl, err := w.catalog.LoadTable(ctx, identifier)
-	if err != nil {
-		return nil, err
-	}
-
-	if err := w.validateTableLocation(name, tbl.Location()); err != nil {
-		return nil, err
-	}
-
-	return tbl, nil
-}
-
-// resetTable drops the catalog table and purges only a prefix the catalog
-// owned. Without a catalog table, a non-empty prefix may belong to another
-// catalog sharing the warehouse, so a reset refuses to delete it.
-func (w *s3Workload) resetTable(ctx context.Context, identifier table.Identifier, name string) error {
-	location := w.dataLocation(name)
-
-	tbl, err := w.catalog.LoadTable(ctx, identifier)
-	if err != nil && !errors.Is(err, catalog.ErrNoSuchTable) {
-		return fmt.Errorf("load %s: %w", name, err)
-	}
-
-	if err == nil {
-		if err := w.validateTableLocation(name, tbl.Location()); err != nil {
+	if w.provisioned {
+		if err := w.reopenTables(ctx); err != nil {
 			return err
 		}
-
-		dropped, err := w.dropResetTable(ctx, identifier, name, location)
-		if err != nil {
-			return err
-		}
-
-		if dropped {
-			return nil
-		}
-	}
-
-	empty, err := prefixEmpty(ctx, w.properties(), location)
-	if err != nil {
-		return fmt.Errorf("inspect %s data: %w", name, err)
-	}
-
-	if !empty {
-		return fmt.Errorf("%w: %s data exists but the catalog has no table %s.%s owning it; "+
-			"after a partial reset, remove %s with an S3 client before retrying",
-			errS3Configuration, name, w.namespace, name, location)
-	}
-
-	return nil
-}
-
-func (w *s3Workload) dropResetTable(
-	ctx context.Context, identifier table.Identifier, name, location string,
-) (bool, error) {
-	err := w.catalog.DropTable(ctx, identifier)
-	if err != nil {
-		if errors.Is(err, catalog.ErrNoSuchTable) {
-			return false, nil
-		}
-
-		return false, fmt.Errorf("drop %s: %w", name, err)
-	}
-
-	// Impala reads the table as a Hive external directory, so uncommitted
-	// or previous-run Parquet files must not survive a reset.
-	if purgeErr := purgeDataPrefix(ctx, w.properties(), location); purgeErr != nil {
-		// The catalog table is already dropped, so a later run cannot prove
-		// ownership of the remaining data. The operator must remove it
-		// explicitly before retrying.
-		return false, fmt.Errorf("reset %s data: %w (catalog table %s.%s was dropped; remove %s manually before retrying)",
-			name, purgeErr, w.namespace, name, location)
-	}
-
-	return true, nil
-}
-
-func (w *s3Workload) validateTableLocation(name, location string) error {
-	expected := strings.TrimRight(w.tableLocation(name), "/")
-	actual := strings.TrimRight(location, "/")
-
-	if actual != expected {
-		return fmt.Errorf("%w: catalog table %s.%s is at %s, not %s; refusing to reuse or reset it",
-			errS3Configuration, w.namespace, name, location, expected)
-	}
-
-	return nil
-}
-
-func (w *s3Workload) load(ctx context.Context, b *bench.Bench) error {
-	if len(w.tables) == 0 {
-		if err := w.createTables(ctx, b); err != nil {
-			return err
-		}
+	} else if err := w.ensureTables(ctx, false); err != nil {
+		return err
 	}
 
 	for i := range w.tables {
@@ -878,202 +384,68 @@ func (w *s3Workload) load(ctx context.Context, b *bench.Bench) error {
 		}
 	}
 
+	w.rememberTableIdentities()
+	w.provisioned = true
+
 	return nil
 }
 
-type loadStage string
+func (w *s3Workload) loadTable(ctx context.Context, b *bench.Bench, entry *icebergs3.Table) error {
+	cfg := w.config()
 
-const (
-	loadStageInsert  loadStage = "insert"
-	loadStageAppend  loadStage = "append"
-	loadStageCatalog loadStage = "commit"
-)
-
-// tableLoadError marks the phase that failed so retries never purge objects a
-// catalog commit may already reference.
-type tableLoadError struct {
-	stage loadStage
-	err   error
-}
-
-func (e *tableLoadError) Error() string { return e.err.Error() }
-func (e *tableLoadError) Unwrap() error { return e.err }
-
-func (w *s3Workload) loadTable(ctx context.Context, b *bench.Bench, entry *s3TableEntry) error {
-	location := w.dataLocation(entry.schema.name)
-	attempts := w.loadRetries + 1
-
-	for attempt := range attempts {
-		if attempt > 0 {
-			if err := w.prepareRetry(ctx, b, entry, location, attempt); err != nil {
-				return err
-			}
-		}
-
-		paths, err := w.tryLoadTable(ctx, b, entry, location)
-		if err == nil {
-			return nil
-		}
-
-		stageErr := &tableLoadError{}
-		if !errors.As(err, &stageErr) {
-			return err
-		}
-
-		if stageErr.stage == loadStageCatalog {
-			// The commit may have succeeded; its files must not be purged.
-			return err
-		}
-
-		if purgeErr := purgeAttempt(ctx, w.properties(), paths); purgeErr != nil {
-			return errors.Join(err, purgeErr)
-		}
-
-		if w.reset && stageErr.stage == loadStageInsert && attempt+1 < attempts && s3.IsTransient(stageErr.err) {
-			continue
-		}
-
+	result, err := cfg.LoadTable(ctx, entry, icebergs3.LoadOptions{
+		Workers: w.workers, FileRows: w.fileRows, Retries: w.loadRetries, Reset: w.reset,
+		Source:  func() (gen.BatchSource, error) { return tpcdsgen.NewBatchSource(entry.Schema.Name, w.scaleFactor) },
+		Convert: s3.TextRowConverter,
+		OnRetry: func(attempt int, table string) {
+			b.Log.Warn("retrying TPC-DS table load after transient S3 error",
+				"table", table, "attempt", attempt+1)
+		},
+	})
+	if err != nil {
 		return err
 	}
 
-	return nil
-}
-
-func (w *s3Workload) prepareRetry(
-	ctx context.Context, b *bench.Bench, entry *s3TableEntry, location string, attempt int,
-) error {
-	if !w.reset {
-		return fmt.Errorf("%w: retrying %s would require purging existing data",
-			errS3Configuration, entry.schema.name)
-	}
-
-	if err := purgeDataPrefix(ctx, w.properties(), location); err != nil {
-		return fmt.Errorf("cleanup %s: %w", entry.schema.name, err)
-	}
-
-	if err := sleepContext(ctx, retryDelay(attempt)); err != nil {
-		return err
-	}
-
-	b.Log.Warn("retrying TPC-DS table load after transient S3 error",
-		"table", entry.schema.name, "attempt", attempt+1)
-
-	return nil
-}
-
-func (w *s3Workload) tryLoadTable(
-	ctx context.Context, b *bench.Bench, entry *s3TableEntry, location string,
-) (paths []string, err error) {
-	schema := entry.schema.arrowSchema()
-
-	source, err := tpcdsgen.NewBatchSource(entry.schema.name, w.scaleFactor)
-	if err != nil {
-		return nil, err
-	}
-
-	result, err := s3.InsertTyped(ctx, w.properties(), location, schema, source,
-		s3.InsertOptions{
-			Workers: w.workers, FileRows: w.fileRows, Convert: s3.TextRowConverter(schema),
-		})
-	if err != nil {
-		if result != nil {
-			paths = result.Paths
-		}
-
-		return paths, &tableLoadError{stage: loadStageInsert, err: fmt.Errorf("load %s: %w", entry.schema.name, err)}
-	}
-
-	txn := entry.tbl.NewTransaction()
-	if err := txn.AddFiles(ctx, result.Paths, nil, false); err != nil {
-		return result.Paths, &tableLoadError{
-			stage: loadStageAppend, err: fmt.Errorf("add %s files: %w", entry.schema.name, err),
-		}
-	}
-
-	entry.tbl, err = txn.Commit(ctx)
-	if err != nil {
-		return result.Paths, &tableLoadError{
-			stage: loadStageCatalog, err: fmt.Errorf("commit %s: %w", entry.schema.name, err),
-		}
-	}
-
+	location := w.dataLocation(entry.Schema.Name)
 	w.report.Tables = append(w.report.Tables, s3TableStat{
-		Name: entry.schema.name, Location: location,
+		Name: entry.Schema.Name, Location: location,
 		Rows: result.Rows, Files: len(result.Paths),
-		Bytes: result.Bytes, SnapshotID: entry.tbl.CurrentSnapshot().SnapshotID,
+		Bytes: result.Bytes, SnapshotID: entry.Tbl.CurrentSnapshot().SnapshotID,
 	})
 	w.report.GenerateSeconds += result.GenerateSeconds
 	w.report.WriteSeconds += result.WriteSeconds
 
-	b.Log.Info("TPC-DS table committed", "table", w.namespace+"."+entry.schema.name,
-		"snapshot", entry.tbl.CurrentSnapshot().SnapshotID, "files", len(result.Paths),
+	b.Log.Info("TPC-DS table committed", "table", w.namespace+"."+entry.Schema.Name,
+		"snapshot", entry.Tbl.CurrentSnapshot().SnapshotID, "files", len(result.Paths),
 		"rows", result.Rows, "bytes", result.Bytes)
 
-	return nil, nil
+	return nil
 }
 
-func retryDelay(attempt int) time.Duration {
-	delay := 250 * time.Millisecond << min(attempt, 3)
-	if delay > 2*time.Second {
-		return 2 * time.Second
-	}
-
-	return delay
-}
-
-func sleepContext(ctx context.Context, delay time.Duration) error {
-	timer := time.NewTimer(delay)
-	defer timer.Stop()
-
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
-}
-
-func (w *s3Workload) verify(ctx context.Context, b *bench.Bench) error {
-	if len(w.tables) == 0 {
+func (w *s3Workload) verify(ctx context.Context, b *bench.Bench) (err error) {
+	if !w.provisioned || len(w.identities) == 0 {
 		return fmt.Errorf("%w: no tables loaded; include create_tables and load_data", errS3Configuration)
 	}
+
+	defer func() {
+		err = errors.Join(err, w.closeCatalog(context.Background(), b))
+	}()
+
+	if err := w.reopenTables(ctx); err != nil {
+		return err
+	}
+
+	cfg := w.config()
 
 	for i := range w.tables {
 		entry := &w.tables[i]
 
-		if err := entry.tbl.Refresh(ctx); err != nil {
-			return fmt.Errorf("refresh %s: %w", entry.schema.name, err)
-		}
-
-		scan := entry.tbl.Scan(table.WithMaxConcurrency(1))
-
-		_, records, err := scan.ToArrowRecords(ctx)
+		rows, err := cfg.VerifyTable(ctx, entry)
 		if err != nil {
-			scan.Close()
-
-			return fmt.Errorf("scan %s: %w", entry.schema.name, err)
+			return err
 		}
 
-		var rows int64
-
-		for record, readErr := range records {
-			if readErr != nil {
-				scan.Close()
-
-				return fmt.Errorf("read %s: %w", entry.schema.name, readErr)
-			}
-
-			rows += record.NumRows()
-			record.Release()
-		}
-
-		scan.Close()
-
-		if rows == 0 {
-			return fmt.Errorf("%w: table %s is empty", errS3Configuration, entry.schema.name)
-		}
-
-		b.Log.Info("TPC-DS table verified", "table", w.namespace+"."+entry.schema.name, "rows", rows)
+		b.Log.Info("TPC-DS table verified", "table", w.namespace+"."+entry.Schema.Name, "rows", rows)
 	}
 
 	return nil
@@ -1086,6 +458,29 @@ func (w *s3Workload) closeCatalog(context.Context, *bench.Bench) error {
 
 	err := w.catalog.Close()
 	w.catalog = nil
+	w.tables = nil
 
 	return err
+}
+
+func (w *s3Workload) validateTableLocation(name, location string) error {
+	return w.config().ValidateTableLocation(name, location)
+}
+
+func validateS3LoadTargets(catalogURI, warehouse, namespace, endpoint string) error {
+	return icebergs3.ValidateTargets(catalogURI, warehouse, namespace, endpoint)
+}
+
+func validateOAuthTransport(catalogURI, authURI, credential string) error {
+	return icebergs3.ValidateOAuthTransport(catalogURI, authURI, credential)
+}
+
+func redactURL(raw string) string { return icebergs3.RedactURL(raw) }
+
+func purgeDataPrefix(ctx context.Context, props iceberg.Properties, location string) error {
+	return icebergs3.PurgeDataPrefix(ctx, props, location)
+}
+
+func prefixEmpty(ctx context.Context, props iceberg.Properties, location string) (bool, error) {
+	return icebergs3.PrefixEmpty(ctx, props, location)
 }

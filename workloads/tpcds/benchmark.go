@@ -225,12 +225,20 @@ func (w *workload) benchmarkInitializer(
 			return nil, err
 		}
 
-		session, err := b.Session(ctx)
-		if errors.Is(err, bench.ErrSessionUnsupported) {
-			// Query engines have no dedicated session API; the pool serves the stream.
-			session = nil
-		} else if err != nil {
-			return nil, err
+		var session *bench.Session
+
+		if w.driver != bench.DriverTrino {
+			// TPC-DS Trino throughput stays on pooled queries; opening a retained
+			// session would require one pool connection per worker.
+			var err error
+
+			session, err = b.Session(ctx)
+			if errors.Is(err, bench.ErrSessionUnsupported) {
+				// Query engines have no dedicated session API; the pool serves the stream.
+				session = nil
+			} else if err != nil {
+				return nil, err
+			}
 		}
 
 		stream := &phase.Streams[b.Worker()]

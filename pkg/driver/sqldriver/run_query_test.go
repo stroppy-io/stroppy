@@ -452,3 +452,24 @@ func TestProcessArgsMissedErrorMessage(t *testing.T) {
 		t.Errorf("error message = %q, want %q", err.Error(), want)
 	}
 }
+
+func TestRunQueryLiteralPreservesCommentsAndQuotedColons(t *testing.T) {
+	t.Parallel()
+
+	query := &deadlineCaptureQuery{}
+
+	const sql = "SELECT 1 /* :USD */, ':x', \"a:b\", $$can't$$, 2--1"
+
+	result, err := RunQueryLiteral(t.Context(), query, noopWrap, testDialect{}, zap.NewNop(), sql, 0)
+	if err != nil {
+		t.Fatalf("RunQueryLiteral() error = %v", err)
+	}
+
+	if query.sql != sql {
+		t.Fatalf("executed SQL = %q, want %q", query.sql, sql)
+	}
+
+	if result == nil {
+		t.Fatal("RunQueryLiteral() returned nil result")
+	}
+}
