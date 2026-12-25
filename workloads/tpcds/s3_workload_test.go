@@ -2,6 +2,7 @@ package tpcds
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +20,34 @@ import (
 func TestS3VerifyRequiresLoadedTables(t *testing.T) {
 	w := &s3Workload{}
 	require.ErrorIs(t, w.verify(context.Background(), nil), errS3Configuration)
+}
+
+func TestS3RowGroupRowsParameter(t *testing.T) {
+	unsetProcessEnv(t, "ROW_GROUP_ROWS", "FILE_ROWS")
+
+	catalog, err := bench.NewCatalog(S3)
+	require.NoError(t, err)
+
+	description, err := catalog.ResolveRun("tpcds/s3", bench.RunOptions{})
+	require.NoError(t, err)
+	require.Equal(t, 1_000_000, description.Values["row-group-rows"].Value)
+
+	for _, inputs := range []bench.ParamInputs{
+		{CLI: map[string]string{"row-group-rows": "4096"}},
+		{CLI: map[string]string{"file-rows": "100", "row-group-rows": "1000"}},
+	} {
+		_, err := catalog.ResolveRun("tpcds/s3", bench.RunOptions{Params: inputs})
+		require.NoError(t, err)
+	}
+
+	for _, inputs := range []bench.ParamInputs{
+		{CLI: map[string]string{"row-group-rows": "0"}},
+		{CLI: map[string]string{"row-group-rows": "-1"}},
+		{WorkloadConfig: map[string]json.RawMessage{"rowGroupRows": json.RawMessage(`0`)}},
+	} {
+		_, err := catalog.ResolveRun("tpcds/s3", bench.RunOptions{Params: inputs})
+		require.Error(t, err)
+	}
 }
 
 func TestS3PropertiesCarryNoCredentials(t *testing.T) {

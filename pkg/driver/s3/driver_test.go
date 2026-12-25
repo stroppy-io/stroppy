@@ -10,6 +10,7 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/memory"
+	parquetfile "github.com/apache/arrow-go/v18/parquet/file"
 	"github.com/apache/arrow-go/v18/parquet/pqarrow"
 	iceio "github.com/apache/iceberg-go/io"
 	"github.com/aws/smithy-go"
@@ -53,7 +54,7 @@ func TestParquetRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	prefix := t.TempDir()
 	paths, result, err := writeParquetFiles(t.Context(), iceio.LocalFS{}, prefix, 0,
-		ArrowSchema(schema), cursor, nil, 7, false)
+		ArrowSchema(schema), cursor, nil, 7, 0, false)
 	require.NoError(t, err)
 	require.Len(t, paths, 1)
 	require.Equal(t, int64(7), result.rows)
@@ -139,20 +140,20 @@ func TestWriterPropagatesErrors(t *testing.T) {
 	prefix := filepath.Join(t.TempDir(), "failed")
 
 	_, _, err := writeParquetFiles(t.Context(), iceio.LocalFS{}, prefix, 0,
-		ArrowSchema(source.Schema()), failingCursor{failure}, nil, 1, false)
+		ArrowSchema(source.Schema()), failingCursor{failure}, nil, 1, 0, false)
 	require.ErrorIs(t, err, failure)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
 	_, _, err = writeParquetFiles(ctx, iceio.LocalFS{}, prefix, 0,
-		ArrowSchema(source.Schema()), failingCursor{io.EOF}, nil, 1, false)
+		ArrowSchema(source.Schema()), failingCursor{io.EOF}, nil, 1, 0, false)
 	require.ErrorIs(t, err, context.Canceled)
 
 	cursor, err := source.Prepare(0, source.Units(), 1)
 	require.NoError(t, err)
 	_, _, err = writeParquetFiles(t.Context(), closingFS{failure}, "ignored", 0,
-		ArrowSchema(source.Schema()), cursor, nil, 10, false)
+		ArrowSchema(source.Schema()), cursor, nil, 10, 0, false)
 	require.ErrorIs(t, err, failure)
 }
 
@@ -165,7 +166,7 @@ func TestWriteParquetFilesHonorFileRows(t *testing.T) {
 
 	prefix := t.TempDir()
 	schema := ArrowSchema(source.Schema())
-	paths, result, err := writeParquetFiles(t.Context(), iceio.LocalFS{}, prefix, 0, schema, cursor, nil, 3, false)
+	paths, result, err := writeParquetFiles(t.Context(), iceio.LocalFS{}, prefix, 0, schema, cursor, nil, 3, 0, false)
 	require.NoError(t, err)
 	require.Len(t, paths, 3)
 	require.Equal(t, int64(7), result.rows)
@@ -186,6 +187,80 @@ func TestWriteParquetFilesHonorFileRows(t *testing.T) {
 	}
 
 	require.Equal(t, int64(7), rows)
+}
+
+func TestWriteParquetFilesHonorRowGroupRows(t *testing.T) {
+	tests := []struct {
+		name         string
+		rows         int
+		batchRows    int
+		fileRows     int
+		rowGroupRows int
+		want         [][]int64
+	}{
+		{"fills across batches", 10, 3, 10, 4, [][]int64{{4, 4, 2}}},
+		{"exact row group boundary", 8, 4, 8, 4, [][]int64{{4, 4}}},
+		{"caps row group at file rows", 12, 5, 5, 10, [][]int64{{5}, {5}, {2}}},
+		{"default row group capped at file rows", 9, 4, 4, 0, [][]int64{{4}, {4}, {1}}},
+		{"multiple row groups per file", 11, 4, 8, 3, [][]int64{{3, 3, 2}, {3}}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			source := gen.FromRows(int64(tt.rows), func(entity uint64) (struct{ ID int64 }, error) {
+				return struct{ ID int64 }{int64(entity) + 1}, nil
+			})
+			cursor, err := source.Prepare(0, source.Units(), tt.batchRows)
+			require.NoError(t, err)
+
+			paths, result, err := writeParquetFiles(t.Context(), iceio.LocalFS{}, t.TempDir(), 0,
+				ArrowSchema(source.Schema()), cursor, nil, tt.fileRows, tt.rowGroupRows, false)
+			require.NoError(t, err)
+			require.Equal(t, int64(tt.rows), result.rows)
+			require.Len(t, paths, len(tt.want))
+
+			for index, path := range paths {
+				require.Equal(t, tt.want[index], parquetRowGroupRows(t, path))
+			}
+		})
+	}
+}
+
+func TestEffectiveRowGroupRows(t *testing.T) {
+	tests := []struct {
+		name         string
+		fileRows     int
+		rowGroupRows int
+		want         int
+	}{
+		{"default capped by default file", defaultFileRows, 0, defaultFileRows},
+		{"default uncapped by large file", 2_000_000, 0, defaultRowGroupRows},
+		{"explicit capped by file", 65536, 1_000_000, 65536},
+		{"explicit below file", 2_000_000, 500_000, 500_000},
+		{"negative uses default capped by file", 100, -1, 100},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, effectiveRowGroupRows(tt.fileRows, tt.rowGroupRows))
+		})
+	}
+}
+
+func parquetRowGroupRows(t *testing.T, path string) []int64 {
+	t.Helper()
+
+	reader, err := parquetfile.OpenParquetFile(path, false)
+	require.NoError(t, err)
+
+	defer func() { require.NoError(t, reader.Close()) }()
+
+	rows := make([]int64, reader.NumRowGroups())
+	for index := range rows {
+		rows[index] = reader.RowGroup(index).NumRows()
+	}
+
+	return rows
 }
 
 type failingCursor struct{ err error }

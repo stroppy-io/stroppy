@@ -1,6 +1,7 @@
 package tpch
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -154,6 +155,34 @@ func TestTPCHS3RefusesLoadWithoutCreateTables(t *testing.T) {
 
 	_, err = catalog.ResolveRun("tpch/s3", bench.RunOptions{Steps: []string{"load_data"}})
 	require.ErrorIs(t, err, errS3Configuration)
+}
+
+func TestTPCHS3RowGroupRowsParameter(t *testing.T) {
+	unsetEnv(t, "ROW_GROUP_ROWS", "FILE_ROWS")
+
+	catalog, err := bench.NewCatalog(S3)
+	require.NoError(t, err)
+
+	description, err := catalog.ResolveRun("tpch/s3", bench.RunOptions{})
+	require.NoError(t, err)
+	require.Equal(t, 1_000_000, description.Values["row-group-rows"].Value)
+
+	for _, inputs := range []bench.ParamInputs{
+		{CLI: map[string]string{"row-group-rows": "4096"}},
+		{CLI: map[string]string{"file-rows": "100", "row-group-rows": "1000"}},
+	} {
+		_, err := catalog.ResolveRun("tpch/s3", bench.RunOptions{Params: inputs})
+		require.NoError(t, err)
+	}
+
+	for _, inputs := range []bench.ParamInputs{
+		{CLI: map[string]string{"row-group-rows": "0"}},
+		{CLI: map[string]string{"row-group-rows": "-1"}},
+		{WorkloadConfig: map[string]json.RawMessage{"rowGroupRows": json.RawMessage(`0`)}},
+	} {
+		_, err := catalog.ResolveRun("tpch/s3", bench.RunOptions{Params: inputs})
+		require.Error(t, err)
+	}
 }
 
 func TestImpalaSchemaRegistersCatalogTables(t *testing.T) {
