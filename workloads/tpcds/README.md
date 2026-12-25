@@ -397,9 +397,13 @@ See `test/compose.s3-engines.yml` for a local RustFS/Trino/Impala stack.
 Run `test/impala_conf/prepare.sh` first: it extracts the `hadoop-aws` and AWS
 SDK v2 jars the Hive metastore image does not ship.
 
-`--file-rows` controls rows per Parquet file (default 65536); `--load-retries`
-retries a table from a fresh source after a transient S3 insert error when reset
-is enabled; append loads with `--reset=false` do not retry. `--reset`
+`--file-rows` controls rows per Parquet file (default 65536);
+`--row-group-rows` sets the maximum rows per Parquet row group (default
+1,000,000), capped by `--file-rows`. Buffered writing keeps one open row group
+per active file in memory, so memory grows with `--load-workers` and
+`--row-group-rows`. `--load-retries` retries a table from a fresh source after a
+transient S3 insert error when reset is enabled; append loads with `--reset=false`
+do not retry. `--reset`
 defaults to true: for an existing matching dataset, reset drops catalog
 registrations and purges captured files before loading replacements;
 `--reset=false` reuses existing tables and may append duplicate data. A reset

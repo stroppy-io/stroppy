@@ -13,6 +13,7 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 ### Added
 
 - `tpch/s3` loads all eight TPC-H tables as Iceberg v2 tables on S3 with the same catalog and S3 flags as `tpcds/s3`. ([#326](https://github.com/stroppy-io/stroppy/pull/326))
+- `tpcds/s3` and `tpch/s3` accept `--row-group-rows` to set Parquet row-group size (default 1,000,000 rows, capped by `--file-rows`); buffered writing keeps one open row group per active file in memory.
 - TPC-H query-only modes run on Trino and Impala over Iceberg tables, with engine-specific query assets; RF1/RF2 refresh functions and `full` mode remain unavailable on those engines. ([#326](https://github.com/stroppy-io/stroppy/pull/326))
 - The `trino` driver supports retained query sessions for TPC-H query streams and marks dead connections invalidated so streams reopen them. ([#326](https://github.com/stroppy-io/stroppy/pull/326))
 - TPC-DS generated query streams and read-only `--query-benchmark` now run on YDB, rendering YQL for YDB cross joins, date-string comparisons, builtins, and CTE column aliases. Full `--benchmark=true` maintenance on YDB remains unavailable. ([#329](https://github.com/stroppy-io/stroppy/pull/329))
@@ -22,6 +23,7 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 
 ### Fixed
 
+- `tpcds/s3` and `tpch/s3` respect the configured row-group size instead of starting a new Parquet row group for every 4,096-row batch.
 - Retried and reset `tpcds/s3` and `tpch/s3` loads delete only failed-attempt or pre-reset files, and reset drops only the verified old table instance under a unique temporary registration, so a pending drop cannot remove a successor's distinct registration; concurrent resets remain unsupported. ([#326](https://github.com/stroppy-io/stroppy/pull/326))
 - `tpcds/s3` and `tpch/s3` reset refuses existing tables whose schema does not match the workload, validates all targets, and moves every existing target aside before dropping any, so a rename refusal aborts without purging earlier tables. ([#326](https://github.com/stroppy-io/stroppy/pull/326))
 - `tpcds/s3` and `tpch/s3` reset recovers temporary registrations from interrupted runs, including older unsuffixed names, and requires catalog table listing and rename operations before moving a table. ([#326](https://github.com/stroppy-io/stroppy/pull/326))

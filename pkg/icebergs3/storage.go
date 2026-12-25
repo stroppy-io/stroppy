@@ -1196,13 +1196,14 @@ func (e *tableLoadError) Unwrap() error { return e.err }
 
 // LoadOptions configures one table load attempt loop.
 type LoadOptions struct {
-	Workers  int
-	FileRows int
-	Retries  int
-	Reset    bool
-	Source   func() (gen.BatchSource, error)
-	Convert  func(*arrow.Schema) s3.RowConverter
-	OnRetry  func(attempt int, table string)
+	Workers      int
+	FileRows     int
+	RowGroupRows int
+	Retries      int
+	Reset        bool
+	Source       func() (gen.BatchSource, error)
+	Convert      func(*arrow.Schema) s3.RowConverter
+	OnRetry      func(attempt int, table string)
 }
 
 // LoadTable writes one generated table into Parquet files and commits them as
@@ -1297,7 +1298,10 @@ func (c *Config) tryLoadTable(
 	}
 
 	result, err := s3.InsertTyped(ctx, c.Properties(), location, schema, source,
-		s3.InsertOptions{Workers: opts.Workers, FileRows: opts.FileRows, Convert: convert})
+		s3.InsertOptions{
+			Workers: opts.Workers, FileRows: opts.FileRows, RowGroupRows: opts.RowGroupRows,
+			Convert: convert,
+		})
 	if err != nil {
 		return result, &tableLoadError{
 			stage: loadStageInsert, err: fmt.Errorf("load %s: %w", entry.Schema.Name, err),

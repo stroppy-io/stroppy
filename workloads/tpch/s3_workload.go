@@ -51,13 +51,14 @@ type s3Workload struct {
 	endpoint               string
 	region                 string
 
-	scaleFactor float64
-	workers     int
-	fileRows    int
-	loadRetries int
-	reset       bool
-	provisioned bool
-	identities  map[string]icebergs3.TableIdentity
+	scaleFactor  float64
+	workers      int
+	fileRows     int
+	rowGroupRows int
+	loadRetries  int
+	reset        bool
+	provisioned  bool
+	identities   map[string]icebergs3.TableIdentity
 
 	catalog *rest.Catalog
 	tables  []icebergs3.Table
@@ -113,6 +114,9 @@ func defineS3(d *bench.Def) error {
 	w.workers, _ = d.Param.Int("load-workers", 4, "Parallel Parquet writers per table.", bench.Min(1))
 	w.fileRows, _ = d.Param.Int("file-rows", 65536,
 		"Rows per Parquet file; larger files reduce lakehouse scan overhead.", bench.Min(1))
+	w.rowGroupRows, _ = d.Param.Int("row-group-rows", 1_000_000,
+		"Maximum rows per Parquet row group; capped by --file-rows. One open row group stays in memory per active writer.",
+		bench.Min(1))
 	w.loadRetries, _ = d.Param.Int("load-retries", 2,
 		"Retry a table load from a fresh source after a transient S3 insert error when reset is enabled.",
 		bench.Min(0), bench.Max(100))
@@ -402,7 +406,8 @@ func (w *s3Workload) loadTable(ctx context.Context, b *bench.Bench, entry *icebe
 	cfg := w.config()
 
 	result, err := cfg.LoadTable(ctx, entry, icebergs3.LoadOptions{
-		Workers: w.workers, FileRows: w.fileRows, Retries: w.loadRetries, Reset: w.reset,
+		Workers: w.workers, FileRows: w.fileRows, RowGroupRows: w.rowGroupRows,
+		Retries: w.loadRetries, Reset: w.reset,
 		Source: func() (gen.BatchSource, error) {
 			return tpchgen.NewBatchSource(entry.Schema.Name, w.scaleFactor)
 		},

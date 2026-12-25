@@ -35,8 +35,9 @@ import (
 
 // Larger default files give lakehouse readers fewer, more useful Parquet files.
 const (
-	defaultFileRows = 1 << 16
-	cursorBatchRows = 4096
+	defaultFileRows     = 1 << 16
+	defaultRowGroupRows = 1_000_000
+	cursorBatchRows     = 4096
 )
 
 var (
@@ -199,11 +200,14 @@ func (d *Driver) Insert(ctx context.Context, req *driver.InsertRequest) (*stats.
 }
 
 // InsertOptions controls a typed Parquet load. FileRows is the number of rows
-// per Parquet file; zero uses defaultFileRows.
+// per Parquet file; zero uses defaultFileRows. RowGroupRows is the maximum rows
+// per Parquet row group, capped by FileRows; zero uses defaultRowGroupRows.
+// Buffered row groups stay in memory until closed, one per active file writer.
 type InsertOptions struct {
-	Workers  int
-	FileRows int
-	Convert  RowConverter
+	Workers      int
+	FileRows     int
+	RowGroupRows int
+	Convert      RowConverter
 	// FlatFiles writes files directly under location instead of an attempt
 	// subdirectory. External Parquet readers that do not recurse into
 	// subdirectories (Impala) need the flat layout.
@@ -318,7 +322,8 @@ func InsertTyped(
 			var writeErr error
 
 			chunkPaths, chunkStats, writeErr = writeParquetFiles(
-				workerCtx, writer, prefix, chunk.Index, schema, cursor, options.Convert, fileRows, options.FlatFiles)
+				workerCtx, writer, prefix, chunk.Index, schema, cursor, options.Convert,
+				fileRows, options.RowGroupRows, options.FlatFiles)
 			if writeErr != nil {
 				return writeErr
 			}
@@ -391,10 +396,12 @@ func writeParquetFiles(
 	cursor gen.Cursor,
 	convert RowConverter,
 	fileRows int,
+	rowGroupRows int,
 	flat bool,
 ) (paths []string, output chunkStats, retErr error) {
 	sink := &parquetSink{
-		fs: fs, schema: schema, prefix: prefix, chunkIndex: chunkIndex, fileRows: fileRows, flat: flat,
+		fs: fs, schema: schema, prefix: prefix, chunkIndex: chunkIndex, fileRows: fileRows,
+		rowGroupRows: effectiveRowGroupRows(fileRows, rowGroupRows), flat: flat,
 		builder: array.NewRecordBuilder(memory.DefaultAllocator, schema),
 	}
 	defer sink.builder.Release()
@@ -446,14 +453,23 @@ func writeParquetFiles(
 
 var errParquetPanic = errors.New("parquet write panic")
 
+func effectiveRowGroupRows(fileRows, rowGroupRows int) int {
+	if rowGroupRows < 1 {
+		rowGroupRows = defaultRowGroupRows
+	}
+
+	return min(rowGroupRows, fileRows)
+}
+
 type parquetSink struct {
-	fs         iceio.WriteFileIO
-	schema     *arrow.Schema
-	prefix     string
-	chunkIndex int
-	fileIndex  int
-	fileRows   int
-	flat       bool
+	fs           iceio.WriteFileIO
+	schema       *arrow.Schema
+	prefix       string
+	chunkIndex   int
+	fileIndex    int
+	fileRows     int
+	rowGroupRows int
+	flat         bool
 
 	path       string
 	counter    *countingFileWriter
@@ -507,7 +523,8 @@ func (s *parquetSink) addRows(batch *gen.Batch, start, end int, convert RowConve
 
 	writeStarted := time.Now()
 	record := s.builder.NewRecordBatch()
-	err := s.writer.Write(record)
+	// Write starts a row group per record; buffered writes fill one up to RowGroupRows.
+	err := s.writer.WriteBuffered(record)
 	record.Release()
 
 	s.stats.write += time.Since(writeStarted)
@@ -539,7 +556,10 @@ func (s *parquetSink) openFile() error {
 	counter := &countingFileWriter{writer: file}
 
 	writer, err := pqarrow.NewFileWriter(s.schema, counter,
-		parquet.NewWriterProperties(parquet.WithCompression(compress.Codecs.Snappy)),
+		parquet.NewWriterProperties(
+			parquet.WithCompression(compress.Codecs.Snappy),
+			parquet.WithMaxRowGroupLength(int64(s.rowGroupRows)),
+		),
 		pqarrow.DefaultWriterProps())
 	if err != nil {
 		s.paths = append(s.paths, path)
