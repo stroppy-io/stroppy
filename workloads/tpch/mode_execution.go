@@ -81,6 +81,7 @@ func (w *workload) runModeQueries(
 		if renderErr != nil {
 			return bench.Fatal(renderErr)
 		}
+
 		b.Progress(ctx, bench.ProgressUpdate{Activity: name, Unit: "queries", Current: float64(index), Total: &total})
 
 		started := time.Now()
