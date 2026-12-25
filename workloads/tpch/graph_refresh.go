@@ -13,7 +13,7 @@ func (w *workload) declareRefreshStreams(
 ) []bench.NodeRef {
 	return g.Group("workload", func(group *bench.Graph) {
 		activation := group.Node("activate_loads", dialect.Step(func(ctx context.Context, b *bench.Bench) error {
-			return b.ActivateLoads(ctx, "tpch", 0, 0)
+			return b.ActivateLoads(ctx, "tpch", 0, 0, w.loadOptions)
 		})).After(previous...)
 
 		if selection.count == 1 {

@@ -51,6 +51,30 @@ func TestTypedParameterCompatibility(t *testing.T) {
 	}
 }
 
+func TestLoadRecoveryOptOut(t *testing.T) {
+	unsetEnv(t, "LOAD_RECOVERY", "LOAD_ID", "RESUME_LOAD")
+
+	catalog, err := bench.NewCatalog(Tx, Procs)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	drivers := map[string]bench.DriverConfig{"": {Kind: bench.DriverPostgres}}
+
+	for _, name := range []string{"tpcc/tx", "tpcc/procs"} {
+		inputs := bench.ParamInputs{CLI: map[string]string{"load-recovery": "false"}}
+		if _, err := catalog.Resolve(name, inputs, drivers); err != nil {
+			t.Fatalf("%s rejected load-recovery=false: %v", name, err)
+		}
+
+		if _, err := catalog.Resolve(name, bench.ParamInputs{CLI: map[string]string{
+			"load-recovery": "false", "load-id": "population-a",
+		}}, drivers); err == nil {
+			t.Fatalf("%s accepted load-recovery=false with load-id", name)
+		}
+	}
+}
+
 func TestLoadWorkersReachInsertRequests(t *testing.T) {
 	const workers = 7
 

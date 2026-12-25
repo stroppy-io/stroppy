@@ -2,7 +2,14 @@
 
 TPC-C and TPC-H support opt-in load recovery on PostgreSQL, CockroachDB, and
 MySQL. The target database stores the manifest and committed source ranges in
-`stroppy_meta`. Ordinary loading without `--load-id` keeps its existing behavior.
+`stroppy_meta`. Ordinary loading without `--load-id` keeps its existing behavior,
+but TPC-C transaction traffic and TPC-H refresh traffic still check for a durable
+activation fence. Pass `--load-recovery=false` to disable durable load recovery
+and that fence when the target does not keep metadata rows, such as pg-noop. The
+flag cannot be combined with `--load-id` or `--resume-load`. Use it only on
+targets verified not to hold durable datasets: opted-out traffic neither checks
+load readiness nor marks an existing durable dataset active, so a later resume
+can pass its state check on data already modified by traffic.
 
 ## Start and resume
 
@@ -70,9 +77,10 @@ other process's schema change completes; if the competing index remains invalid
 through the window, the original duplicate error is returned. Tables execute in
 workload dependency order; completed parent work survives child failures.
 
-Datasets become ready only after required finalization. TPC-C transaction traffic
-and TPC-H refresh traffic mark owned datasets active, even when the traffic run
-omits `--load-id`. Initial-population replay is refused afterward. Ordinary
+Datasets become ready only after required finalization. Unless
+`--load-recovery=false` is passed, TPC-C transaction traffic and TPC-H refresh
+traffic mark owned datasets active, even when the traffic run omits `--load-id`.
+Initial-population replay is refused afterward. Ordinary
 external SQL writers are not tracked: keep unfinished datasets exclusive to the
 loader and do not mutate target data or schema while loading/resuming. Arbitrary
 external corruption is not repaired.
@@ -99,4 +107,5 @@ external corruption is not repaired.
 
 A fully complete load can be resumed without reinserting its chunks. A dataset
 modified by transaction traffic must be used as an existing database, not resumed
-as an initial population.
+as an initial population. Traffic run with `--load-recovery=false` leaves no
+activation record, so do not resume a durable load after such traffic.
