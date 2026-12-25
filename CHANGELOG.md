@@ -10,6 +10,8 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 
 ## [Unreleased]
 
+## [6.8.0] - 2026-12-25
+
 ### Added
 
 - `tpch/s3` loads all eight TPC-H tables as Iceberg v2 tables on S3 with the same catalog and S3 flags as `tpcds/s3`. ([#326](https://github.com/stroppy-io/stroppy/pull/326))
