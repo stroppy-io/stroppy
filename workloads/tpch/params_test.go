@@ -1,6 +1,7 @@
 package tpch
 
 import (
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -9,6 +10,47 @@ import (
 	"github.com/stroppy-io/stroppy/v6/pkg/driver/postgres"
 	"github.com/stroppy-io/stroppy/v6/pkg/driver/sqldriver"
 )
+
+func TestLoadRecoveryOptOut(t *testing.T) {
+	unsetEnv(t, "LOAD_RECOVERY", "LOAD_ID", "RESUME_LOAD")
+
+	catalog, err := bench.NewCatalog(Test)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	drivers := map[string]bench.DriverConfig{"": {Kind: bench.DriverPostgres}}
+
+	inputs := bench.ParamInputs{CLI: map[string]string{"load-recovery": "false"}}
+	if _, err := catalog.Resolve("tpch/tx", inputs, drivers); err != nil {
+		t.Fatalf("tpch/tx rejected load-recovery=false: %v", err)
+	}
+
+	if _, err := catalog.Resolve("tpch/tx", bench.ParamInputs{CLI: map[string]string{
+		"load-recovery": "false", "load-id": "population-a",
+	}}, drivers); err == nil {
+		t.Fatal("tpch/tx accepted load-recovery=false with load-id")
+	}
+}
+
+func unsetEnv(t *testing.T, names ...string) {
+	t.Helper()
+
+	for _, name := range names {
+		value, present := os.LookupEnv(name)
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
+
+		t.Cleanup(func() {
+			if present {
+				_ = os.Setenv(name, value)
+			} else {
+				_ = os.Unsetenv(name)
+			}
+		})
+	}
+}
 
 func TestQueryParametersMatchDialectSQL(t *testing.T) {
 	t.Parallel()

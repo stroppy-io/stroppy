@@ -62,6 +62,7 @@ func TestBuiltInWorkloadParameterSchemas(t *testing.T) {
 		{"tpch/tx", []bench.ParamSchema{
 			boundedIntParam("load-chunk-units", 10000, "LOAD_CHUNK_UNITS", "loadChunkUnits", 1),
 			param("load-id", bench.ParamTypeString, "", "LOAD_ID", "loadId"),
+			param("load-recovery", bench.ParamTypeBool, true, "LOAD_RECOVERY", "loadRecovery"),
 			boundedIntParam("load-retry-attempts", 3, "LOAD_RETRY_ATTEMPTS", "loadRetryAttempts", 1),
 			param("load-workers", bench.ParamTypeInt, 0, "LOAD_WORKERS", "loadWorkers"),
 			tpchModeParam(),
@@ -257,6 +258,7 @@ func tpccParamSchema() []bench.ParamSchema {
 			"loadItems",
 			"true when warehouse-start is 1",
 		),
+		param("load-recovery", bench.ParamTypeBool, true, "LOAD_RECOVERY", "loadRecovery"),
 		boundedIntParam("load-retry-attempts", 3, "LOAD_RETRY_ATTEMPTS", "loadRetryAttempts", 1),
 		param("load-workers", bench.ParamTypeInt, 1, "LOAD_WORKERS", "loadWorkers"),
 		param("pacing", bench.ParamTypeBool, false, "PACING", "pacing"),

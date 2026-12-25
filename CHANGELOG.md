@@ -14,6 +14,7 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 
 - TPC-H generated streams, power/throughput modes, and RF1/RF2 refresh functions now run on YDB and Picodata with retained sessions; YDB refresh writes use serializable transactions, while Picodata reports `non_atomic_refresh`/`non_atomic` because its server accepts `BEGIN`/`COMMIT` but does not roll back writes. ([#327](https://github.com/stroppy-io/stroppy/pull/327))
 - YDB and Picodata drivers now provide dedicated retained sessions for query streams and refresh workers. ([#327](https://github.com/stroppy-io/stroppy/pull/327))
+- TPC-C and TPC-H accept `--load-recovery=false` to skip durable load metadata checks and the load activation fence, so ordinary loads and traffic can run on servers that do not keep metadata rows such as pg-noop; the flag cannot be combined with `--load-id` or `--resume-load`. ([#325](https://github.com/stroppy-io/stroppy/pull/325))
 
 ### Fixed
 
