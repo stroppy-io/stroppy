@@ -410,9 +410,9 @@ dropping any, and verifies temporary registrations are listed; a rename refusal
 aborts without purging earlier tables. Use a dedicated namespace per workload.
 If a reset drops the catalog table but its purge then fails, remove the remaining
 prefix with an S3 client before retrying: the next run cannot prove that the
-prefix belongs to it. If a reset error reports an inconclusive drop probe, it
-includes the temporary registration and metadata location; re-register that
-metadata instead of deleting the prefix. Selecting `load_data`
+prefix belongs to it. If rollback cannot restore a table after an inconclusive
+drop probe, the error includes the temporary registration and metadata location;
+re-register that metadata instead of deleting the prefix. Selecting `load_data`
 without `create_tables` requires an explicit `--reset=false` to append to the
 existing tables; otherwise the run is refused rather than silently duplicating
 the generated set. A failed insert or append clears just that attempt's upload;

@@ -156,9 +156,10 @@ or rename tables fail before moving the table. Reset refuses an existing table
 whose schema does not match the workload, preflights all target tables, moves
 every existing target aside before dropping any, and verifies temporary
 registrations are listed; a rename refusal aborts without purging earlier
-tables. If a reset error reports an inconclusive drop probe, it includes the
-temporary registration and metadata location; re-register that metadata instead
-of deleting the prefix. Use a dedicated namespace per workload.
+tables. If rollback cannot restore a table after an inconclusive drop probe,
+the error includes the temporary registration and metadata location; re-register
+that metadata instead of deleting the prefix. Use a dedicated namespace per
+workload.
 
 ## Setup and execution
 

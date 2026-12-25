@@ -546,14 +546,16 @@ func (c *Config) dropAndPurgeResetTables(
 				dropped = plans[:index+1]
 				remaining = plans[index+1:]
 			case loadErr != nil:
-				dropErr = fmt.Errorf("%w; probe of %s was inconclusive (%w); "+
-					"if that temporary registration is absent, re-register %s with metadata %s "+
-					"instead of deleting %s",
-					dropErr, plan.tempIdentifier[1], loadErr, plan.identifier[1],
-					plan.metadataLocation, c.DataLocation(plan.schemaName))
+				dropErr = fmt.Errorf("%w; probe of %s was inconclusive (%w)",
+					dropErr, plan.tempIdentifier[1], loadErr)
 			}
 
 			rollbackErr := c.rollbackResetTables(ctx, cat, dropped, remaining)
+			if loadErr != nil && !errors.Is(loadErr, catalog.ErrNoSuchTable) && rollbackErr != nil {
+				dropErr = fmt.Errorf("%w; if that temporary registration is absent, re-register %s "+
+					"with metadata %s instead of deleting %s",
+					dropErr, plan.identifier[1], plan.metadataLocation, c.DataLocation(plan.schemaName))
+			}
 
 			return errors.Join(dropErr, rollbackErr)
 		}

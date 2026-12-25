@@ -127,6 +127,7 @@ type resetRegisterCall struct {
 type fakeResetCatalog struct {
 	tables        map[string]*table.Table
 	dropErr       map[string]error
+	dropKeep      map[string]bool
 	loadErr       map[string]error
 	onDrop        func(table.Identifier)
 	registerCalls []resetRegisterCall
@@ -161,11 +162,13 @@ func (f *fakeResetCatalog) DropTable(ctx context.Context, identifier table.Ident
 		return err
 	}
 
-	if tbl := f.tables[resetKey(identifier)]; tbl != nil {
-		f.droppedTables = append(f.droppedTables, tbl)
-	}
+	if !f.dropKeep[resetKey(identifier)] {
+		if tbl := f.tables[resetKey(identifier)]; tbl != nil {
+			f.droppedTables = append(f.droppedTables, tbl)
+		}
 
-	delete(f.tables, resetKey(identifier))
+		delete(f.tables, resetKey(identifier))
+	}
 
 	if f.onDrop != nil {
 		f.onDrop(identifier)
@@ -377,4 +380,38 @@ func TestDropAndPurgeResetTablesReportsMetadataOnInconclusiveProbe(t *testing.T)
 	require.ErrorContains(t, err, tbl.MetadataLocation())
 	require.ErrorContains(t, err, "re-register region")
 	require.ErrorContains(t, err, "instead of deleting")
+}
+
+func TestDropAndPurgeResetTablesSkipsReregisterGuidanceWhenRollbackRestores(t *testing.T) {
+	cfg := &Config{Warehouse: "s3://warehouse", Namespace: "tpch"}
+	original := table.Identifier{"tpch", "region"}
+	temp := table.Identifier{"tpch", "__stroppy_reset_region_deadbeef"}
+	tbl := fakeResetTable(t, "region", "11111111-1111-1111-1111-111111111111")
+
+	var cat *fakeResetCatalog
+
+	cat = &fakeResetCatalog{
+		tables: map[string]*table.Table{resetKey(temp): tbl},
+		dropErr: map[string]error{
+			resetKey(temp): errors.New("drop failed"),
+		},
+		dropKeep: map[string]bool{resetKey(temp): true},
+		loadErr:  map[string]error{},
+		onDrop: func(table.Identifier) {
+			cat.loadErr[resetKey(temp)] = errors.New("transient catalog error")
+		},
+	}
+	plans := []resetPlan{{
+		schemaName:       "region",
+		identifier:       original,
+		tempIdentifier:   temp,
+		expected:         IdentityOf(tbl),
+		metadataLocation: tbl.MetadataLocation(),
+	}}
+
+	err := cfg.dropAndPurgeResetTables(context.Background(), cat, plans)
+	require.ErrorContains(t, err, "transient catalog error")
+	require.NotContains(t, err.Error(), "re-register")
+	require.Contains(t, cat.tables, resetKey(original),
+		"rollback must restore the public table before omitting re-register guidance")
 }
