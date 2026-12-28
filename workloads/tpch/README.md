@@ -177,7 +177,7 @@ Refresh modes require the built-in SQL.
 
 Before replacing existing data, Stroppy checks every target through the SQL
 engine. Trino must see the REST catalog's current metadata files. Impala must
-resolve the same table locations and read the REST snapshots through its
+resolve the same table locations and current snapshot IDs through its
 configured alias. If an existing Impala source has no snapshot, or an earlier
 reset left temporary registrations, recover with `tpch/s3` first.
 
@@ -198,9 +198,10 @@ report instead of checking snapshot freshness and row counts. Catalog URL,
 `--catalog-warehouse`, warehouse location, namespace, schema and scale must
 still match. Trino still needs REST access: the live table UUIDs must match
 the report and Trino must see those tables' current metadata files before it
-can write. Both paths require the fresh load timestamp and table identities. A load with `--reset=false` qualifies if
-all eight tables started without snapshots; append loads and older reports without
-these fields cannot establish the seed. `tpch.benchmark.load_verification`
+can write. Both paths require the fresh load timestamp and table identities.
+A load with `--reset=false` qualifies if all eight tables started without
+snapshots; append loads and older reports without these fields cannot
+establish the seed. `tpch.benchmark.load_verification`
 records `combined`, `verified_report`, or `skipped` after successful setup.
 
 Leave other writers idle. `non_atomic_refresh: true` means queries can see

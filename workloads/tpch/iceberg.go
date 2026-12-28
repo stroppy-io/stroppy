@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/apache/iceberg-go/catalog"
@@ -499,9 +500,15 @@ func (i *icebergBenchmark) checkImpalaSource(
 		return inputModeError("Impala location differs from REST for " + name + "; refusing reset")
 	}
 
-	query := fmt.Sprintf("SELECT 1 FROM %s FOR SYSTEM_VERSION AS OF %d LIMIT 1", source, snapshot.SnapshotID)
-	if _, err := session.RawRows(ctx, query, nil); err != nil {
-		return fmt.Errorf("verify Impala snapshot for %s before reset: %w", name, err)
+	// Time travel alone would also accept a fork that retained the old snapshot.
+	history, err := session.RawRows(ctx, "DESCRIBE HISTORY "+source, nil)
+	if err != nil {
+		return err
+	}
+
+	if len(history) == 0 || len(history[len(history)-1]) < 2 ||
+		fmt.Sprint(history[len(history)-1][1]) != strconv.FormatInt(snapshot.SnapshotID, 10) {
+		return inputModeError("Impala current snapshot differs from REST for " + name + "; refusing reset")
 	}
 
 	// Do not retain the old registration across replacement of the REST table.
@@ -544,37 +551,15 @@ func (i *icebergBenchmark) cleanup(ctx context.Context, b *bench.Bench) error {
 		return nil
 	}
 
-	var err error
-
-	if i.created {
-		for _, name := range tpchTables {
-			for _, prefix := range []string{"", "source_"} {
-				err = errors.Join(err, dropImpala(ctx, b, "TABLE", i.database+"."+prefix+name))
-			}
-		}
-	}
-
-	return errors.Join(err, dropImpala(ctx, b, "DATABASE", i.database))
-}
-
-// A lost HS2 reply can leave the drop committed. Repeating IF EXISTS on a
-// fresh session is safe, but a failed refresh statement is never retried.
-func dropImpala(ctx context.Context, b *bench.Bench, kind, name string) error {
+	// A lost HS2 reply can leave the drop committed. Repeating IF EXISTS on a
+	// fresh session is safe, but a failed refresh statement is never retried.
 	for attempt := 0; ; attempt++ {
 		session, err := b.Session(ctx)
 		if err != nil {
 			return err
 		}
 
-		if kind == "DATABASE" {
-			// A pooled connection may still have the managed database selected.
-			err = session.Exec(ctx, "USE default", nil)
-		}
-
-		if err == nil {
-			err = session.Exec(ctx, "DROP "+kind+" IF EXISTS "+name, nil)
-		}
-
+		err = i.dropCopies(ctx, session)
 		if !errors.Is(err, bench.ErrSessionInvalidated) {
 			return err
 		}
@@ -584,4 +569,31 @@ func dropImpala(ctx context.Context, b *bench.Bench, kind, name string) error {
 			return errors.Join(err, closeErr)
 		}
 	}
+}
+
+func (i *icebergBenchmark) dropCopies(ctx context.Context, session *bench.Session) error {
+	// Pooled sessions may still select the private database and wait for every
+	// coordinator on each DROP. All readers have already joined at cleanup.
+	if err := session.Exec(ctx, "SET SYNC_DDL=0", nil); err != nil {
+		return err
+	}
+
+	if err := session.Exec(ctx, "USE default", nil); err != nil {
+		return err
+	}
+
+	var err error
+
+	if i.created {
+		for _, name := range tpchTables {
+			for _, prefix := range []string{"", "source_"} {
+				err = errors.Join(err, session.Exec(ctx, "DROP TABLE IF EXISTS "+i.database+"."+prefix+name, nil))
+				if errors.Is(err, bench.ErrSessionInvalidated) {
+					return err
+				}
+			}
+		}
+	}
+
+	return errors.Join(err, session.Exec(ctx, "DROP DATABASE IF EXISTS "+i.database, nil))
 }

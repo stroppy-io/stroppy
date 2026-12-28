@@ -183,7 +183,8 @@ func TestIcebergCleanupAfterLostCreateReply(t *testing.T) {
 	}
 
 	require.Equal(t, []string{
-		"SET SYNC_DDL=1", "CREATE DATABASE test_copy LOCATION 's3a://warehouse/test_copy'", "USE default",
+		"SET SYNC_DDL=1", "CREATE DATABASE test_copy LOCATION 's3a://warehouse/test_copy'",
+		"SET SYNC_DDL=0", "USE default",
 		"DROP DATABASE IF EXISTS test_copy",
 	}, sql)
 }
@@ -249,9 +250,13 @@ func TestIcebergCleanupReopensInvalidSession(t *testing.T) {
 	_, err := testkit.Record(t.Context(), test, recorder, bench.RunOptions{})
 	require.NoError(t, err)
 
-	var sessions []uint64
+	var sessions, configured []uint64
 
 	for _, op := range recorder.Operations() {
+		if op.SQL == "SET SYNC_DDL=0" {
+			configured = append(configured, op.Session)
+		}
+
 		if op.SQL == first || op.SQL == "DROP DATABASE IF EXISTS test_copy" {
 			sessions = append(sessions, op.Session)
 		}
@@ -260,6 +265,7 @@ func TestIcebergCleanupReopensInvalidSession(t *testing.T) {
 	require.Len(t, sessions, 3)
 	require.NotEqual(t, sessions[0], sessions[1])
 	require.Equal(t, sessions[1], sessions[2])
+	require.Equal(t, sessions[:2], configured)
 }
 
 func bindingCatalog(t *testing.T, warehouse string) string {
@@ -492,6 +498,32 @@ func TestTrinoTrustStillBindsTarget(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestImpalaRejectsHistoricalSnapshotBeforeReset(t *testing.T) {
+	uri := bindingCatalog(t, "s3a://warehouse")
+	raw, err := files.ReadFile("schema.impala.sql")
+	require.NoError(t, err)
+
+	recorder := &record.Recorder{}
+	recorder.Reply("DESCRIBE FORMATTED test_copy.source_region", record.Response{Rows: [][]any{
+		{"Location:", "s3a://warehouse/tpch/region"},
+	}})
+	recorder.Reply("DESCRIBE HISTORY test_copy.source_region", record.Response{Rows: [][]any{
+		{"earlier", "42", "NULL", "TRUE"}, {"current", "43", "42", "TRUE"},
+	}})
+
+	test := bench.Test{Name: "impala-snapshot", Define: func(d *bench.Def) error {
+		w := &workload{driverType: bench.DriverImpala, schema: bench.ParseSQL(string(raw))}
+		w.iceberg.loader = s3Workload{reset: true, namespace: "tpch", catalogURI: uri, warehouse: "s3a://warehouse"}
+		w.iceberg.database, w.iceberg.created = "test_copy", true
+		g := d.Execution.Graph("impala")
+		g.Mode("full", "full", w.iceberg.setup(d, g, w)...)
+
+		return g.Run("full")
+	}}
+	_, err = testkit.Record(t.Context(), test, recorder, bench.RunOptions{})
+	require.ErrorContains(t, err, "Impala current snapshot")
 }
 
 func TestImpalaMismatchBlocksReset(t *testing.T) {
