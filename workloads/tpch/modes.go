@@ -271,22 +271,28 @@ func (w *workload) validateModeRefresh(d *bench.Def, options modeOptions) error 
 	return nil
 }
 
-func validateFullSelection(d *bench.Def, setup []string) error {
-	for _, name := range append(setup, "full/prepare_streams") {
-		if !d.Execution.Enabled(name) {
-			return inputModeError("full mode cannot exclude required work: " + name)
+func validateRequiredSelection(d *bench.Def, mode string, names []string) error {
+	names = append(names, mode+"/prepare_streams")
+
+	runs := 1
+	if mode == "full" {
+		runs = 2
+	}
+
+	for number := 1; number <= runs; number++ {
+		prefix := fmt.Sprintf("%s/run_%d/", mode, number)
+		if mode != "throughput" {
+			names = append(names, prefix+"power_rf1", prefix+"power_queries", prefix+"power_rf2")
+		}
+
+		if mode != "power" {
+			names = append(names, prefix+"throughput_queries", prefix+"throughput_refresh", prefix+"throughput_join")
 		}
 	}
 
-	for number := 1; number <= 2; number++ {
-		for _, phase := range []string{
-			"power_rf1", "power_queries", "power_rf2",
-			"throughput_queries", "throughput_refresh", "throughput_join",
-		} {
-			name := fmt.Sprintf("full/run_%d/%s", number, phase)
-			if !d.Execution.Enabled(name) {
-				return inputModeError("full mode cannot exclude required work: " + name)
-			}
+	for _, name := range names {
+		if !d.Execution.Enabled(name) {
+			return inputModeError(mode + " mode cannot exclude required work: " + name)
 		}
 	}
 
@@ -362,12 +368,12 @@ func (w *workload) validateFullMode(d *bench.Def, options modeOptions) error {
 		return inputModeError("full mode needs an eligible scale, minimum streams, fresh load and load-derived seed")
 	}
 
-	setup := []string{"drop_schema", "create_schema", "load_data", "create_indexes", "analyze"}
 	if queryOnlyDriver(w.driverType) {
-		setup = nil
+		return nil
 	}
 
-	return validateFullSelection(d, setup)
+	return validateRequiredSelection(d, options.name,
+		[]string{"drop_schema", "create_schema", "load_data", "create_indexes", "analyze"})
 }
 
 func (w *workload) validateQueryBodies() error {

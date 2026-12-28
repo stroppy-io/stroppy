@@ -150,6 +150,8 @@ PostgreSQL. For Iceberg refreshes use named modes, not legacy `--refresh-functio
 `power`, `throughput`, and `full` load a fresh dataset and run RF1 and RF2.
 The commands below assume S3 credentials in the environment and separate,
 dedicated namespaces. Only `full` runs the two complete schedules for QphH@Size.
+Iceberg customer keys are 32-bit, so the largest standard scale is SF=10,000.
+Refresh modes require every setup and phase step, including both RF1 and RF2.
 
 ```bash
 ./build/stroppy run tpch/tx -d trino \

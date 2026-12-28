@@ -68,7 +68,7 @@ func (i *icebergBenchmark) validate(driver bench.DriverTypeName, mode string) er
 		}
 	}
 
-	return i.loader.config().Validate()
+	return i.loader.validate()
 }
 
 func (i *icebergBenchmark) verification() string {
@@ -99,13 +99,7 @@ func (i *icebergBenchmark) validateSelection(d *bench.Def, driver bench.DriverTy
 		names = append(names, "prepare_iceberg")
 	}
 
-	for _, name := range append(names, options.name+"/prepare_streams") {
-		if !d.Execution.Enabled(name) {
-			return inputModeError("Iceberg refresh requires " + name)
-		}
-	}
-
-	return nil
+	return validateRequiredSelection(d, options.name, names)
 }
 
 func (i *icebergBenchmark) setup(d *bench.Def, g *bench.Graph, w *workload) []bench.NodeRef {

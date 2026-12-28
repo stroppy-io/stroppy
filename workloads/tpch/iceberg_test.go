@@ -106,13 +106,20 @@ func TestIcebergRefreshRejectsFilteredSetup(t *testing.T) {
 	catalog, err := bench.NewCatalog(Test)
 	require.NoError(t, err)
 
-	for _, name := range []string{"read_load_report", "provision_iceberg", "cleanup_iceberg", "full/run_2/power_rf2"} {
+	for _, test := range []struct{ mode, omitted string }{
+		{"full", "read_load_report"},
+		{"full", "provision_iceberg"},
+		{"full", "cleanup_iceberg"},
+		{"full", "full/run_2/power_rf2"},
+		{"power", "power/run_1/power_rf2"},
+		{"throughput", "throughput/run_1/throughput_refresh"},
+	} {
 		_, err := catalog.ResolveRun(Test.Name, bench.RunOptions{
 			Drivers: map[string]bench.DriverConfig{"default": {Kind: bench.DriverImpala}},
-			Params:  bench.ParamInputs{CLI: map[string]string{"mode": "full", "load-report": "load.json"}},
-			NoSteps: []string{name},
+			Params:  bench.ParamInputs{CLI: map[string]string{"mode": test.mode, "load-report": "load.json"}},
+			NoSteps: []string{test.omitted},
 		})
-		require.ErrorIs(t, err, errBenchmarkMode, name)
+		require.ErrorIs(t, err, errBenchmarkMode, test.omitted)
 	}
 }
 
@@ -158,4 +165,26 @@ func TestIcebergCleanupAfterLostCreateReply(t *testing.T) {
 		"CREATE DATABASE test_copy LOCATION 's3a://warehouse/test_copy'", "USE default",
 		"DROP DATABASE IF EXISTS test_copy",
 	}, sql)
+}
+
+func TestIcebergCustomerKeyBound(t *testing.T) {
+	catalog, err := bench.NewCatalog(Test, S3)
+	require.NoError(t, err)
+
+	for _, name := range []string{Test.Name, S3.Name} {
+		params := map[string]string{"scale-factor": "10000"}
+
+		options := bench.RunOptions{Params: bench.ParamInputs{CLI: params}}
+		if name == Test.Name {
+			params["mode"] = "full"
+			options.Drivers = map[string]bench.DriverConfig{"default": {Kind: bench.DriverImpala}}
+		}
+
+		_, err = catalog.ResolveRun(name, options)
+		require.NoError(t, err)
+
+		params["scale-factor"] = "30000"
+		_, err = catalog.ResolveRun(name, options)
+		require.ErrorIs(t, err, errS3Configuration)
+	}
 }

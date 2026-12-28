@@ -122,12 +122,8 @@ func defineS3(d *bench.Def) error {
 		w.reset = false
 	}
 
-	if err := w.config().Validate(); err != nil {
+	if err := w.validate(); err != nil {
 		return err
-	}
-
-	if math.IsNaN(w.scaleFactor) || math.IsInf(w.scaleFactor, 0) || w.scaleFactor <= 0 {
-		return fmt.Errorf("%w: scale factor must be finite and positive, got %g", errS3Configuration, w.scaleFactor)
 	}
 
 	w.declareReport(d)
@@ -141,6 +137,19 @@ func defineS3(d *bench.Def) error {
 	d.Execution.Step("close_catalog", w.closeCatalog, bench.Always(30*time.Second))
 
 	return d.Execution.Err()
+}
+
+func (w *s3Workload) validate() error {
+	if math.IsNaN(w.scaleFactor) || math.IsInf(w.scaleFactor, 0) || w.scaleFactor <= 0 {
+		return fmt.Errorf("%w: scale factor must be finite and positive, got %g", errS3Configuration, w.scaleFactor)
+	}
+
+	// c_custkey and o_custkey are Iceberg INT; DBGEN emits 150,000 customers per scale unit.
+	if math.Floor(150_000*w.scaleFactor) > math.MaxInt32 {
+		return fmt.Errorf("%w: scale factor %g exceeds the Iceberg customer key range", errS3Configuration, w.scaleFactor)
+	}
+
+	return w.config().Validate()
 }
 
 func (w *s3Workload) parameters(d *bench.Def, driver bench.DriverTypeName) {
