@@ -79,6 +79,24 @@ func TestYDBInterruptedResetInvalidatesContinuation(t *testing.T) {
 	require.Equal(t, []string{"DROP TABLE IF EXISTS stroppy_tpcds_refresh", drops[0], drops[1]}, statements)
 }
 
+func TestYDBLoadOnlyInvalidatesBeforeUpsert(t *testing.T) {
+	work := &workload{driver: bench.DriverYDB, scaleFactor: 0.01}
+	recorder := &record.Recorder{}
+	recorder.Reply("DROP TABLE IF EXISTS stroppy_tpcds_refresh", record.Response{Err: context.Canceled})
+
+	test := bench.Test{Name: "load-only", Define: func(d *bench.Def) error {
+		d.Execution.Step("load_data", work.load)
+
+		return d.Execution.Err()
+	}}
+	_, err := testkit.Record(t.Context(), test, recorder, bench.RunOptions{})
+	require.ErrorIs(t, err, context.Canceled)
+
+	for _, op := range recorder.Operations() {
+		require.Empty(t, op.Table)
+	}
+}
+
 func TestYDBContinuationNeedsMatchingCompletedLoad(t *testing.T) {
 	work := &workload{driver: bench.DriverYDB, scaleFactor: 1, benchmark: &benchmarkState{FirstSet: 1}}
 	recorder := &record.Recorder{}

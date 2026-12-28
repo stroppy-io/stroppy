@@ -577,6 +577,13 @@ func (w *workload) refreshSchema(ctx context.Context, b *bench.Bench) error {
 }
 
 func (w *workload) load(ctx context.Context, b *bench.Bench) error {
+	// A load-only BulkUpsert can restore rows removed by earlier refreshes.
+	if w.driver == bench.DriverYDB && w.schemaFile == "" && !w.maintenanceReset {
+		if err := b.Exec(ctx, "DROP TABLE IF EXISTS stroppy_tpcds_refresh", nil); err != nil {
+			return err
+		}
+	}
+
 	total := float64(len(tpcdsTables))
 	for index, table := range tpcdsTables {
 		b.Progress(ctx, bench.ProgressUpdate{Activity: table, Unit: "tables", Current: float64(index), Total: &total})
