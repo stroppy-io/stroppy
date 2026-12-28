@@ -172,8 +172,8 @@ CREATE TABLE s_inventory (
     PRIMARY KEY (row_id)
 );
 
--- The last item history can end mid-chain at fractional scale. Use the newest
--- loaded version per business key so the fact key is never lost.
+-- Fractional scales can end mid-history. Join the newest loaded revision per
+-- business key, even when the last revision already has an end date.
 --+ LF_SS
 --= rows
 SELECT
@@ -202,7 +202,9 @@ SELECT
     ((s_purchase_lineitem.plin_sale_price * s_purchase_lineitem.plin_quantity)-s_purchase_lineitem.plin_coupon_amt)-(s_purchase_lineitem.plin_quantity*item.i_wholesale_cost) AS ss_net_profit
 FROM s_purchase
 LEFT JOIN customer ON (s_purchase.purc_customer_id = customer.c_customer_id)
-LEFT JOIN store ON (s_purchase.purc_store_id = store.s_store_id)
+LEFT JOIN (SELECT s_store_id, MAX(s_store_sk) AS s_store_sk,
+                  MAX_BY(s_tax_precentage, s_store_sk) AS s_tax_precentage
+           FROM store GROUP BY s_store_id) AS store ON (s_purchase.purc_store_id = store.s_store_id)
 LEFT JOIN date_dim ON (s_purchase.purc_purchase_date = date_dim.d_date)
 LEFT JOIN time_dim ON (s_purchase.purc_purchase_time = time_dim.t_time)
 JOIN s_purchase_lineitem ON (s_purchase.purc_purchase_id = s_purchase_lineitem.plin_purchase_id)
@@ -210,8 +212,7 @@ LEFT JOIN promotion ON s_purchase_lineitem.plin_promotion_id = promotion.p_promo
 LEFT JOIN (SELECT i_item_id, MAX(i_item_sk) AS i_item_sk,
                   MAX_BY(i_current_price, i_item_sk) AS i_current_price,
                   MAX_BY(i_wholesale_cost, i_item_sk) AS i_wholesale_cost
-           FROM item GROUP BY i_item_id) AS item ON s_purchase_lineitem.plin_item_id = item.i_item_id
-WHERE store.s_rec_end_date is NULL;
+           FROM item GROUP BY i_item_id) AS item ON s_purchase_lineitem.plin_item_id = item.i_item_id;
 
 --+ LF_SR
 --= rows
@@ -243,14 +244,13 @@ LEFT JOIN time_dim ON (
     CAST(Unicode::Substring(s_store_returns.sret_return_time, 0u, 2u) AS Int64) * 3600 +
     CAST(Unicode::Substring(s_store_returns.sret_return_time, 3u, 2u) AS Int64) * 60 +
     CAST(Unicode::Substring(s_store_returns.sret_return_time, 6u, 2u) AS Int64) = time_dim.t_time)
-LEFT JOIN (SELECT i_item_id, MAX(i_item_sk) AS i_item_sk,
-                  MAX_BY(i_current_price, i_item_sk) AS i_current_price,
-                  MAX_BY(i_wholesale_cost, i_item_sk) AS i_wholesale_cost
+LEFT JOIN (SELECT i_item_id, MAX(i_item_sk) AS i_item_sk
            FROM item GROUP BY i_item_id) AS item ON (s_store_returns.sret_item_id = item.i_item_id)
 LEFT JOIN customer ON (s_store_returns.sret_customer_id = customer.c_customer_id)
-LEFT JOIN store ON (s_store_returns.sret_store_id = store.s_store_id)
-LEFT JOIN reason ON (s_store_returns.sret_reason_id = reason.r_reason_id)
-WHERE store.s_rec_end_date IS NULL;
+LEFT JOIN (SELECT s_store_id, MAX(s_store_sk) AS s_store_sk,
+                  MAX_BY(s_tax_precentage, s_store_sk) AS s_tax_precentage
+           FROM store GROUP BY s_store_id) AS store ON (s_store_returns.sret_store_id = store.s_store_id)
+LEFT JOIN reason ON (s_store_returns.sret_reason_id = reason.r_reason_id);
 
 --+ LF_WS
 --= rows
@@ -286,7 +286,7 @@ SELECT
     s_web_order_lineitem.wlin_ship_cost * s_web_order_lineitem.wlin_quantity AS ws_ext_ship_cost,
     (s_web_order_lineitem.wlin_sales_price * s_web_order_lineitem.wlin_quantity)-s_web_order_lineitem.wlin_coupon_amt AS ws_net_paid,
     ((s_web_order_lineitem.wlin_sales_price * s_web_order_lineitem.wlin_quantity)-s_web_order_lineitem.wlin_coupon_amt)*(1+web_site.web_tax_percentage) AS ws_net_paid_inc_tax,
-    ((s_web_order_lineitem.wlin_sales_price * s_web_order_lineitem.wlin_quantity)-s_web_order_lineitem.wlin_coupon_amt)-(s_web_order_lineitem.wlin_quantity*item.i_wholesale_cost) AS ws_net_paid_inc_ship,
+    ((s_web_order_lineitem.wlin_sales_price * s_web_order_lineitem.wlin_quantity)-s_web_order_lineitem.wlin_coupon_amt) + (s_web_order_lineitem.wlin_ship_cost * s_web_order_lineitem.wlin_quantity) AS ws_net_paid_inc_ship,
     (s_web_order_lineitem.wlin_sales_price * s_web_order_lineitem.wlin_quantity)-s_web_order_lineitem.wlin_coupon_amt + (s_web_order_lineitem.wlin_ship_cost * s_web_order_lineitem.wlin_quantity) + item.i_current_price * web_site.web_tax_percentage AS ws_net_paid_inc_ship_tax,
     ((s_web_order_lineitem.wlin_sales_price * s_web_order_lineitem.wlin_quantity)-s_web_order_lineitem.wlin_coupon_amt)-(item.i_wholesale_cost * s_web_order_lineitem.wlin_quantity) AS ws_net_profit
 FROM s_web_order
@@ -294,7 +294,9 @@ LEFT JOIN date_dim d1 ON (s_web_order.word_order_date = d1.d_date)
 LEFT JOIN time_dim ON (s_web_order.word_order_time = time_dim.t_time)
 LEFT JOIN customer c1 ON (s_web_order.word_bill_customer_id = c1.c_customer_id)
 LEFT JOIN customer c2 ON (s_web_order.word_ship_customer_id = c2.c_customer_id)
-LEFT JOIN (SELECT * FROM web_site WHERE web_site.web_rec_end_date IS NULL) AS web_site ON (s_web_order.word_web_site_id = web_site.web_site_id)
+LEFT JOIN (SELECT web_site_id, MAX(web_site_sk) AS web_site_sk,
+                  MAX_BY(web_tax_percentage, web_site_sk) AS web_tax_percentage
+           FROM web_site GROUP BY web_site_id) AS web_site ON (s_web_order.word_web_site_id = web_site.web_site_id)
 LEFT JOIN ship_mode ON (s_web_order.word_ship_mode_id = ship_mode.sm_ship_mode_id)
 JOIN s_web_order_lineitem ON (s_web_order.word_order_id = s_web_order_lineitem.wlin_order_id)
 LEFT JOIN date_dim d2 ON (s_web_order_lineitem.wlin_ship_date = d2.d_date)
@@ -302,7 +304,8 @@ LEFT JOIN (SELECT i_item_id, MAX(i_item_sk) AS i_item_sk,
                   MAX_BY(i_current_price, i_item_sk) AS i_current_price,
                   MAX_BY(i_wholesale_cost, i_item_sk) AS i_wholesale_cost
            FROM item GROUP BY i_item_id) AS item ON (s_web_order_lineitem.wlin_item_id = item.i_item_id)
-LEFT JOIN (SELECT * FROM web_page WHERE web_page.wp_rec_end_date IS NULL) AS web_page ON (s_web_order_lineitem.wlin_web_page_id = web_page.wp_web_page_id)
+LEFT JOIN (SELECT wp_web_page_id, MAX(wp_web_page_sk) AS wp_web_page_sk
+           FROM web_page GROUP BY wp_web_page_id) AS web_page ON (s_web_order_lineitem.wlin_web_page_id = web_page.wp_web_page_id)
 LEFT JOIN warehouse ON (s_web_order_lineitem.wlin_warehouse_id = warehouse.w_warehouse_id)
 LEFT JOIN promotion ON (s_web_order_lineitem.wlin_promotion_id = promotion.p_promo_id);
 
@@ -338,15 +341,13 @@ LEFT JOIN time_dim ON (
     CAST(Unicode::Substring(s_web_returns.wret_return_time, 0u, 2u) AS Int64) * 3600 +
     CAST(Unicode::Substring(s_web_returns.wret_return_time, 3u, 2u) AS Int64) * 60 +
     CAST(Unicode::Substring(s_web_returns.wret_return_time, 6u, 2u) AS Int64) = time_dim.t_time)
-LEFT JOIN (SELECT i_item_id, MAX(i_item_sk) AS i_item_sk,
-                  MAX_BY(i_current_price, i_item_sk) AS i_current_price,
-                  MAX_BY(i_wholesale_cost, i_item_sk) AS i_wholesale_cost
+LEFT JOIN (SELECT i_item_id, MAX(i_item_sk) AS i_item_sk
            FROM item GROUP BY i_item_id) AS item ON (s_web_returns.wret_item_id = item.i_item_id)
 LEFT JOIN customer c1 ON (s_web_returns.wret_return_customer_id = c1.c_customer_id)
 LEFT JOIN customer c2 ON (s_web_returns.wret_refund_customer_id = c2.c_customer_id)
 LEFT JOIN reason ON (s_web_returns.wret_reason_id = reason.r_reason_id)
-LEFT JOIN web_page ON (s_web_returns.wret_web_page_id = web_page.wp_web_page_id)
-WHERE web_page.wp_rec_end_date IS NULL;
+LEFT JOIN (SELECT wp_web_page_id, MAX(wp_web_page_sk) AS wp_web_page_sk
+           FROM web_page GROUP BY wp_web_page_id) AS web_page ON (s_web_returns.wret_web_page_id = web_page.wp_web_page_id);
 
 --+ LF_CS
 --= rows
@@ -391,7 +392,9 @@ LEFT JOIN date_dim d1 ON
 LEFT JOIN time_dim ON (s_catalog_order.cord_order_time = time_dim.t_time)
 LEFT JOIN customer c1 ON (s_catalog_order.cord_bill_customer_id = c1.c_customer_id)
 LEFT JOIN customer c2 ON (s_catalog_order.cord_ship_customer_id = c2.c_customer_id)
-LEFT JOIN (SELECT * FROM call_center WHERE call_center.cc_rec_end_date IS NULL) AS call_center ON (s_catalog_order.cord_call_center_id = call_center.cc_call_center_id)
+LEFT JOIN (SELECT cc_call_center_id, MAX(cc_call_center_sk) AS cc_call_center_sk,
+                  MAX_BY(cc_tax_percentage, cc_call_center_sk) AS cc_tax_percentage
+           FROM call_center GROUP BY cc_call_center_id) AS call_center ON (s_catalog_order.cord_call_center_id = call_center.cc_call_center_id)
 LEFT JOIN ship_mode ON (s_catalog_order.cord_ship_mode_id = ship_mode.sm_ship_mode_id)
 JOIN s_catalog_order_lineitem ON (s_catalog_order.cord_order_id = s_catalog_order_lineitem.clin_order_id)
 LEFT JOIN date_dim d2 ON
@@ -442,18 +445,17 @@ LEFT JOIN time_dim ON (
     CAST(Unicode::Substring(s_catalog_returns.cret_return_time, 0u, 2u) AS Int64) * 3600 +
     CAST(Unicode::Substring(s_catalog_returns.cret_return_time, 3u, 2u) AS Int64) * 60 +
     CAST(Unicode::Substring(s_catalog_returns.cret_return_time, 6u, 2u) AS Int64) = time_dim.t_time)
-LEFT JOIN (SELECT i_item_id, MAX(i_item_sk) AS i_item_sk,
-                  MAX_BY(i_current_price, i_item_sk) AS i_current_price,
-                  MAX_BY(i_wholesale_cost, i_item_sk) AS i_wholesale_cost
+LEFT JOIN (SELECT i_item_id, MAX(i_item_sk) AS i_item_sk
            FROM item GROUP BY i_item_id) AS item ON (s_catalog_returns.cret_item_id = item.i_item_id)
 LEFT JOIN customer c1 ON (s_catalog_returns.cret_return_customer_id = c1.c_customer_id)
 LEFT JOIN customer c2 ON (s_catalog_returns.cret_refund_customer_id = c2.c_customer_id)
 LEFT JOIN reason ON (s_catalog_returns.cret_reason_id = reason.r_reason_id)
-LEFT JOIN call_center ON (s_catalog_returns.cret_call_center_id = call_center.cc_call_center_id)
+LEFT JOIN (SELECT cc_call_center_id, MAX(cc_call_center_sk) AS cc_call_center_sk,
+                  MAX_BY(cc_tax_percentage, cc_call_center_sk) AS cc_tax_percentage
+           FROM call_center GROUP BY cc_call_center_id) AS call_center ON (s_catalog_returns.cret_call_center_id = call_center.cc_call_center_id)
 LEFT JOIN catalog_page ON (s_catalog_returns.cret_catalog_page_id = catalog_page.cp_catalog_page_id)
 LEFT JOIN ship_mode ON (s_catalog_returns.cret_shipmode_id = ship_mode.sm_ship_mode_id)
-LEFT JOIN warehouse ON (s_catalog_returns.cret_warehouse_id = warehouse.w_warehouse_id)
-WHERE call_center.cc_rec_end_date IS NULL;
+LEFT JOIN warehouse ON (s_catalog_returns.cret_warehouse_id = warehouse.w_warehouse_id);
 
 --+ LF_I
 --= rows
@@ -464,8 +466,6 @@ SELECT
     s_inventory.invn_qty_on_hand AS inv_quantity_on_hand
 FROM s_inventory
 LEFT JOIN warehouse ON (s_inventory.invn_warehouse_id=warehouse.w_warehouse_id)
-LEFT JOIN (SELECT i_item_id, MAX(i_item_sk) AS i_item_sk,
-                  MAX_BY(i_current_price, i_item_sk) AS i_current_price,
-                  MAX_BY(i_wholesale_cost, i_item_sk) AS i_wholesale_cost
+LEFT JOIN (SELECT i_item_id, MAX(i_item_sk) AS i_item_sk
            FROM item GROUP BY i_item_id) AS item ON (s_inventory.invn_item_id=item.i_item_id)
 LEFT JOIN date_dim ON (date_dim.d_date=s_inventory.invn_date);

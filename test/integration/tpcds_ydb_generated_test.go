@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"database/sql"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -10,6 +11,8 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	ydbsdk "github.com/ydb-platform/ydb-go-sdk/v3"
 
 	"github.com/stroppy-io/stroppy/v6/pkg/report"
 )
@@ -94,9 +97,30 @@ func TestTPCDSYDBBenchmark(t *testing.T) {
 	for _, store := range []string{"column", "row"} {
 		t.Run(store, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "benchmark.json")
-			runStroppy(t, 10*time.Minute, "run", "tpcds", "-d", "ydb", "-D", "url="+envOr(envYDBAllURL, defaultYDBAllURL),
+			runStroppy(t, 16*time.Minute, "run", "tpcds", "-d", "ydb", "-D", "url="+envOr(envYDBAllURL, defaultYDBAllURL),
 				"--benchmark=true", "--scale-factor", "0.01", "--streams", "4", "--ydb-store-mode", store, "--report-file", path)
 			assertTPCDSBenchmark(t, path, true)
+
+			connector, err := ydbsdk.Connector(NewYDB(t), ydbsdk.WithQueryService(true))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			db := sql.OpenDB(connector)
+			defer db.Close()
+
+			// These set-1 keys include truncated dimension histories at SF=0.01.
+			assertTPCDSYDBRow(t, db, `SELECT COUNT(*) FROM store_sales
+WHERE ss_ticket_number BETWEEN 10001 AND 10042 AND ss_store_sk IS NOT NULL`, 1, map[int]string{0: "504"})
+			assertTPCDSYDBRow(t, db, `SELECT COUNT(*) FROM store_returns
+WHERE sr_ticket_number BETWEEN 10001 AND 10042 AND sr_store_sk IS NOT NULL`, 1, map[int]string{0: "51"})
+			assertTPCDSYDBRow(t, db, `SELECT COUNT(*) FROM catalog_returns
+WHERE cr_order_number BETWEEN 10001 AND 10042 AND cr_call_center_sk IS NOT NULL`, 1, map[int]string{0: "26"})
+			assertTPCDSYDBRow(t, db, `SELECT COUNT(*) FROM web_returns
+WHERE wr_order_number BETWEEN 1001 AND 1004 AND wr_web_page_sk IS NOT NULL`, 1, map[int]string{0: "2"})
+			assertTPCDSYDBRow(t, db, `SELECT COUNT(*) FROM web_sales
+WHERE ws_order_number=1001 AND ws_ext_ship_cost>0
+AND ABS(ws_net_paid_inc_ship - ws_net_paid - ws_ext_ship_cost)<0.001`, 1, map[int]string{0: "12"})
 		})
 	}
 }
