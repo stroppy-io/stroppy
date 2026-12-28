@@ -176,6 +176,9 @@ CREATE TABLE s_inventory (
 -- business key, even when the last revision already has an end date.
 --+ LF_SS
 --= rows
+SELECT sale.*,
+       sale.ss_net_paid + sale.ss_ext_tax AS ss_net_paid_inc_tax
+FROM (
 SELECT
     date_dim.d_date_sk AS ss_sold_date_sk,
     time_dim.t_time_sk AS ss_sold_time_sk,
@@ -195,10 +198,10 @@ SELECT
     s_purchase_lineitem.plin_sale_price * s_purchase_lineitem.plin_quantity AS ss_ext_sales_price,
     item.i_wholesale_cost * s_purchase_lineitem.plin_quantity AS ss_ext_wholesale_cost,
     item.i_current_price * s_purchase_lineitem.plin_quantity AS ss_ext_list_price,
-    item.i_current_price * store.s_tax_precentage AS ss_ext_tax,
+    ((s_purchase_lineitem.plin_sale_price * s_purchase_lineitem.plin_quantity)-s_purchase_lineitem.plin_coupon_amt)
+        * store.s_tax_precentage AS ss_ext_tax,
     s_purchase_lineitem.plin_coupon_amt AS ss_coupon_amt,
     (s_purchase_lineitem.plin_sale_price * s_purchase_lineitem.plin_quantity)-s_purchase_lineitem.plin_coupon_amt AS ss_net_paid,
-    ((s_purchase_lineitem.plin_sale_price * s_purchase_lineitem.plin_quantity)-s_purchase_lineitem.plin_coupon_amt)*(1+store.s_tax_precentage) AS ss_net_paid_inc_tax,
     ((s_purchase_lineitem.plin_sale_price * s_purchase_lineitem.plin_quantity)-s_purchase_lineitem.plin_coupon_amt)-(s_purchase_lineitem.plin_quantity*item.i_wholesale_cost) AS ss_net_profit
 FROM s_purchase
 LEFT JOIN customer ON (s_purchase.purc_customer_id = customer.c_customer_id)
@@ -212,7 +215,8 @@ LEFT JOIN promotion ON s_purchase_lineitem.plin_promotion_id = promotion.p_promo
 LEFT JOIN (SELECT i_item_id, MAX(i_item_sk) AS i_item_sk,
                   MAX_BY(i_current_price, i_item_sk) AS i_current_price,
                   MAX_BY(i_wholesale_cost, i_item_sk) AS i_wholesale_cost
-           FROM item GROUP BY i_item_id) AS item ON s_purchase_lineitem.plin_item_id = item.i_item_id;
+           FROM item GROUP BY i_item_id) AS item ON s_purchase_lineitem.plin_item_id = item.i_item_id
+) AS sale;
 
 --+ LF_SR
 --= rows
@@ -254,6 +258,11 @@ LEFT JOIN reason ON (s_store_returns.sret_reason_id = reason.r_reason_id);
 
 --+ LF_WS
 --= rows
+SELECT sale.*,
+       sale.ws_net_paid + sale.ws_ext_tax AS ws_net_paid_inc_tax,
+       sale.ws_net_paid + sale.ws_ext_ship_cost AS ws_net_paid_inc_ship,
+       sale.ws_net_paid + sale.ws_ext_ship_cost + sale.ws_ext_tax AS ws_net_paid_inc_ship_tax
+FROM (
 SELECT
     d1.d_date_sk AS ws_sold_date_sk,
     time_dim.t_time_sk AS ws_sold_time_sk,
@@ -281,13 +290,11 @@ SELECT
     s_web_order_lineitem.wlin_sales_price * s_web_order_lineitem.wlin_quantity AS ws_ext_sales_price,
     item.i_wholesale_cost * s_web_order_lineitem.wlin_quantity AS ws_ext_wholesale_cost,
     item.i_current_price * s_web_order_lineitem.wlin_quantity AS ws_ext_list_price,
-    item.i_current_price * web_site.web_tax_percentage AS ws_ext_tax,
+    ((s_web_order_lineitem.wlin_sales_price * s_web_order_lineitem.wlin_quantity)-s_web_order_lineitem.wlin_coupon_amt)
+        * web_site.web_tax_percentage AS ws_ext_tax,
     s_web_order_lineitem.wlin_coupon_amt AS ws_coupon_amt,
     s_web_order_lineitem.wlin_ship_cost * s_web_order_lineitem.wlin_quantity AS ws_ext_ship_cost,
     (s_web_order_lineitem.wlin_sales_price * s_web_order_lineitem.wlin_quantity)-s_web_order_lineitem.wlin_coupon_amt AS ws_net_paid,
-    ((s_web_order_lineitem.wlin_sales_price * s_web_order_lineitem.wlin_quantity)-s_web_order_lineitem.wlin_coupon_amt)*(1+web_site.web_tax_percentage) AS ws_net_paid_inc_tax,
-    ((s_web_order_lineitem.wlin_sales_price * s_web_order_lineitem.wlin_quantity)-s_web_order_lineitem.wlin_coupon_amt) + (s_web_order_lineitem.wlin_ship_cost * s_web_order_lineitem.wlin_quantity) AS ws_net_paid_inc_ship,
-    (s_web_order_lineitem.wlin_sales_price * s_web_order_lineitem.wlin_quantity)-s_web_order_lineitem.wlin_coupon_amt + (s_web_order_lineitem.wlin_ship_cost * s_web_order_lineitem.wlin_quantity) + item.i_current_price * web_site.web_tax_percentage AS ws_net_paid_inc_ship_tax,
     ((s_web_order_lineitem.wlin_sales_price * s_web_order_lineitem.wlin_quantity)-s_web_order_lineitem.wlin_coupon_amt)-(item.i_wholesale_cost * s_web_order_lineitem.wlin_quantity) AS ws_net_profit
 FROM s_web_order
 LEFT JOIN date_dim d1 ON (s_web_order.word_order_date = d1.d_date)
@@ -307,7 +314,8 @@ LEFT JOIN (SELECT i_item_id, MAX(i_item_sk) AS i_item_sk,
 LEFT JOIN (SELECT wp_web_page_id, MAX(wp_web_page_sk) AS wp_web_page_sk
            FROM web_page GROUP BY wp_web_page_id) AS web_page ON (s_web_order_lineitem.wlin_web_page_id = web_page.wp_web_page_id)
 LEFT JOIN warehouse ON (s_web_order_lineitem.wlin_warehouse_id = warehouse.w_warehouse_id)
-LEFT JOIN promotion ON (s_web_order_lineitem.wlin_promotion_id = promotion.p_promo_id);
+LEFT JOIN promotion ON (s_web_order_lineitem.wlin_promotion_id = promotion.p_promo_id)
+) AS sale;
 
 --+ LF_WR
 --= rows
@@ -352,6 +360,11 @@ LEFT JOIN web_sales ON s_web_returns.wret_order_id = web_sales.ws_order_number
 
 --+ LF_CS
 --= rows
+SELECT sale.*,
+       sale.cs_net_paid + sale.cs_ext_tax AS cs_net_paid_inc_tax,
+       sale.cs_net_paid + sale.cs_ext_ship_cost AS cs_net_paid_inc_ship,
+       sale.cs_net_paid + sale.cs_ext_ship_cost + sale.cs_ext_tax AS cs_net_paid_inc_ship_tax
+FROM (
 SELECT
     d1.d_date_sk AS cs_sold_date_sk,
     time_dim.t_time_sk AS cs_sold_time_sk,
@@ -379,13 +392,11 @@ SELECT
     s_catalog_order_lineitem.clin_sales_price * s_catalog_order_lineitem.clin_quantity AS cs_ext_sales_price,
     item.i_wholesale_cost * s_catalog_order_lineitem.clin_quantity AS cs_ext_wholesale_cost,
     item.i_current_price * s_catalog_order_lineitem.clin_quantity AS cs_ext_list_price,
-    item.i_current_price * call_center.cc_tax_percentage AS cs_ext_tax,
+    ((s_catalog_order_lineitem.clin_sales_price * s_catalog_order_lineitem.clin_quantity)-s_catalog_order_lineitem.clin_coupon_amt)
+        * call_center.cc_tax_percentage AS cs_ext_tax,
     s_catalog_order_lineitem.clin_coupon_amt AS cs_coupon_amt,
     s_catalog_order_lineitem.clin_ship_cost * s_catalog_order_lineitem.clin_quantity AS cs_ext_ship_cost,
     (s_catalog_order_lineitem.clin_sales_price * s_catalog_order_lineitem.clin_quantity)-s_catalog_order_lineitem.clin_coupon_amt AS cs_net_paid,
-    ((s_catalog_order_lineitem.clin_sales_price * s_catalog_order_lineitem.clin_quantity)-s_catalog_order_lineitem.clin_coupon_amt)*(1+call_center.cc_tax_percentage) AS cs_net_paid_inc_tax,
-    (s_catalog_order_lineitem.clin_sales_price * s_catalog_order_lineitem.clin_quantity)-s_catalog_order_lineitem.clin_coupon_amt + (s_catalog_order_lineitem.clin_ship_cost * s_catalog_order_lineitem.clin_quantity) AS cs_net_paid_inc_ship,
-    (s_catalog_order_lineitem.clin_sales_price * s_catalog_order_lineitem.clin_quantity)-s_catalog_order_lineitem.clin_coupon_amt + (s_catalog_order_lineitem.clin_ship_cost * s_catalog_order_lineitem.clin_quantity) + item.i_current_price * call_center.cc_tax_percentage AS cs_net_paid_inc_ship_tax,
     ((s_catalog_order_lineitem.clin_sales_price * s_catalog_order_lineitem.clin_quantity)-s_catalog_order_lineitem.clin_coupon_amt)-(s_catalog_order_lineitem.clin_quantity*item.i_wholesale_cost) AS cs_net_profit
 FROM s_catalog_order
 LEFT JOIN date_dim d1 ON
@@ -407,7 +418,8 @@ LEFT JOIN (SELECT i_item_id, MAX(i_item_sk) AS i_item_sk,
                   MAX_BY(i_current_price, i_item_sk) AS i_current_price,
                   MAX_BY(i_wholesale_cost, i_item_sk) AS i_wholesale_cost
            FROM item GROUP BY i_item_id) AS item ON (s_catalog_order_lineitem.clin_item_id = item.i_item_id)
-LEFT JOIN promotion ON (s_catalog_order_lineitem.clin_promotion_id = promotion.p_promo_id);
+LEFT JOIN promotion ON (s_catalog_order_lineitem.clin_promotion_id = promotion.p_promo_id)
+) AS sale;
 
 --+ LF_CR
 --= rows
