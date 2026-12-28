@@ -10,6 +10,10 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 
 ## [Unreleased]
 
+### Fixed
+
+- `tpcc/procs` on CockroachDB no longer fails with `XXUUU` when a new order draws stock from another warehouse.
+
 ## [6.8.0] - 2026-12-25
 
 ### Added
