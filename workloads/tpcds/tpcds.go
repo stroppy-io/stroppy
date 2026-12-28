@@ -378,9 +378,9 @@ func (w *workload) executeLoad(step func(string, bench.Action, ...bench.StepOpti
 }
 
 func (w *workload) drop(ctx context.Context, b *bench.Bench) error {
-	// YDB drops tables individually. Keep the replay fence until create has
-	// successfully replaced every table, even when a reset is interrupted.
-	if w.benchmark != nil && w.driver != bench.DriverYDB {
+	// Invalidate YDB continuation before the first independently committed
+	// drop. Only a completed benchmark load can issue a new marker.
+	if w.benchmark != nil || (w.driver == bench.DriverYDB && w.schemaFile == "") {
 		if err := b.Exec(ctx, "DROP TABLE IF EXISTS stroppy_tpcds_refresh", nil); err != nil {
 			return err
 		}

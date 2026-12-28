@@ -48,7 +48,7 @@ func TestEngineStagingUsesAWSCredentialChain(t *testing.T) {
 	require.Equal(t, map[string]string{iceio.S3EndpointURL: "http://localhost:19000"}, engineStagingProperties())
 }
 
-func TestYDBInterruptedResetKeepsFailedSet(t *testing.T) {
+func TestYDBInterruptedResetInvalidatesContinuation(t *testing.T) {
 	source, err := files.ReadFile("schema.ydb.sql")
 	require.NoError(t, err)
 
@@ -56,9 +56,9 @@ func TestYDBInterruptedResetKeepsFailedSet(t *testing.T) {
 		driver: bench.DriverYDB, schemaSQL: bench.ParseSQL(string(source)),
 		benchmark: &benchmarkState{FirstSet: 1},
 	}
-	first := work.schemaSQL.Section("drop_schema")[0]
+	drops := work.schemaSQL.Section("drop_schema")
 	recorder := &record.Recorder{}
-	recorder.Reply(first, record.Response{Err: context.Canceled})
+	recorder.Reply(drops[1], record.Response{Err: context.Canceled})
 
 	test := bench.Test{Name: "reset", Define: func(d *bench.Def) error {
 		d.Execution.Step("drop_schema", work.drop)
@@ -68,9 +68,15 @@ func TestYDBInterruptedResetKeepsFailedSet(t *testing.T) {
 	_, err = testkit.Record(t.Context(), test, recorder, bench.RunOptions{})
 	require.ErrorIs(t, err, context.Canceled)
 
+	var statements []string
+
 	for _, op := range recorder.Operations() {
-		require.NotContains(t, op.SQL, "stroppy_tpcds_refresh")
+		if op.SQL != "" {
+			statements = append(statements, op.SQL)
+		}
 	}
+
+	require.Equal(t, []string{"DROP TABLE IF EXISTS stroppy_tpcds_refresh", drops[0], drops[1]}, statements)
 }
 
 func TestYDBContinuationNeedsMatchingCompletedLoad(t *testing.T) {
