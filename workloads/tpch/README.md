@@ -172,7 +172,10 @@ Iceberg metadata files as the REST catalog. Resolve interrupted resets with
 HTTP retries to prevent replay after an ambiguous write. Impala defaults to `s3a://warehouse` and uses
 `--impala-catalog tpch_rest`. It creates a private database with managed copies,
 runs both queries and refreshes there, then removes the copies. Allow database
-and table creation and removal. Refresh modes require the built-in SQL.
+and table creation and removal. Managed sessions set `SYNC_DDL=1` for catalog
+visibility across coordinators. If the `CREATE DATABASE` reply is lost, check
+the database and location named in the error after the operation settles.
+Refresh modes require the built-in SQL.
 
 To load separately, save a successful fresh `tpch/s3` JSON report and supply
 it with the same catalog, warehouse, namespace and scale. For example:

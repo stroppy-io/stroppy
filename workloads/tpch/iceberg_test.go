@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/stroppy-io/stroppy/v6/pkg/bench"
+	"github.com/stroppy-io/stroppy/v6/pkg/bench/mpp"
 	"github.com/stroppy-io/stroppy/v6/pkg/bench/testkit"
 	"github.com/stroppy-io/stroppy/v6/pkg/record"
 	"github.com/stroppy-io/stroppy/v6/pkg/report"
@@ -157,6 +158,8 @@ func TestIcebergCleanupAfterLostCreateReply(t *testing.T) {
 	}}
 	_, err := testkit.Record(t.Context(), test, recorder, bench.RunOptions{})
 	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.ErrorContains(t, err, "s3a://warehouse/test_copy")
+	require.ErrorContains(t, err, "reconcile")
 
 	var sql []string
 
@@ -167,7 +170,7 @@ func TestIcebergCleanupAfterLostCreateReply(t *testing.T) {
 	}
 
 	require.Equal(t, []string{
-		"CREATE DATABASE test_copy LOCATION 's3a://warehouse/test_copy'", "USE default",
+		"SET SYNC_DDL=1", "CREATE DATABASE test_copy LOCATION 's3a://warehouse/test_copy'", "USE default",
 		"DROP DATABASE IF EXISTS test_copy",
 	}, sql)
 }
@@ -353,4 +356,24 @@ func TestIcebergInterruptedResetBlocksCombinedLoad(t *testing.T) {
 		reset: true, namespace: "tpch", catalogURI: server.URL, warehouse: "s3://warehouse",
 	}}
 	require.ErrorContains(t, i.checkResetTarget(t.Context(), nil), "interrupted reset")
+}
+
+func TestImpalaRefreshRequiresCatalogSync(t *testing.T) {
+	recorder := &record.Recorder{}
+	recorder.Reply("SET SYNC_DDL=1", record.Response{Err: context.Canceled})
+
+	test := bench.Test{Name: "impala-sync", Define: func(d *bench.Def) error {
+		w := &workload{driverType: bench.DriverImpala}
+		w.iceberg.database = "test_copy"
+
+		d.Execution.Step("refresh", func(ctx context.Context, b *bench.Bench) error {
+			_, err := w.modeSession(ctx, b, &mpp.Selection{})
+
+			return err
+		})
+
+		return d.Execution.Err()
+	}}
+	_, err := testkit.Record(t.Context(), test, recorder, bench.RunOptions{})
+	require.ErrorIs(t, err, context.Canceled)
 }

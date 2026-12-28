@@ -318,11 +318,31 @@ func (i *icebergBenchmark) checkTrino(ctx context.Context, b *bench.Bench) error
 	return nil
 }
 
+// A load balancer can place each query and refresh session on a different
+// coordinator. Wait for catalog visibility before releasing the next phase.
+func impalaWriteSession(ctx context.Context, b *bench.Bench) (*bench.Session, error) {
+	session, err := b.Session(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := session.Exec(ctx, "SET SYNC_DDL=1", nil); err != nil {
+		return nil, err
+	}
+
+	return session, nil
+}
+
 // A fresh database keeps query and refresh sessions on the same managed copies
 // without dropping existing registrations or writing through the REST sources.
 func (i *icebergBenchmark) provision(ctx context.Context, b *bench.Bench, schema *bench.SQL) error {
 	i.database = "stroppy_tpch_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	if err := i.createDatabase(ctx, b); err != nil {
+		return err
+	}
+
+	session, err := b.Session(ctx)
+	if err != nil {
 		return err
 	}
 
@@ -339,7 +359,7 @@ func (i *icebergBenchmark) provision(ctx context.Context, b *bench.Bench, schema
 		ddl = strings.Replace(ddl, "'tpch_rest'", "'"+i.impalaCatalog+"'", 1)
 
 		ddl = strings.Replace(ddl, "'tpch.", "'"+i.loader.namespace+".", 1)
-		if err := b.Exec(ctx, ddl, nil); err != nil {
+		if err := session.Exec(ctx, ddl, nil); err != nil {
 			return err
 		}
 
@@ -350,12 +370,12 @@ func (i *icebergBenchmark) provision(ctx context.Context, b *bench.Bench, schema
 
 		create := "CREATE TABLE " + target + " STORED AS ICEBERG TBLPROPERTIES ('format-version'='2') " +
 			"AS SELECT * FROM " + from
-		if err := b.Exec(ctx, create, nil); err != nil {
+		if err := session.Exec(ctx, create, nil); err != nil {
 			return fmt.Errorf("copy %s: %w", stat.Name, err)
 		}
 
 		if !i.skipVerification {
-			rows, err := b.QueryValue[int64](ctx, "SELECT COUNT(*) FROM "+target, nil)
+			rows, err := session.QueryValue[int64](ctx, "SELECT COUNT(*) FROM "+target, nil)
 			if err != nil {
 				return err
 			}
@@ -372,11 +392,20 @@ func (i *icebergBenchmark) provision(ctx context.Context, b *bench.Bench, schema
 // Keep the unique name even if the server commits CREATE but the reply is lost.
 // Only drop tables after a confirmed CREATE; an ambiguous database must be empty.
 func (i *icebergBenchmark) createDatabase(ctx context.Context, b *bench.Bench) error {
-	location := strings.TrimRight(i.loader.warehouse, "/") + "/" + i.database
-	err := b.Exec(ctx, "CREATE DATABASE "+i.database+" LOCATION '"+location+"'", nil)
-	i.created = err == nil
+	session, err := impalaWriteSession(ctx, b)
+	if err != nil {
+		return err
+	}
 
-	return err
+	location := strings.TrimRight(i.loader.warehouse, "/") + "/" + i.database
+	if err := session.Exec(ctx, "CREATE DATABASE "+i.database+" LOCATION '"+location+"'", nil); err != nil {
+		return fmt.Errorf("database creation may finish after cleanup; reconcile database %s at %s: %w",
+			i.database, location, err)
+	}
+
+	i.created = true
+
+	return nil
 }
 
 func (i *icebergBenchmark) cleanup(ctx context.Context, b *bench.Bench) error {

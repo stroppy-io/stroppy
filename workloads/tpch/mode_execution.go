@@ -29,12 +29,20 @@ func (w *workload) modeSession(ctx context.Context, b *bench.Bench, dialect *mpp
 		return nil, err
 	}
 
-	session, err := b.Session(ctx)
-	if err == nil && w.iceberg.database != "" {
-		err = session.Exec(ctx, "USE "+w.iceberg.database, nil)
+	if w.iceberg.database == "" {
+		return b.Session(ctx)
 	}
 
-	return session, err
+	session, err := impalaWriteSession(ctx, b)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := session.Exec(ctx, "USE "+w.iceberg.database, nil); err != nil {
+		return nil, err
+	}
+
+	return session, nil
 }
 
 func (w *workload) modeQueryInitializer(
