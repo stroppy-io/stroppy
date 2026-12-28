@@ -509,7 +509,12 @@ func (w *workload) insertMaintenanceEngine(
 
 		table := fmt.Sprintf("%s_%d", source, time.Now().UnixNano())
 		unique[source] = table
+
 		ddl = strings.Replace(ddl, "CREATE TABLE "+source, "CREATE TABLE "+table, 1)
+		if w.ydbColumn {
+			// Keep the INSERT ... SELECT on a single storage type.
+			ddl = strings.TrimSuffix(strings.TrimSpace(ddl), ";") + " WITH (STORE=COLUMN)"
+		}
 
 		if err := b.Exec(ctx, ddl, nil); err != nil {
 			return 0, err

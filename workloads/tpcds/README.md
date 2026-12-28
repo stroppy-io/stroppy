@@ -218,8 +218,8 @@ MySQL, MariaDB (`--sql-dialect mariadb`), or YDB:
 ```
 
 On YDB use `-d ydb --benchmark=true --streams 4` with `--ydb-store-mode column`
-(the default) or `--ydb-store-mode row`. Both use uniquely named row tables for
-staging. Grant permission to create and drop them. Each maintenance statement
+(the default) or `--ydb-store-mode row`. Staging tables use unique names and
+the same storage type as the target. Grant permission to create and drop them. Each maintenance statement
 commits separately, so a failed function can leave partial changes. The report
 marks `non_atomic_refresh: true`. Use a dedicated dataset without other writers;
 row counts come from the matching keys or transformed rows before each write.

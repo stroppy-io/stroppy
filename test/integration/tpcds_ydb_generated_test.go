@@ -116,8 +116,11 @@ WHERE ss_ticket_number BETWEEN 10001 AND 10042 AND ss_store_sk IS NOT NULL`, 1, 
 WHERE sr_ticket_number BETWEEN 10001 AND 10042 AND sr_store_sk IS NOT NULL`, 1, map[int]string{0: "51"})
 			assertTPCDSYDBRow(t, db, `SELECT COUNT(*) FROM catalog_returns
 WHERE cr_order_number BETWEEN 10001 AND 10042 AND cr_call_center_sk IS NOT NULL`, 1, map[int]string{0: "26"})
-			assertTPCDSYDBRow(t, db, `SELECT COUNT(*) FROM web_returns
-WHERE wr_order_number BETWEEN 1001 AND 1004 AND wr_web_page_sk IS NOT NULL`, 1, map[int]string{0: "2"})
+			assertTPCDSYDBRow(t, db, `SELECT cs_catalog_page_sk FROM catalog_sales
+WHERE cs_order_number=10001 AND cs_item_sk=1681`, 1, map[int]string{0: "3940"})
+			assertTPCDSYDBRow(t, db, `SELECT COUNT(*) FROM web_returns AS r JOIN web_sales AS s
+ON r.wr_order_number=s.ws_order_number AND r.wr_item_sk=s.ws_item_sk
+WHERE r.wr_order_number BETWEEN 1001 AND 1004 AND r.wr_web_page_sk=s.ws_web_page_sk`, 1, map[int]string{0: "2"})
 			assertTPCDSYDBRow(t, db, `SELECT COUNT(*) FROM web_sales
 WHERE ws_order_number=1001 AND ws_ext_ship_cost>0
 AND ABS(ws_net_paid_inc_ship - ws_net_paid - ws_ext_ship_cost)<0.001`, 1, map[int]string{0: "12"})

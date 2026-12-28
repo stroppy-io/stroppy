@@ -323,7 +323,7 @@ SELECT
     c2.c_current_cdemo_sk AS wr_returning_cdemo_sk,
     c2.c_current_hdemo_sk AS wr_returning_hdemo_sk,
     c2.c_current_addr_sk AS wr_returning_addr_sk,
-    web_page.wp_web_page_sk AS wr_web_page_sk,
+    web_sales.ws_web_page_sk AS wr_web_page_sk,
     reason.r_reason_sk AS wr_reason_sk,
     Unwrap(s_web_returns.wret_order_id) AS wr_order_number,
     s_web_returns.wret_return_qty AS wr_return_quantity,
@@ -346,8 +346,9 @@ LEFT JOIN (SELECT i_item_id, MAX(i_item_sk) AS i_item_sk
 LEFT JOIN customer c1 ON (s_web_returns.wret_return_customer_id = c1.c_customer_id)
 LEFT JOIN customer c2 ON (s_web_returns.wret_refund_customer_id = c2.c_customer_id)
 LEFT JOIN reason ON (s_web_returns.wret_reason_id = reason.r_reason_id)
-LEFT JOIN (SELECT wp_web_page_id, MAX(wp_web_page_sk) AS wp_web_page_sk
-           FROM web_page GROUP BY wp_web_page_id) AS web_page ON (s_web_returns.wret_web_page_id = web_page.wp_web_page_id);
+-- The return file carries the site ID, not the page of the original sale.
+LEFT JOIN web_sales ON s_web_returns.wret_order_id = web_sales.ws_order_number
+                   AND item.i_item_sk = web_sales.ws_item_sk;
 
 --+ LF_CS
 --= rows
@@ -399,8 +400,8 @@ LEFT JOIN ship_mode ON (s_catalog_order.cord_ship_mode_id = ship_mode.sm_ship_mo
 JOIN s_catalog_order_lineitem ON (s_catalog_order.cord_order_id = s_catalog_order_lineitem.clin_order_id)
 LEFT JOIN date_dim d2 ON
 (s_catalog_order_lineitem.clin_ship_date = d2.d_date)
-LEFT JOIN catalog_page ON
-(s_catalog_order_lineitem.clin_catalog_page_number = catalog_page.cp_catalog_page_number and s_catalog_order_lineitem.clin_catalog_number = catalog_page.cp_catalog_number)
+-- The generator emits the global page key, not the number within a catalog.
+LEFT JOIN catalog_page ON s_catalog_order_lineitem.clin_catalog_page_number = catalog_page.cp_catalog_page_sk
 LEFT JOIN warehouse ON (s_catalog_order_lineitem.clin_warehouse_id = warehouse.w_warehouse_id)
 LEFT JOIN (SELECT i_item_id, MAX(i_item_sk) AS i_item_sk,
                   MAX_BY(i_current_price, i_item_sk) AS i_current_price,
