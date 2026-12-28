@@ -12,7 +12,7 @@ func (w *workload) declarePerformanceNodes(
 	g *bench.Graph, dialect *mpp.Selection, options modeOptions, setup []bench.NodeRef, state *benchmarkReport,
 ) {
 	prepare := g.Node("prepare_streams", func(ctx context.Context, b *bench.Bench) error {
-		if options.name != "power-query-only" && options.name != "throughput-query-only" {
+		if !queryOnlyDriver(w.driverType) && modeExecutesRefresh(options.name) {
 			if err := b.ActivateLoads(ctx, "tpch", 0, 0, w.loadOptions); err != nil {
 				return err
 			}
@@ -20,7 +20,9 @@ func (w *workload) declarePerformanceNodes(
 
 		return w.prepareModeSeed(options, state)
 	})
-	if len(setup) > 0 {
+	if queryOnlyDriver(w.driverType) && modeExecutesRefresh(options.name) && len(setup) > 0 {
+		prepare.AfterSuccess(setup[len(setup)-1])
+	} else if len(setup) > 0 {
 		prepare.After(setup[len(setup)-1])
 	}
 

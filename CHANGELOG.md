@@ -10,6 +10,10 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 
 ## [Unreleased]
 
+### Added
+
+- TPC-H on Trino and Impala now runs non-atomic refreshes and reports QphH for complete `full` runs. Load Iceberg tables in the same command or verify a separate `tpch/s3` load with `--load-report`.
+
 ## [6.8.0] - 2026-12-25
 
 ### Added

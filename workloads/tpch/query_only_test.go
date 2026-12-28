@@ -9,19 +9,25 @@ import (
 	"github.com/stroppy-io/stroppy/v6/pkg/bench"
 )
 
-func TestQueryOnlyEnginesRejectRefreshModes(t *testing.T) {
+func TestIcebergBenchmarkModes(t *testing.T) {
 	catalog, err := bench.NewCatalog(Test)
 	require.NoError(t, err)
 
 	for _, driver := range []bench.DriverTypeName{bench.DriverTrino, bench.DriverImpala} {
-		for _, mode := range []string{"qualification", "power", "throughput", "full"} {
-			_, resolveErr := catalog.ResolveRun("tpch/tx", bench.RunOptions{
-				Params: bench.ParamInputs{CLI: map[string]string{
-					"mode": mode, "scale-factor": "0.01", "query-seed": "19620718",
-				}},
+		resolve := func(params map[string]string) error {
+			_, err := catalog.ResolveRun("tpch/tx", bench.RunOptions{
+				Params:  bench.ParamInputs{CLI: params},
 				Drivers: map[string]bench.DriverConfig{"default": {Kind: driver}},
 			})
-			require.ErrorContains(t, resolveErr, "query-only engines", string(driver)+"/"+mode)
+
+			return err
+		}
+		require.Error(t, resolve(map[string]string{"mode": "qualification"}))
+
+		for _, mode := range []string{"power", "throughput", "full"} {
+			require.NoError(t, resolve(map[string]string{"mode": mode}), string(driver)+"/"+mode)
+			require.NoError(t, resolve(map[string]string{"mode": mode, "load-report": "load.json"}))
+			require.Error(t, resolve(map[string]string{"mode": mode, "load-report": "load.json", "reset": "true"}))
 		}
 	}
 }

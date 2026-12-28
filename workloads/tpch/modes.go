@@ -15,8 +15,7 @@ import (
 var errBenchmarkMode = errors.New("TPC-H mode requires complete query streams, " +
 	"writable retained sessions and a valid refresh range")
 
-var errQueryOnlyMode = errors.New("TPC-H query-only engines support legacy query runs " +
-	"and power-query-only/throughput-query-only modes only")
+var errQueryOnlyMode = errors.New("TPC-H qualification requires the PostgreSQL answer-validation path")
 
 const benchmarkScope = "Unaudited execution and formula result; " +
 	"not a certified TPC-H disclosure or price/performance result."
@@ -68,6 +67,7 @@ type benchmarkReport struct {
 	Backend          string     `json:"backend"`
 	OwnSQL           bool       `json:"own_sql"`
 	Unlogged         bool       `json:"unlogged"`
+	LoadVerification string     `json:"load_verification,omitempty"`
 	NonAtomicRefresh bool       `json:"non_atomic_refresh,omitempty"`
 	loadComplete     bool
 	loadCompleted    time.Time
@@ -102,6 +102,10 @@ func modeExecutesRefresh(name string) bool {
 }
 
 func (w *workload) executeMode(d *bench.Def, dialect *mpp.Selection, options modeOptions) error {
+	if err := w.iceberg.validate(w.driverType, options.name); err != nil {
+		return err
+	}
+
 	if !options.streamsExplicit {
 		options.streams = max(1, minimumStreams(w.scaleFactor))
 	}
@@ -119,9 +123,13 @@ func (w *workload) declareModes(d *bench.Def, dialect *mpp.Selection, options mo
 	g := d.Execution.Graph("tpch")
 
 	var setup []bench.NodeRef
-	if queryOnlyDriver(w.driverType) {
+
+	switch {
+	case queryOnlyDriver(w.driverType) && modeExecutesRefresh(options.name):
+		setup = w.iceberg.setup(d, g, w)
+	case queryOnlyDriver(w.driverType):
 		setup = w.queryOnlySetup(g, dialect)
-	} else {
+	default:
 		for _, name := range []string{"drop_schema", "create_schema"} {
 			setup = append(setup, g.Node(name, dialect.Step(sqlSection{w, name}.Run)))
 		}
@@ -171,7 +179,13 @@ func (w *workload) declarePerformanceModes(
 		candidate := options
 		candidate.name = name
 		members := g.Group(name, func(group *bench.Graph) { w.declarePerformance(d, group, dialect, candidate, setup) })
+
 		all := append(slices.Clone(setup), members...)
+		if w.driverType == bench.DriverImpala && modeExecutesRefresh(options.name) && name == options.name {
+			cleanup := g.Node("cleanup_iceberg", w.iceberg.cleanup).Finally(2*time.Minute, all...)
+			all = append(all, cleanup)
+		}
+
 		g.Mode(name, "TPC-H "+name+" schedule", all...).Require(w.validateMode(d, candidate))
 	}
 }
@@ -190,6 +204,10 @@ func (w *workload) declarePerformance(
 		NonAtomicRefresh: !refreshAtomic(w.driverType) && modeExecutesRefresh(options.name),
 		nextSet:          options.firstSet,
 	}
+	if queryOnlyDriver(w.driverType) && modeExecutesRefresh(options.name) {
+		state.LoadVerification = w.iceberg.verification()
+	}
+
 	if !options.seedExplicit {
 		state.SeedSource = "load_completion"
 	}
@@ -237,6 +255,10 @@ func (w *workload) validateModeRefresh(d *bench.Def, options modeOptions) error 
 		return errRefreshScale
 	}
 
+	if queryOnlyDriver(w.driverType) {
+		return w.iceberg.validateSelection(d, w.driverType, options)
+	}
+
 	if !d.Execution.Enabled("load_data") && (!options.setExplicit ||
 		d.Execution.Enabled("drop_schema") || d.Execution.Enabled("create_schema")) {
 		return errRefreshExisting
@@ -249,11 +271,8 @@ func (w *workload) validateModeRefresh(d *bench.Def, options modeOptions) error 
 	return nil
 }
 
-func validateFullSelection(d *bench.Def) error {
-	for _, name := range []string{
-		"drop_schema", "create_schema", "load_data", "create_indexes", "analyze",
-		"full/prepare_streams",
-	} {
+func validateFullSelection(d *bench.Def, setup []string) error {
+	for _, name := range append(setup, "full/prepare_streams") {
 		if !d.Execution.Enabled(name) {
 			return inputModeError("full mode cannot exclude required work: " + name)
 		}
@@ -280,8 +299,13 @@ func (w *workload) validateQueryOnlyMode(options modeOptions) error {
 	}
 
 	switch options.name {
-	case "power-query-only", "throughput-query-only":
-	default:
+	case "power", "throughput", "full":
+		if w.sqlFile != "" {
+			return inputModeError("Iceberg refresh requires the built-in SQL")
+		}
+
+		return nil
+	case "qualification":
 		return fmt.Errorf("%w: %s", errQueryOnlyMode, options.name)
 	}
 
@@ -310,12 +334,13 @@ func (w *workload) validateMode(d *bench.Def, options modeOptions) error {
 	}
 
 	if options.name == "full" {
-		if err := validateFullMode(d, options, w.scaleFactor); err != nil {
+		if err := w.validateFullMode(d, options); err != nil {
 			return err
 		}
 	}
 
-	if !options.seedExplicit && (!d.Execution.Enabled("load_data") || !d.Execution.Enabled("analyze")) {
+	if !queryOnlyDriver(w.driverType) && !options.seedExplicit &&
+		(!d.Execution.Enabled("load_data") || !d.Execution.Enabled("analyze")) {
 		return inputModeError("load-derived query-seed requires load_data and analyze; " +
 			"existing data needs an explicit query-seed")
 	}
@@ -331,12 +356,18 @@ func (w *workload) validateMode(d *bench.Def, options modeOptions) error {
 	return w.validateQueryBodies()
 }
 
-func validateFullMode(d *bench.Def, options modeOptions, scaleFactor float64) error {
+func (w *workload) validateFullMode(d *bench.Def, options modeOptions) error {
+	scaleFactor := w.scaleFactor
 	if minimumStreams(scaleFactor) == 0 || options.streams < minimumStreams(scaleFactor) || options.seedExplicit {
 		return inputModeError("full mode needs an eligible scale, minimum streams, fresh load and load-derived seed")
 	}
 
-	return validateFullSelection(d)
+	setup := []string{"drop_schema", "create_schema", "load_data", "create_indexes", "analyze"}
+	if queryOnlyDriver(w.driverType) {
+		setup = nil
+	}
+
+	return validateFullSelection(d, setup)
 }
 
 func (w *workload) validateQueryBodies() error {

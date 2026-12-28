@@ -1,0 +1,333 @@
+package tpch
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/stroppy-io/stroppy/v6/pkg/bench"
+	"github.com/stroppy-io/stroppy/v6/pkg/icebergs3"
+	"github.com/stroppy-io/stroppy/v6/pkg/report"
+	"github.com/stroppy-io/stroppy/v6/workloads/tpch/dbgen"
+)
+
+type icebergBenchmark struct {
+	loader           s3Workload
+	loadReport       string
+	skipVerification bool
+	impalaCatalog    string
+	database         string
+}
+
+func (i *icebergBenchmark) parameters(d *bench.Def, driver bench.DriverTypeName, scale float64, workers int) {
+	i.loader.parameters(d, driver)
+
+	i.loader.scaleFactor, i.loader.workers = scale, workers
+	if workers == 0 {
+		i.loader.workers = 4
+	}
+
+	i.loader.reset, _ = d.Param.Bool("reset", false, "Replace existing TPC-H Iceberg tables on a combined load.")
+	i.loadReport, _ = d.Param.String("load-report", "", "Use the existing Iceberg dataset from this tpch/s3 JSON report.")
+	i.skipVerification, _ = d.Param.Bool("skip-load-verification", false,
+		"Trust the load report without checking the live snapshots.")
+	i.impalaCatalog, _ = d.Param.String("impala-catalog", "tpch_rest", "Impala REST catalog for Iceberg refresh modes.")
+}
+
+func (i *icebergBenchmark) validate(driver bench.DriverTypeName, mode string) error {
+	if !queryOnlyDriver(driver) || mode == "legacy" || mode == "qualification" || !modeExecutesRefresh(mode) {
+		if i.loadReport != "" || i.skipVerification || i.loader.reset {
+			return inputModeError("Iceberg load options need Trino or Impala power, throughput or full mode")
+		}
+
+		return nil
+	}
+
+	if i.skipVerification && i.loadReport == "" {
+		return inputModeError("skip-load-verification requires load-report")
+	}
+
+	if i.loader.reset && i.loadReport != "" {
+		return inputModeError("reset cannot be combined with load-report")
+	}
+
+	if driver == bench.DriverImpala {
+		if !regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`).MatchString(i.impalaCatalog) {
+			return inputModeError("impala-catalog must be a simple identifier")
+		}
+
+		if strings.ContainsAny(i.loader.warehouse, "'\\") || !strings.HasPrefix(i.loader.warehouse, "s3a://") {
+			return inputModeError("Impala needs an s3a:// warehouse without quotes or backslashes")
+		}
+	}
+
+	return i.loader.config().Validate()
+}
+
+func (i *icebergBenchmark) verification() string {
+	if i.skipVerification {
+		return "skipped"
+	}
+
+	if i.loadReport != "" {
+		return "verified_report"
+	}
+
+	return "combined"
+}
+
+func (i *icebergBenchmark) validateSelection(d *bench.Def, driver bench.DriverTypeName, options modeOptions) error {
+	if options.firstSet != 1 {
+		return errRefreshFresh
+	}
+
+	names := []string{"create_tables", "load_data", "verify"}
+	if i.loadReport != "" {
+		names = []string{"read_load_report"}
+	}
+
+	if driver == bench.DriverImpala {
+		names = append(names, "provision_iceberg", "cleanup_iceberg")
+	} else {
+		names = append(names, "prepare_iceberg")
+	}
+
+	for _, name := range append(names, options.name+"/prepare_streams") {
+		if !d.Execution.Enabled(name) {
+			return inputModeError("Iceberg refresh requires " + name)
+		}
+	}
+
+	return nil
+}
+
+func (i *icebergBenchmark) setup(d *bench.Def, g *bench.Graph, w *workload) []bench.NodeRef {
+	var setup []bench.NodeRef
+
+	step := func(name string, action bench.Action) {
+		node := g.Node(name, action)
+		if len(setup) > 0 {
+			node.AfterSuccess(setup[len(setup)-1])
+		}
+
+		setup = append(setup, node)
+	}
+	if i.loadReport != "" {
+		step("read_load_report", i.readReport)
+	} else {
+		i.loader.declareReport(d)
+		i.loader.fresh = true
+		step("create_tables", i.loader.createTables)
+		step("load_data", i.loader.load)
+		step("verify", i.loader.verify)
+	}
+
+	prepare := "prepare_iceberg"
+	if w.driverType == bench.DriverImpala {
+		prepare = "provision_iceberg"
+	}
+
+	step(prepare, func(ctx context.Context, b *bench.Bench) error {
+		w.modeLoadCompleted = *i.loader.report.CompletedAt
+		b.Log.Warn("Iceberg refreshes are non-atomic; reload or reconcile after a failure", "load", i.verification())
+
+		if w.driverType == bench.DriverImpala {
+			return i.provision(ctx, b, w.schema)
+		}
+
+		return i.checkTrino(ctx, b)
+	})
+
+	return setup
+}
+
+func (i *icebergBenchmark) readReport(ctx context.Context, b *bench.Bench) error {
+	data, err := os.ReadFile(i.loadReport)
+	if err != nil {
+		return err
+	}
+
+	var run report.Run
+	if err := json.Unmarshal(data, &run); err != nil {
+		return err
+	}
+
+	if run.Status != report.StatusCompleted || run.Workload != S3.Name {
+		return inputModeError("load-report must be a successful tpch/s3 run")
+	}
+
+	for _, item := range run.WorkloadReports {
+		if item.Kind != "tpch.s3_load" || item.Status != report.WorkloadReportOK {
+			continue
+		}
+
+		var load s3LoadReport
+		if err := json.Unmarshal(item.Data, &load); err != nil {
+			return err
+		}
+
+		if err := i.acceptLoad(&load); err != nil {
+			return err
+		}
+
+		if i.skipVerification {
+			return nil
+		}
+
+		return i.loader.verify(ctx, b)
+	}
+
+	return inputModeError("missing tpch.s3_load in load-report")
+}
+
+func (i *icebergBenchmark) acceptLoad(load *s3LoadReport) error {
+	l := &i.loader
+	if load.CompletedAt == nil || load.CompletedAt.IsZero() || load.ScaleFactor != l.scaleFactor ||
+		load.Namespace != l.namespace || len(load.Tables) != len(tpchTables) {
+		return inputModeError("load-report needs a fresh load at the selected scale and namespace")
+	}
+
+	if _, err := l.loadSchema(); err != nil {
+		return err
+	}
+
+	if !i.skipVerification && (load.CatalogURI != icebergs3.RedactURL(l.catalogURI) ||
+		load.Warehouse != icebergs3.RedactURL(l.warehouse) || load.SchemaSHA256 != l.report.SchemaSHA256) {
+		return inputModeError("Iceberg catalog, warehouse or schema differs from load-report")
+	}
+
+	l.identities = make(map[string]icebergs3.TableIdentity, len(tpchTables))
+	for index, stat := range load.Tables {
+		if stat.Name != tpchTables[index] || stat.UUID == "" || stat.SnapshotID == 0 || stat.Rows <= 0 {
+			return inputModeError("incomplete Iceberg table identity in load-report")
+		}
+
+		l.identities[stat.Name] = icebergs3.TableIdentity{UUID: stat.UUID, SnapshotID: stat.SnapshotID}
+	}
+
+	l.report, l.provisioned, l.fresh = *load, true, true
+
+	return nil
+}
+
+func (i *icebergBenchmark) checkTrino(ctx context.Context, b *bench.Bench) error {
+	namespace, err := b.QueryValue[string](ctx, "SELECT current_schema", nil)
+	if err != nil {
+		return err
+	}
+
+	if namespace != i.loader.namespace {
+		return inputModeError("Trino schema must match namespace")
+	}
+
+	if i.skipVerification {
+		// Even a trusted load must not replay a partially committed RF1. Its
+		// first order survives every supported RF2 set (1..999).
+		key := dbgen.SparseKey(1, 1)
+
+		rows, err := b.QueryValue[int64](ctx, fmt.Sprintf("SELECT COUNT(*) FROM orders WHERE o_orderkey=%d", key), nil)
+		if err != nil {
+			return err
+		}
+
+		if rows != 0 {
+			return inputModeError("RF1 already started; reload or reconcile the Iceberg dataset")
+		}
+
+		return nil
+	}
+
+	for _, stat := range i.loader.report.Tables {
+		id, err := b.QueryValue[int64](ctx, `SELECT snapshot_id FROM "`+stat.Name+`$refs" WHERE name='main'`, nil)
+		if err != nil {
+			return err
+		}
+
+		if id != stat.SnapshotID {
+			return inputModeError("Trino snapshot differs from the load for " + stat.Name)
+		}
+	}
+
+	return nil
+}
+
+// A fresh database keeps query and refresh sessions on the same managed copies
+// without dropping existing registrations or writing through the REST sources.
+func (i *icebergBenchmark) provision(ctx context.Context, b *bench.Bench, schema *bench.SQL) error {
+	database := fmt.Sprintf("stroppy_tpch_%d", time.Now().UnixNano())
+
+	location := strings.TrimRight(i.loader.warehouse, "/") + "/" + database
+	if err := b.Exec(ctx, "CREATE DATABASE "+database+" LOCATION '"+location+"'", nil); err != nil {
+		return err
+	}
+
+	i.database = database
+	for _, stat := range i.loader.report.Tables {
+		ddl, ok := schema.Query("create_schema", stat.Name)
+		if !ok {
+			return fmt.Errorf("%w: missing %s", errS3Schema, stat.Name)
+		}
+
+		source := database + ".source_" + stat.Name
+		target := database + "." + stat.Name
+		ddl = strings.Replace(ddl, "CREATE EXTERNAL TABLE IF NOT EXISTS "+stat.Name, "CREATE EXTERNAL TABLE "+source, 1)
+		ddl = strings.Replace(ddl, "'tpch_rest'", "'"+i.impalaCatalog+"'", 1)
+
+		ddl = strings.Replace(ddl, "'tpch.", "'"+i.loader.namespace+".", 1)
+		if err := b.Exec(ctx, ddl, nil); err != nil {
+			return err
+		}
+
+		from := source
+		if !i.skipVerification {
+			from += fmt.Sprintf(" FOR SYSTEM_VERSION AS OF %d", stat.SnapshotID)
+		}
+
+		create := "CREATE TABLE " + target + " STORED AS ICEBERG TBLPROPERTIES ('format-version'='2') " +
+			"AS SELECT * FROM " + from
+		if err := b.Exec(ctx, create, nil); err != nil {
+			return fmt.Errorf("copy %s: %w", stat.Name, err)
+		}
+
+		if !i.skipVerification {
+			rows, err := b.QueryValue[int64](ctx, "SELECT COUNT(*) FROM "+target, nil)
+			if err != nil {
+				return err
+			}
+
+			if rows != stat.Rows {
+				return inputModeError("Impala row count differs from load for " + stat.Name)
+			}
+		}
+	}
+
+	return nil
+}
+
+func (i *icebergBenchmark) cleanup(ctx context.Context, b *bench.Bench) error {
+	if i.database == "" {
+		return nil
+	}
+	// A pooled connection may still have the managed database selected.
+	session, err := b.Session(ctx)
+	if err != nil {
+		return err
+	}
+
+	if err := session.Exec(ctx, "USE default", nil); err != nil {
+		return err
+	}
+
+	for _, name := range tpchTables {
+		for _, prefix := range []string{"", "source_"} {
+			err = errors.Join(err, session.Exec(ctx, "DROP TABLE IF EXISTS "+i.database+"."+prefix+name, nil))
+		}
+	}
+
+	return errors.Join(err, session.Exec(ctx, "DROP DATABASE "+i.database, nil))
+}
