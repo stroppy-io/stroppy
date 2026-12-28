@@ -48,6 +48,31 @@ func TestEngineStagingUsesAWSCredentialChain(t *testing.T) {
 	require.Equal(t, map[string]string{iceio.S3EndpointURL: "http://localhost:19000"}, engineStagingProperties())
 }
 
+func TestYDBInterruptedResetKeepsFailedSet(t *testing.T) {
+	source, err := files.ReadFile("schema.ydb.sql")
+	require.NoError(t, err)
+
+	work := &workload{
+		driver: bench.DriverYDB, schemaSQL: bench.ParseSQL(string(source)),
+		benchmark: &benchmarkState{FirstSet: 1},
+	}
+	first := work.schemaSQL.Section("drop_schema")[0]
+	recorder := &record.Recorder{}
+	recorder.Reply(first, record.Response{Err: context.Canceled})
+
+	test := bench.Test{Name: "reset", Define: func(d *bench.Def) error {
+		d.Execution.Step("drop_schema", work.drop)
+
+		return d.Execution.Err()
+	}}
+	_, err = testkit.Record(t.Context(), test, recorder, bench.RunOptions{})
+	require.ErrorIs(t, err, context.Canceled)
+
+	for _, op := range recorder.Operations() {
+		require.NotContains(t, op.SQL, "stroppy_tpcds_refresh")
+	}
+}
+
 func TestEngineMaintenanceKeepsExistingMarker(t *testing.T) {
 	recorder := &record.Recorder{}
 	recorder.Reply(engineMaintenanceReadState, record.Response{Rows: [][]any{{"1", int64(2), int64(0)}}})

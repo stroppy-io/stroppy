@@ -133,6 +133,10 @@ AND ABS(ws_net_paid_inc_ship - ws_net_paid - ws_ext_ship_cost)<0.001`, 1, map[in
 WHERE ws_order_number=1002 AND ws_item_sk=187 AND ABS(ws_ext_tax-ws_net_paid*0.1)<0.001
 AND ABS(ws_net_paid_inc_tax-ws_net_paid-ws_ext_tax)<0.001
 AND ABS(ws_net_paid_inc_ship_tax-ws_net_paid_inc_ship-ws_ext_tax)<0.001`, 1, map[int]string{0: "1"})
+			assertTPCDSYDBRow(t, db, `SELECT COUNT(*) FROM catalog_returns
+WHERE cr_order_number=10002 AND cr_return_ship_cost>0
+AND ABS(cr_net_loss - (cr_return_amt_inc_tax + cr_fee + cr_return_ship_cost
+    - cr_refunded_cash - cr_reversed_charge - cr_store_credit))<0.001`, 1, map[int]string{0: "2"})
 			assertYDBRefreshFailure(t, db, store)
 		})
 	}

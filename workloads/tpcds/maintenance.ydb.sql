@@ -240,7 +240,9 @@ SELECT
     s_store_returns.sret_refunded_cash AS sr_refunded_cash,
     s_store_returns.sret_reversed_charge AS sr_reversed_charge,
     s_store_returns.sret_store_credit AS sr_store_credit,
-    s_store_returns.sret_return_amt+s_store_returns.sret_return_tax+s_store_returns.sret_return_fee -s_store_returns.sret_refunded_cash-s_store_returns.sret_reversed_charge-s_store_returns.sret_store_credit AS sr_net_loss
+    s_store_returns.sret_return_amt + s_store_returns.sret_return_tax + s_store_returns.sret_return_fee
+        + s_store_returns.sret_return_ship_cost - s_store_returns.sret_refunded_cash
+        - s_store_returns.sret_reversed_charge - s_store_returns.sret_store_credit AS sr_net_loss
 FROM s_store_returns
 LEFT JOIN date_dim
 ON (s_store_returns.sret_return_date = date_dim.d_date)
@@ -343,7 +345,9 @@ SELECT
     s_web_returns.wret_refunded_cash AS wr_refunded_cash,
     s_web_returns.wret_reversed_charge AS wr_reversed_charge,
     s_web_returns.wret_account_credit AS wr_account_credit,
-    s_web_returns.wret_return_amt+s_web_returns.wret_return_tax+s_web_returns.wret_return_fee -s_web_returns.wret_refunded_cash-s_web_returns.wret_reversed_charge-s_web_returns.wret_account_credit AS wr_net_loss
+    s_web_returns.wret_return_amt + s_web_returns.wret_return_tax + s_web_returns.wret_return_fee
+        + s_web_returns.wret_return_ship_cost - s_web_returns.wret_refunded_cash
+        - s_web_returns.wret_reversed_charge - s_web_returns.wret_account_credit AS wr_net_loss
 FROM s_web_returns LEFT JOIN date_dim ON (s_web_returns.wret_return_date = date_dim.d_date)
 LEFT JOIN time_dim ON (
     CAST(Unicode::Substring(s_web_returns.wret_return_time, 0u, 2u) AS Int64) * 3600 +
@@ -450,7 +454,9 @@ SELECT
     s_catalog_returns.cret_refunded_cash AS cr_refunded_cash,
     s_catalog_returns.cret_reversed_charge AS cr_reversed_charge,
     s_catalog_returns.cret_merchant_credit AS cr_store_credit,
-    s_catalog_returns.cret_return_amt+s_catalog_returns.cret_return_tax+s_catalog_returns.cret_return_fee -s_catalog_returns.cret_refunded_cash-s_catalog_returns.cret_reversed_charge-s_catalog_returns.cret_merchant_credit AS cr_net_loss
+    s_catalog_returns.cret_return_amt + s_catalog_returns.cret_return_tax + s_catalog_returns.cret_return_fee
+        + s_catalog_returns.cret_return_ship_cost - s_catalog_returns.cret_refunded_cash
+        - s_catalog_returns.cret_reversed_charge - s_catalog_returns.cret_merchant_credit AS cr_net_loss
 FROM s_catalog_returns
 LEFT JOIN date_dim
 ON (s_catalog_returns.cret_return_date = date_dim.d_date)
