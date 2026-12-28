@@ -12,7 +12,7 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 
 ### Fixed
 
-- `tpcc/procs` on CockroachDB no longer fails with `XXUUU` when a new order draws stock from another warehouse.
+- `tpcc/procs` on CockroachDB no longer fails with `XXUUU` when a new order draws stock from another warehouse. ([#334](https://github.com/stroppy-io/stroppy/pull/334))
 
 ## [6.8.0] - 2026-12-25
 
