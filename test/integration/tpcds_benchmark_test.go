@@ -147,13 +147,15 @@ func assertTPCDSBenchmark(t *testing.T, path string, nonAtomic bool) {
 func assertTPCDSMaintenanceOrder(t *testing.T, value *tpcdsBenchmarkReport) {
 	t.Helper()
 
+	functions := []string{"DF_CS", "DF_SS", "DF_WS", "DF_I", "LF_CS", "LF_CR", "LF_SS", "LF_SR", "LF_WS", "LF_WR", "LF_I"}
 	for i, attempt := range value.Maintenance {
-		if attempt.Set != int64(i/11+1) || attempt.Status != "completed" {
+		if attempt.Set != int64(i/len(functions)+1) || attempt.Status != "completed" ||
+			attempt.Function != functions[i%len(functions)] {
 			t.Fatalf("maintenance order: %+v", attempt)
 		}
 
-		if (i%11 < 4) != strings.HasPrefix(attempt.Function, "DF_") {
-			t.Fatalf("maintenance delete/insert order: %+v", attempt)
+		if (attempt.Function == "DF_I" || attempt.Function == "LF_I") && attempt.Rows == 0 {
+			t.Fatalf("no inventory rows changed: %+v", attempt)
 		}
 	}
 }

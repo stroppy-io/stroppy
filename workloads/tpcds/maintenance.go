@@ -1032,6 +1032,10 @@ func (w *workload) waitEngineRows(ctx context.Context, b *bench.Bench, table str
 
 	for {
 		count, err := b.QueryValue[int64](ctx, "SELECT COUNT(*) FROM "+table, nil)
+		if err != nil && w.driver == bench.DriverYDB {
+			return fmt.Errorf("count staging rows in %s: %w", table, err)
+		}
+
 		if err == nil && count == expected {
 			return nil
 		}

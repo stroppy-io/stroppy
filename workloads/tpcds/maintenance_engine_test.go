@@ -6,10 +6,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	iceio "github.com/apache/iceberg-go/io"
 	"github.com/stretchr/testify/require"
@@ -97,6 +99,26 @@ func TestYDBLoadOnlyInvalidatesBeforeUpsert(t *testing.T) {
 			require.Empty(t, op.Table)
 		}
 	}
+}
+
+func TestYDBStagingCountPreservesQueryFailure(t *testing.T) {
+	work := &workload{driver: bench.DriverYDB}
+	recorder := &record.Recorder{}
+	recorder.Reply("SELECT COUNT(*) FROM stage", record.Response{Err: io.ErrUnexpectedEOF})
+
+	test := bench.Test{Name: "count", Define: func(d *bench.Def) error {
+		d.Execution.Step("count", func(ctx context.Context, b *bench.Bench) error {
+			return work.waitEngineRows(ctx, b, "stage", 1)
+		})
+
+		return d.Execution.Err()
+	}}
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+
+	_, err := testkit.Record(ctx, test, recorder, bench.RunOptions{})
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
 }
 
 func TestYDBStagingUsesNativeConversion(t *testing.T) {

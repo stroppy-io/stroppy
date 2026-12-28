@@ -137,6 +137,9 @@ AND ABS(ws_net_paid_inc_ship_tax-ws_net_paid_inc_ship-ws_ext_tax)<0.001`, 1, map
 WHERE cr_order_number=10002 AND cr_return_ship_cost>0
 AND ABS(cr_net_loss - (cr_return_amt_inc_tax + cr_fee + cr_return_ship_cost
     - cr_refunded_cash - cr_reversed_charge - cr_store_credit))<0.001`, 1, map[int]string{0: "2"})
+			assertTPCDSYDBRow(t, db, `SELECT inv_quantity_on_hand FROM inventory
+WHERE inv_item_sk=1 AND inv_warehouse_sk=1
+AND inv_date_sk IN (SELECT d_date_sk FROM date_dim WHERE d_date='2000-05-18'u)`, 1, map[int]string{0: "178"})
 			assertYDBRefreshFailure(t, db, store)
 		})
 	}
