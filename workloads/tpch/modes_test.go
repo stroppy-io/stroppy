@@ -232,6 +232,13 @@ func TestBenchmarkWithholdsInvalidAndChoosesConservativeRun(t *testing.T) {
 			require.Equal(t, 2, state.SelectedRun)
 			require.NotNil(t, state.QphHAtSize)
 			require.EqualValues(t, 7, state.NextSet)
+
+			for _, driver := range []bench.DriverTypeName{bench.DriverTrino, bench.DriverImpala} {
+				state.Backend = string(driver)
+				benchmarkContribution(state, bench.ReportContext{Status: status})
+				require.NotNil(t, state.QphHAtSize)
+				require.Zero(t, state.NextSet)
+			}
 		} else {
 			require.False(t, state.Eligible)
 			require.Nil(t, state.QphHAtSize)

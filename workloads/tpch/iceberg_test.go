@@ -1,15 +1,20 @@
 package tpch
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/apache/iceberg-go/catalog"
+	"github.com/apache/iceberg-go/table"
 	"github.com/stretchr/testify/require"
 
 	"github.com/stroppy-io/stroppy/v6/pkg/bench"
+	"github.com/stroppy-io/stroppy/v6/pkg/bench/testkit"
+	"github.com/stroppy-io/stroppy/v6/pkg/record"
 	"github.com/stroppy-io/stroppy/v6/pkg/report"
 )
 
@@ -109,4 +114,48 @@ func TestIcebergRefreshRejectsFilteredSetup(t *testing.T) {
 		})
 		require.ErrorIs(t, err, errBenchmarkMode, name)
 	}
+}
+
+func TestIcebergFreshLoadChecksEveryNameBeforeCreating(t *testing.T) {
+	var checked []string
+
+	err := checkFreshTables(t.Context(), "tpch", func(_ context.Context, id table.Identifier) (*table.Table, error) {
+		checked = append(checked, id[1])
+		if id[1] == "lineitem" {
+			return &table.Table{}, nil
+		}
+
+		return nil, catalog.ErrNoSuchTable
+	})
+	require.ErrorIs(t, err, errS3Configuration)
+	require.Equal(t, tpchTables[:], checked)
+}
+
+func TestIcebergCleanupAfterLostCreateReply(t *testing.T) {
+	i := icebergBenchmark{database: "test_copy", loader: s3Workload{warehouse: "s3a://warehouse"}}
+	recorder := &record.Recorder{}
+	recorder.Reply("CREATE DATABASE test_copy LOCATION 's3a://warehouse/test_copy'",
+		record.Response{Err: context.DeadlineExceeded})
+
+	test := bench.Test{Name: "impala-copy", Define: func(d *bench.Def) error {
+		d.Execution.Step("provision", i.createDatabase)
+		d.Execution.Step("teardown", i.cleanup, bench.Always(time.Minute))
+
+		return d.Execution.Err()
+	}}
+	_, err := testkit.Record(t.Context(), test, recorder, bench.RunOptions{})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+
+	var sql []string
+
+	for _, op := range recorder.Operations() {
+		if op.SQL != "" {
+			sql = append(sql, op.SQL)
+		}
+	}
+
+	require.Equal(t, []string{
+		"CREATE DATABASE test_copy LOCATION 's3a://warehouse/test_copy'", "USE default",
+		"DROP DATABASE IF EXISTS test_copy",
+	}, sql)
 }

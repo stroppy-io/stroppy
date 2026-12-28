@@ -8,7 +8,8 @@ import (
 	"os"
 	"regexp"
 	"strings"
-	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/stroppy-io/stroppy/v6/pkg/bench"
 	"github.com/stroppy-io/stroppy/v6/pkg/icebergs3"
@@ -22,6 +23,7 @@ type icebergBenchmark struct {
 	skipVerification bool
 	impalaCatalog    string
 	database         string
+	created          bool
 }
 
 func (i *icebergBenchmark) parameters(d *bench.Def, driver bench.DriverTypeName, scale float64, workers int) {
@@ -259,14 +261,12 @@ func (i *icebergBenchmark) checkTrino(ctx context.Context, b *bench.Bench) error
 // A fresh database keeps query and refresh sessions on the same managed copies
 // without dropping existing registrations or writing through the REST sources.
 func (i *icebergBenchmark) provision(ctx context.Context, b *bench.Bench, schema *bench.SQL) error {
-	database := fmt.Sprintf("stroppy_tpch_%d", time.Now().UnixNano())
-
-	location := strings.TrimRight(i.loader.warehouse, "/") + "/" + database
-	if err := b.Exec(ctx, "CREATE DATABASE "+database+" LOCATION '"+location+"'", nil); err != nil {
+	i.database = "stroppy_tpch_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	if err := i.createDatabase(ctx, b); err != nil {
 		return err
 	}
 
-	i.database = database
+	database := i.database
 	for _, stat := range i.loader.report.Tables {
 		ddl, ok := schema.Query("create_schema", stat.Name)
 		if !ok {
@@ -309,6 +309,16 @@ func (i *icebergBenchmark) provision(ctx context.Context, b *bench.Bench, schema
 	return nil
 }
 
+// Keep the unique name even if the server commits CREATE but the reply is lost.
+// Only drop tables after a confirmed CREATE; an ambiguous database must be empty.
+func (i *icebergBenchmark) createDatabase(ctx context.Context, b *bench.Bench) error {
+	location := strings.TrimRight(i.loader.warehouse, "/") + "/" + i.database
+	err := b.Exec(ctx, "CREATE DATABASE "+i.database+" LOCATION '"+location+"'", nil)
+	i.created = err == nil
+
+	return err
+}
+
 func (i *icebergBenchmark) cleanup(ctx context.Context, b *bench.Bench) error {
 	if i.database == "" {
 		return nil
@@ -323,11 +333,13 @@ func (i *icebergBenchmark) cleanup(ctx context.Context, b *bench.Bench) error {
 		return err
 	}
 
-	for _, name := range tpchTables {
-		for _, prefix := range []string{"", "source_"} {
-			err = errors.Join(err, session.Exec(ctx, "DROP TABLE IF EXISTS "+i.database+"."+prefix+name, nil))
+	if i.created {
+		for _, name := range tpchTables {
+			for _, prefix := range []string{"", "source_"} {
+				err = errors.Join(err, session.Exec(ctx, "DROP TABLE IF EXISTS "+i.database+"."+prefix+name, nil))
+			}
 		}
 	}
 
-	return errors.Join(err, session.Exec(ctx, "DROP DATABASE "+i.database, nil))
+	return errors.Join(err, session.Exec(ctx, "DROP DATABASE IF EXISTS "+i.database, nil))
 }

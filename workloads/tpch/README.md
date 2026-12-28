@@ -188,9 +188,9 @@ these fields cannot establish the seed. `tpch.benchmark.load_verification`
 records `combined`, `verified_report`, or `skipped`.
 
 Leave other writers idle. `non_atomic_refresh: true` means queries can see
-partial changes between commits. A failed refresh withholds the score and
-`next_set`. Reload or reconcile before another run. These modes always start
-at set 1. Do not replay a report against a refreshed Trino dataset.
+partial changes between commits. A failed refresh withholds the score. Reload
+or reconcile before another run. Iceberg modes always start at set 1 and never
+report `next_set`. Do not replay a report against a refreshed Trino dataset.
 
 ### Iceberg reset recovery
 
@@ -325,9 +325,10 @@ For Trino and Impala see [Iceberg refresh benchmarks](#iceberg-refresh-benchmark
 
 Named modes reject conflicting `--refresh-functions` and `--query-stream` inputs.
 Their worker counts and one-pass policies belong to the graph; run-policy overrides
-cannot change the schedule. Existing-data subsets require explicit `--query-seed`
-and, when writing refreshes, `--refresh-set`. Use `tpch.benchmark.next_set` only after
-a complete phase; failed or ambiguous writes require reload or reconciliation.
+cannot change the schedule. Outside Iceberg refresh modes, existing-data subsets
+require explicit `--query-seed` and, when writing refreshes, `--refresh-set`.
+Use `tpch.benchmark.next_set` only after a complete phase; failed or ambiguous
+writes require reload or reconciliation.
 Full mode rejects filters that remove required setup or phase work before any action.
 Qualification is separate from performance modes and must run before refresh mutation.
 

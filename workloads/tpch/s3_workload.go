@@ -273,6 +273,10 @@ func (w *s3Workload) ensureTables(ctx context.Context, reset bool) error {
 		if err := cfg.ResetTables(ctx, w.catalog, tables); err != nil {
 			return err
 		}
+	} else if w.fresh {
+		if err := checkFreshTables(ctx, w.namespace, w.catalog.LoadTable); err != nil {
+			return err
+		}
 	}
 
 	w.tables = make([]icebergs3.Table, 0, len(tables))
@@ -297,6 +301,24 @@ func (w *s3Workload) ensureTables(ctx context.Context, reset bool) error {
 
 	w.rememberTableIdentities()
 	w.provisioned = true
+
+	return nil
+}
+
+// Refuse a partially populated namespace before creating even the first table.
+func checkFreshTables(ctx context.Context, namespace string,
+	load func(context.Context, table.Identifier) (*table.Table, error),
+) error {
+	for _, name := range tpchTables {
+		_, err := load(ctx, table.Identifier{namespace, name})
+		if err == nil {
+			return fmt.Errorf("%w: %s.%s exists; use --load-report or explicitly reset", errS3Configuration, namespace, name)
+		}
+
+		if !errors.Is(err, catalog.ErrNoSuchTable) {
+			return err
+		}
+	}
 
 	return nil
 }
