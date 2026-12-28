@@ -380,7 +380,7 @@ func (w *workload) executeLoad(step func(string, bench.Action, ...bench.StepOpti
 func (w *workload) drop(ctx context.Context, b *bench.Bench) error {
 	// Invalidate YDB continuation before the first independently committed
 	// drop. Only a completed benchmark load can issue a new marker.
-	if w.benchmark != nil || (w.driver == bench.DriverYDB && w.schemaFile == "") {
+	if w.benchmark != nil || w.driver == bench.DriverYDB {
 		if err := b.Exec(ctx, "DROP TABLE IF EXISTS stroppy_tpcds_refresh", nil); err != nil {
 			return err
 		}
@@ -390,17 +390,17 @@ func (w *workload) drop(ctx context.Context, b *bench.Bench) error {
 }
 
 func (w *workload) create(ctx context.Context, b *bench.Bench) error {
+	if w.driver == bench.DriverYDB && w.schemaFile != "" {
+		if err := b.Exec(ctx, "DROP TABLE IF EXISTS stroppy_tpcds_refresh", nil); err != nil {
+			return err
+		}
+	}
+
 	if err := w.createSchema(ctx, b)(); err != nil {
 		return err
 	}
 
-	if w.driver == bench.DriverYDB && w.schemaFile == "" {
-		w.maintenanceReset = true
-
-		return b.Exec(ctx, "DROP TABLE IF EXISTS stroppy_tpcds_refresh", nil)
-	}
-
-	if w.benchmark != nil && !queryOnlyDriver(w.driver) && w.benchmark.FirstSet == 1 {
+	if w.benchmark != nil && !engineMaintenance(w.driver) && w.benchmark.FirstSet == 1 {
 		return b.Exec(ctx, "DROP TABLE IF EXISTS stroppy_tpcds_refresh", nil)
 	}
 
@@ -578,7 +578,7 @@ func (w *workload) refreshSchema(ctx context.Context, b *bench.Bench) error {
 
 func (w *workload) load(ctx context.Context, b *bench.Bench) error {
 	// A load-only BulkUpsert can restore rows removed by earlier refreshes.
-	if w.driver == bench.DriverYDB && w.schemaFile == "" && !w.maintenanceReset {
+	if w.driver == bench.DriverYDB {
 		if err := b.Exec(ctx, "DROP TABLE IF EXISTS stroppy_tpcds_refresh", nil); err != nil {
 			return err
 		}
@@ -600,7 +600,7 @@ func (w *workload) load(ctx context.Context, b *bench.Bench) error {
 		b.Progress(ctx, bench.ProgressUpdate{Activity: table, Unit: "tables", Current: float64(index + 1), Total: &total})
 	}
 
-	if w.driver == bench.DriverYDB && w.benchmark != nil && w.maintenanceReset {
+	if w.driver == bench.DriverYDB && w.benchmark != nil {
 		return w.completeYDBLoad(ctx, b)
 	}
 

@@ -80,21 +80,51 @@ func TestYDBInterruptedResetInvalidatesContinuation(t *testing.T) {
 }
 
 func TestYDBLoadOnlyInvalidatesBeforeUpsert(t *testing.T) {
-	work := &workload{driver: bench.DriverYDB, scaleFactor: 0.01}
-	recorder := &record.Recorder{}
-	recorder.Reply("DROP TABLE IF EXISTS stroppy_tpcds_refresh", record.Response{Err: context.Canceled})
+	for _, schema := range []string{"", "custom.sql"} {
+		work := &workload{driver: bench.DriverYDB, scaleFactor: 0.01, schemaFile: schema}
+		recorder := &record.Recorder{}
+		recorder.Reply("DROP TABLE IF EXISTS stroppy_tpcds_refresh", record.Response{Err: context.Canceled})
 
-	test := bench.Test{Name: "load-only", Define: func(d *bench.Def) error {
-		d.Execution.Step("load_data", work.load)
+		test := bench.Test{Name: "load-only", Define: func(d *bench.Def) error {
+			d.Execution.Step("load_data", work.load)
+
+			return d.Execution.Err()
+		}}
+		_, err := testkit.Record(t.Context(), test, recorder, bench.RunOptions{})
+		require.ErrorIs(t, err, context.Canceled, schema)
+
+		for _, op := range recorder.Operations() {
+			require.Empty(t, op.Table)
+		}
+	}
+}
+
+func TestYDBStagingUsesNativeConversion(t *testing.T) {
+	recorder := &record.Recorder{}
+	test := bench.Test{Name: "stage", Define: func(d *bench.Def) error {
+		d.Drivers.Declare("default", bench.DriverConfig{DefaultInsertMethod: bench.InsertPlainQuery})
+		d.Execution.Step("stage", func(ctx context.Context, b *bench.Bench) error {
+			const ddl = "CREATE TABLE stage (\nrow_id Int64 NOT NULL,\nqty Int64,\nPRIMARY KEY (row_id)\n)"
+
+			_, err := loadYDBStaging(ctx, b, "stage", ddl, bufio.NewScanner(strings.NewReader("42|\n")))
+
+			return err
+		})
 
 		return d.Execution.Err()
 	}}
 	_, err := testkit.Record(t.Context(), test, recorder, bench.RunOptions{})
-	require.ErrorIs(t, err, context.Canceled)
+	require.NoError(t, err)
 
 	for _, op := range recorder.Operations() {
-		require.Empty(t, op.Table)
+		if op.Table == "stage" {
+			require.Equal(t, "native", op.Method)
+
+			return
+		}
 	}
+
+	t.Fatal("missing staging insert")
 }
 
 func TestYDBContinuationNeedsMatchingCompletedLoad(t *testing.T) {

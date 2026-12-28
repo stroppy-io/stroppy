@@ -99,7 +99,7 @@ func loadYDBStaging(ctx context.Context, b *bench.Bench, table, ddl string, scan
 
 				return setStagingFields(row, columns, rows[index])
 			})
-		if _, err := b.Insert(ctx, table, source); err != nil {
+		if _, err := b.Insert(ctx, table, source, bench.InsertMethod(bench.InsertNative)); err != nil {
 			return count, err
 		}
 

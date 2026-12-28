@@ -224,7 +224,8 @@ commits separately, so a failed function can leave partial changes. The report
 marks `non_atomic_refresh: true`. Use a dedicated dataset without other writers;
 row counts come from the matching keys or transformed rows before each write.
 Only a completed YDB benchmark load with `create_schema` creates a refresh
-marker. A built-in load-only run invalidates it before the first upsert.
+marker. Any YDB load, even with a schema override, invalidates the marker
+before the first write. Staging uses native BulkUpsert for type conversion.
 Use the same `--ydb-store-mode` to resume. After a failure, reload or
 reconcile the dataset before continuing.
 
