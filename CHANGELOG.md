@@ -12,7 +12,7 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 
 ### Fixed
 
-- TPC-DS catalog refresh orders now reference loaded call centers, so refreshed sales retain their call-center and tax data.
+- TPC-DS catalog refresh orders now reference loaded call centers, so refreshed sales retain their call-center and tax data. ([#336](https://github.com/stroppy-io/stroppy/pull/336))
 
 ## [6.8.0] - 2026-12-25
 
