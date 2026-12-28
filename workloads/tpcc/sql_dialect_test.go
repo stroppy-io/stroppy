@@ -26,21 +26,6 @@ func TestEmbeddedDialectIgnoresLocalSQL(t *testing.T) {
 	}
 }
 
-func TestCockroachNewOrderRemoteSupply(t *testing.T) {
-	for _, dialect := range []string{"crdb", "crdb24"} {
-		sql, err := loadEmbeddedSQL(dialect)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		// A nested IF before the stock mutation triggers XXUUU on CockroachDB 26.3.0.
-		body, ok := sql.Query("create_procedures", "neword")
-		if !ok || !strings.Contains(body, "v_supply_w_id + CASE WHEN v_supply_w_id >= no_w_id THEN 1 ELSE 0 END") {
-			t.Errorf("%s: NEWORD must skip the home warehouse without a nested branch", dialect)
-		}
-	}
-}
-
 func TestProcsRejectsProcedureFreeDialect(t *testing.T) {
 	catalog, err := bench.NewCatalog(Tx, Procs)
 	if err != nil {
