@@ -377,3 +377,21 @@ func TestImpalaRefreshRequiresCatalogSync(t *testing.T) {
 	_, err := testkit.Record(t.Context(), test, recorder, bench.RunOptions{})
 	require.ErrorIs(t, err, context.Canceled)
 }
+
+func TestTrinoSameSnapshotDifferentMetadata(t *testing.T) {
+	i := icebergBenchmark{}
+	i.loader.report.Tables = []s3TableStat{{Name: "region", SnapshotID: 42, metadataLocation: "verified.json"}}
+	recorder := &record.Recorder{}
+	recorder.Reply(`SELECT snapshot_id FROM "region$refs" WHERE name='main'`,
+		record.Response{Rows: [][]any{{int64(42)}}})
+	recorder.Reply(`SELECT file FROM "region$metadata_log_entries" ORDER BY "timestamp" DESC, file DESC LIMIT 1`,
+		record.Response{Rows: [][]any{{"other.json"}}})
+
+	test := bench.Test{Name: "trino-metadata", Define: func(d *bench.Def) error {
+		d.Execution.Step("prepare", i.checkTrino)
+
+		return d.Execution.Err()
+	}}
+	_, err := testkit.Record(t.Context(), test, recorder, bench.RunOptions{})
+	require.ErrorContains(t, err, "Trino metadata differs")
+}

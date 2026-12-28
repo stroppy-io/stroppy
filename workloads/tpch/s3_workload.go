@@ -86,13 +86,14 @@ type s3LoadReport struct {
 }
 
 type s3TableStat struct {
-	Name       string `json:"name"`
-	Location   string `json:"location"`
-	Rows       int64  `json:"rows"`
-	Files      int    `json:"files"`
-	Bytes      int64  `json:"bytes"`
-	UUID       string `json:"uuid"`
-	SnapshotID int64  `json:"snapshot_id"`
+	Name             string `json:"name"`
+	Location         string `json:"location"`
+	Rows             int64  `json:"rows"`
+	Files            int    `json:"files"`
+	Bytes            int64  `json:"bytes"`
+	UUID             string `json:"uuid"`
+	SnapshotID       int64  `json:"snapshot_id"`
+	metadataLocation string
 }
 
 func init() { bench.Register(S3) }
@@ -517,8 +518,12 @@ func (w *s3Workload) verify(ctx context.Context, b *bench.Bench) (err error) {
 			return err
 		}
 
-		if w.fresh && rows != w.report.Tables[i].Rows {
-			return fmt.Errorf("%w: %s row count differs from load", errS3Configuration, entry.Schema.Name)
+		if w.fresh {
+			if rows != w.report.Tables[i].Rows {
+				return fmt.Errorf("%w: %s row count differs from load", errS3Configuration, entry.Schema.Name)
+			}
+
+			w.report.Tables[i].metadataLocation = entry.Tbl.MetadataLocation()
 		}
 
 		b.Log.Info("TPC-H table verified", "table", w.namespace+"."+entry.Schema.Name, "rows", rows)

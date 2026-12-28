@@ -271,16 +271,25 @@ func (i *icebergBenchmark) checkResetTarget(ctx context.Context, b *bench.Bench)
 			return err
 		}
 
-		query := `SELECT file FROM "` + name + `$metadata_log_entries" ORDER BY "timestamp" DESC, file DESC LIMIT 1`
-
-		file, err := b.QueryValue[string](ctx, query, nil)
-		if err != nil {
+		if err := checkTrinoMetadata(ctx, b, name, tbl.MetadataLocation()); err != nil {
 			return err
 		}
+	}
 
-		if file == "" || file != tbl.MetadataLocation() {
-			return inputModeError("Trino metadata differs from the REST catalog for " + name + "; refusing reset")
-		}
+	return nil
+}
+
+// A schema change can replace the metadata file without changing the snapshot.
+func checkTrinoMetadata(ctx context.Context, b *bench.Bench, name, expected string) error {
+	query := `SELECT file FROM "` + name + `$metadata_log_entries" ORDER BY "timestamp" DESC, file DESC LIMIT 1`
+
+	file, err := b.QueryValue[string](ctx, query, nil)
+	if err != nil {
+		return err
+	}
+
+	if file == "" || file != expected {
+		return inputModeError("Trino metadata differs from the REST catalog for " + name)
 	}
 
 	return nil
@@ -312,6 +321,10 @@ func (i *icebergBenchmark) checkTrino(ctx context.Context, b *bench.Bench) error
 
 		if id != stat.SnapshotID {
 			return inputModeError("Trino snapshot differs from the load for " + stat.Name)
+		}
+
+		if err := checkTrinoMetadata(ctx, b, stat.Name, stat.metadataLocation); err != nil {
+			return err
 		}
 	}
 
