@@ -3,6 +3,7 @@ package tpch
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -130,6 +131,17 @@ func TestIcebergRefreshRejectsFilteredSetup(t *testing.T) {
 	}
 }
 
+func TestImpalaResetCannotSkipBinding(t *testing.T) {
+	catalog, err := bench.NewCatalog(Test)
+	require.NoError(t, err)
+	_, err = catalog.ResolveRun(Test.Name, bench.RunOptions{
+		Drivers: map[string]bench.DriverConfig{"default": {Kind: bench.DriverImpala}},
+		Params:  bench.ParamInputs{CLI: map[string]string{"mode": "full", "iceberg-reset": "true"}},
+		NoSteps: []string{"check_schema"},
+	})
+	require.ErrorContains(t, err, "check_schema")
+}
+
 func TestIcebergFreshLoadChecksEveryNameBeforeCreating(t *testing.T) {
 	var checked []string
 
@@ -250,7 +262,9 @@ func TestIcebergCleanupReopensInvalidSession(t *testing.T) {
 	require.Equal(t, sessions[1], sessions[2])
 }
 
-func TestIcebergCatalogMismatchBeforeReset(t *testing.T) {
+func bindingCatalog(t *testing.T, warehouse string) string {
+	t.Helper()
+
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			t.Errorf("unexpected catalog mutation: %s %s", r.Method, r.URL.Path)
@@ -273,15 +287,25 @@ func TestIcebergCatalogMismatchBeforeReset(t *testing.T) {
 			return
 		}
 
-		_, _ = w.Write([]byte(`{"metadata-location":"s3://warehouse/tpch/region/metadata/expected.json",
+		_, _ = fmt.Fprintf(w, `{"metadata-location":"%s/tpch/region/metadata/expected.json",
 			"metadata":{"format-version":2,"table-uuid":"dc3c93ef-b8ff-4806-a579-45b60930a584",
-			"location":"s3://warehouse/tpch/region","last-updated-ms":1,"last-column-id":1,
-			"last-sequence-number":0,
+			"location":"%s/tpch/region","last-updated-ms":1,"last-column-id":1,
+			"last-sequence-number":1,"current-snapshot-id":42,
+			"snapshots":[{"snapshot-id":42,"timestamp-ms":1,"sequence-number":1,"schema-id":0,
+			"summary":{"operation":"append"},"manifest-list":"%s/tpch/region/metadata/snap.avro"}],
+			"snapshot-log":[{"timestamp-ms":1,"snapshot-id":42}],
 			"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":false,"type":"int"}]}],
 			"current-schema-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"default-spec-id":0,
-			"last-partition-id":999,"sort-orders":[{"order-id":0,"fields":[]}],"default-sort-order-id":0}}`))
+			"last-partition-id":999,"sort-orders":[{"order-id":0,"fields":[]}],"default-sort-order-id":0}}`,
+			warehouse, warehouse, warehouse)
 	}))
-	defer server.Close()
+	t.Cleanup(server.Close)
+
+	return server.URL
+}
+
+func TestIcebergCatalogMismatchBeforeReset(t *testing.T) {
+	uri := bindingCatalog(t, "s3://warehouse")
 
 	recorder := &record.Recorder{}
 	recorder.Reply("SELECT current_schema", record.Response{Rows: [][]any{{"tpch"}}})
@@ -290,7 +314,7 @@ func TestIcebergCatalogMismatchBeforeReset(t *testing.T) {
 
 	test := bench.Test{Name: "trino-catalog", Define: func(d *bench.Def) error {
 		w := &workload{driverType: bench.DriverTrino}
-		w.iceberg.loader = s3Workload{reset: true, namespace: "tpch", catalogURI: server.URL, warehouse: "s3://warehouse"}
+		w.iceberg.loader = s3Workload{reset: true, namespace: "tpch", catalogURI: uri, warehouse: "s3://warehouse"}
 		g := d.Execution.Graph("trino")
 		g.Mode("full", "full", w.iceberg.setup(d, g, w)...)
 
@@ -435,4 +459,62 @@ func TestIcebergLostCopyReplyNamesDatabase(t *testing.T) {
 	_, err := testkit.Record(t.Context(), test, recorder, bench.RunOptions{})
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.ErrorContains(t, err, "reconcile database test_copy at s3a://warehouse/test_copy")
+}
+
+func TestTrinoTrustStillBindsTarget(t *testing.T) {
+	uri := bindingCatalog(t, "s3://warehouse")
+	for _, tc := range []struct{ name, uuid, file, want string }{
+		{"changed snapshot", "dc3c93ef-b8ff-4806-a579-45b60930a584", "expected.json", ""},
+		{"wrong engine catalog", "dc3c93ef-b8ff-4806-a579-45b60930a584", "other.json", "Trino metadata differs"},
+		{"replaced table", "other-uuid", "expected.json", "UUID"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			i := icebergBenchmark{skipVerification: true, loader: s3Workload{
+				catalogURI: uri, namespace: "tpch", warehouse: "s3://warehouse",
+			}}
+			i.loader.report.Tables = []s3TableStat{{Name: "region", UUID: tc.uuid, SnapshotID: 41}}
+			recorder := &record.Recorder{}
+			recorder.Reply(`SELECT file FROM "region$metadata_log_entries" ORDER BY "timestamp" DESC, file DESC LIMIT 1`,
+				record.Response{Rows: [][]any{{"s3://warehouse/tpch/region/metadata/" + tc.file}}})
+			recorder.Reply("SELECT COUNT(*) FROM orders WHERE o_orderkey=9", record.Response{Rows: [][]any{{int64(0)}}})
+
+			test := bench.Test{Name: "trusted", Define: func(d *bench.Def) error {
+				d.Execution.Step("prepare", i.checkTrino)
+
+				return d.Execution.Err()
+			}}
+
+			_, err := testkit.Record(t.Context(), test, recorder, bench.RunOptions{})
+			if tc.want == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestImpalaMismatchBlocksReset(t *testing.T) {
+	uri := bindingCatalog(t, "s3a://warehouse")
+	raw, err := files.ReadFile("schema.impala.sql")
+	require.NoError(t, err)
+
+	recorder := &record.Recorder{}
+	test := bench.Test{Name: "impala-reset", Define: func(d *bench.Def) error {
+		w := &workload{driverType: bench.DriverImpala, schema: bench.ParseSQL(string(raw))}
+		w.iceberg.loader = s3Workload{reset: true, namespace: "tpch", catalogURI: uri, warehouse: "s3a://warehouse"}
+		w.iceberg.impalaCatalog = "different_rest"
+		g := d.Execution.Graph("impala")
+		g.Mode("full", "full", w.iceberg.setup(d, g, w)...)
+
+		return g.Run("full")
+	}}
+	run, err := testkit.Record(t.Context(), test, recorder, bench.RunOptions{})
+	require.ErrorContains(t, err, "Impala location")
+
+	for _, step := range run.Steps {
+		if step.Name == "create_tables" {
+			require.Equal(t, "blocked", step.Status)
+		}
+	}
 }

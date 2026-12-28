@@ -97,6 +97,9 @@ func (i *icebergBenchmark) validateSelection(d *bench.Def, driver bench.DriverTy
 
 	if driver == bench.DriverImpala {
 		names = append(names, "provision_iceberg", "cleanup_iceberg")
+		if i.loader.reset {
+			names = append(names, "check_schema")
+		}
 	} else {
 		names = append(names, "check_schema", "prepare_iceberg")
 	}
@@ -117,6 +120,12 @@ func (i *icebergBenchmark) setup(d *bench.Def, g *bench.Graph, w *workload) []be
 	}
 	if w.driverType == bench.DriverTrino {
 		step("check_schema", i.checkTrinoSchema)
+	} else if i.loader.reset {
+		step("check_schema", func(ctx context.Context, b *bench.Bench) error {
+			return i.checkResetTarget(ctx, func(name string, tbl *table.Table) error {
+				return i.checkImpalaSource(ctx, b, w.schema, name, tbl)
+			})
+		})
 	}
 
 	if i.loadReport != "" {
@@ -234,23 +243,25 @@ func (i *icebergBenchmark) checkTrinoSchema(ctx context.Context, b *bench.Bench)
 	}
 
 	if i.loader.reset {
-		return i.checkResetTarget(ctx, b)
+		return i.checkResetTarget(ctx, func(name string, tbl *table.Table) error {
+			return checkTrinoMetadata(ctx, b, name, tbl.MetadataLocation())
+		})
 	}
 
 	return nil
 }
 
-// A schema name can exist in several catalogs. Compare the current metadata
-// files before any reset, including for tables without a first snapshot.
-func (i *icebergBenchmark) checkResetTarget(ctx context.Context, b *bench.Bench) (err error) {
+// A schema name can exist in several catalogs. Verify every existing target
+// through the engine before allowing the REST catalog to replace any table.
+func (i *icebergBenchmark) checkResetTarget(ctx context.Context, check func(string, *table.Table) error) (err error) {
 	if err := i.loader.connect(ctx); err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, i.loader.closeCatalog(ctx, b)) }()
+	defer func() { err = errors.Join(err, i.loader.closeCatalog(ctx, nil)) }()
 
 	cfg := i.loader.config()
 	// A previous reset may have moved every public name aside. Automatic
-	// recovery would restore and purge data before Trino could identify it.
+	// recovery would restore and purge data before the engine could identify it.
 	for id, err := range i.loader.catalog.ListTables(ctx, table.Identifier{cfg.Namespace}) {
 		if errors.Is(err, catalog.ErrNoSuchNamespace) {
 			return nil
@@ -275,7 +286,7 @@ func (i *icebergBenchmark) checkResetTarget(ctx context.Context, b *bench.Bench)
 			return err
 		}
 
-		if err := checkTrinoMetadata(ctx, b, name, tbl.MetadataLocation()); err != nil {
+		if err := check(name, tbl); err != nil {
 			return err
 		}
 	}
@@ -301,6 +312,10 @@ func checkTrinoMetadata(ctx context.Context, b *bench.Bench, name, expected stri
 
 func (i *icebergBenchmark) checkTrino(ctx context.Context, b *bench.Bench) error {
 	if i.skipVerification {
+		if err := i.bindTrinoTarget(ctx, b); err != nil {
+			return err
+		}
+
 		// Even a trusted load must not replay a partially committed RF1. Its
 		// first order survives every supported RF2 set (1..999).
 		key := dbgen.SparseKey(1, 1)
@@ -335,6 +350,32 @@ func (i *icebergBenchmark) checkTrino(ctx context.Context, b *bench.Bench) error
 	return nil
 }
 
+// Trust waives snapshot freshness, not the identity of the tables RF1 will mutate.
+func (i *icebergBenchmark) bindTrinoTarget(ctx context.Context, b *bench.Bench) (err error) {
+	if err := i.loader.connect(ctx); err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, i.loader.closeCatalog(ctx, b)) }()
+
+	cfg := i.loader.config()
+	for _, stat := range i.loader.report.Tables {
+		tbl, err := cfg.ReuseTable(ctx, i.loader.catalog, stat.Name)
+		if err != nil {
+			return err
+		}
+
+		if icebergs3.IdentityOf(tbl).UUID != stat.UUID {
+			return inputModeError("Iceberg table UUID differs from load-report for " + stat.Name)
+		}
+
+		if err := checkTrinoMetadata(ctx, b, stat.Name, tbl.MetadataLocation()); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
 // A load balancer can place each query and refresh session on a different
 // coordinator. Wait for catalog visibility before releasing the next phase.
 func impalaWriteSession(ctx context.Context, b *bench.Bench) (*bench.Session, error) {
@@ -353,32 +394,18 @@ func impalaWriteSession(ctx context.Context, b *bench.Bench) (*bench.Session, er
 // A fresh database keeps query and refresh sessions on the same managed copies
 // without dropping existing registrations or writing through the REST sources.
 func (i *icebergBenchmark) provision(ctx context.Context, b *bench.Bench, schema *bench.SQL) error {
-	i.database = "stroppy_tpch_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-	if err := i.createDatabase(ctx, b); err != nil {
-		return err
-	}
-
-	session, err := b.Session(ctx)
+	session, err := i.managedSession(ctx, b)
 	if err != nil {
 		return err
 	}
 
-	database := i.database
 	for _, stat := range i.loader.report.Tables {
-		ddl, ok := schema.Query("create_schema", stat.Name)
-		if !ok {
-			return fmt.Errorf("%w: missing %s", errS3Schema, stat.Name)
-		}
-
-		source := database + ".source_" + stat.Name
-		target := database + "." + stat.Name
-		ddl = strings.Replace(ddl, "CREATE EXTERNAL TABLE IF NOT EXISTS "+stat.Name, "CREATE EXTERNAL TABLE "+source, 1)
-		ddl = strings.Replace(ddl, "'tpch_rest'", "'"+i.impalaCatalog+"'", 1)
-
-		ddl = strings.Replace(ddl, "'tpch.", "'"+i.loader.namespace+".", 1)
-		if err := i.createImpalaObject(ctx, session, ddl); err != nil {
+		source, err := i.registerSource(ctx, session, schema, stat.Name)
+		if err != nil {
 			return err
 		}
+
+		target := i.database + "." + stat.Name
 
 		from := source
 		if !i.skipVerification {
@@ -404,6 +431,81 @@ func (i *icebergBenchmark) provision(ctx context.Context, b *bench.Bench, schema
 	}
 
 	return nil
+}
+
+func (i *icebergBenchmark) managedSession(ctx context.Context, b *bench.Bench) (*bench.Session, error) {
+	if !i.created {
+		i.database = "stroppy_tpch_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+		if err := i.createDatabase(ctx, b); err != nil {
+			return nil, err
+		}
+
+		return b.Session(ctx)
+	}
+
+	return impalaWriteSession(ctx, b)
+}
+
+func (i *icebergBenchmark) registerSource(
+	ctx context.Context, session *bench.Session, schema *bench.SQL, name string,
+) (string, error) {
+	ddl, ok := schema.Query("create_schema", name)
+	if !ok {
+		return "", fmt.Errorf("%w: missing %s", errS3Schema, name)
+	}
+
+	source := i.database + ".source_" + name
+	ddl = strings.Replace(ddl, "CREATE EXTERNAL TABLE IF NOT EXISTS "+name, "CREATE EXTERNAL TABLE "+source, 1)
+	ddl = strings.Replace(ddl, "'tpch_rest'", "'"+i.impalaCatalog+"'", 1)
+	ddl = strings.Replace(ddl, "'tpch.", "'"+i.loader.namespace+".", 1)
+
+	return source, i.createImpalaObject(ctx, session, ddl)
+}
+
+func (i *icebergBenchmark) checkImpalaSource(
+	ctx context.Context, b *bench.Bench, schema *bench.SQL, name string, tbl *table.Table,
+) error {
+	snapshot := tbl.CurrentSnapshot()
+	if snapshot == nil {
+		return inputModeError("cannot verify an empty Impala target before reset; recover with tpch/s3")
+	}
+
+	session, err := i.managedSession(ctx, b)
+	if err != nil {
+		return err
+	}
+
+	source, err := i.registerSource(ctx, session, schema, name)
+	if err != nil {
+		return err
+	}
+
+	rows, err := session.RawRows(ctx, "DESCRIBE FORMATTED "+source, nil)
+	if err != nil {
+		return err
+	}
+
+	var location string
+
+	for _, row := range rows {
+		if len(row) >= 2 && strings.TrimSpace(fmt.Sprint(row[0])) == "Location:" {
+			location = strings.TrimSpace(fmt.Sprint(row[1]))
+
+			break
+		}
+	}
+
+	if location == "" || strings.TrimRight(location, "/") != strings.TrimRight(tbl.Location(), "/") {
+		return inputModeError("Impala location differs from REST for " + name + "; refusing reset")
+	}
+
+	query := fmt.Sprintf("SELECT 1 FROM %s FOR SYSTEM_VERSION AS OF %d LIMIT 1", source, snapshot.SnapshotID)
+	if _, err := session.RawRows(ctx, query, nil); err != nil {
+		return fmt.Errorf("verify Impala snapshot for %s before reset: %w", name, err)
+	}
+
+	// Do not retain the old registration across replacement of the REST table.
+	return session.Exec(ctx, "DROP TABLE "+source, nil)
 }
 
 // Keep the unique name even if the server commits CREATE but the reply is lost.
