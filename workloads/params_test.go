@@ -19,6 +19,9 @@ import (
 func TestBuiltInWorkloadParameterSchemas(t *testing.T) {
 	t.Parallel()
 
+	loadRetries := boundedIntParam("load-retries", 2, "LOAD_RETRIES", "loadRetries", 0)
+	loadRetries.Constraints = append(loadRetries.Constraints, bench.Constraint{Kind: "max", Value: 100})
+
 	tests := []struct {
 		name string
 		want []bench.ParamSchema
@@ -60,12 +63,23 @@ func TestBuiltInWorkloadParameterSchemas(t *testing.T) {
 			param("ydb-store-mode", bench.ParamTypeString, "column", "YDB_STORE_MODE", "ydbStoreMode"),
 		}},
 		{"tpch/tx", []bench.ParamSchema{
+			param("catalog-credential", bench.ParamTypeString, "<redacted>", "CATALOG_CREDENTIAL", "catalogCredential"),
+			param("catalog-oauth2-server-uri", bench.ParamTypeString, "",
+				"CATALOG_OAUTH2_SERVER_URI", "catalogOauth2ServerUri"),
+			param("catalog-scope", bench.ParamTypeString, "", "CATALOG_SCOPE", "catalogScope"),
+			param("catalog-uri", bench.ParamTypeString, "http://localhost:8181", "CATALOG_URI", "catalogUri"),
+			param("catalog-warehouse", bench.ParamTypeString, "", "CATALOG_WAREHOUSE", "catalogWarehouse"),
+			boundedIntParam("file-rows", 65536, "FILE_ROWS", "fileRows", 1),
+			param("impala-catalog", bench.ParamTypeString, "tpch_rest", "IMPALA_CATALOG", "impalaCatalog"),
 			boundedIntParam("load-chunk-units", 10000, "LOAD_CHUNK_UNITS", "loadChunkUnits", 1),
 			param("load-id", bench.ParamTypeString, "", "LOAD_ID", "loadId"),
 			param("load-recovery", bench.ParamTypeBool, true, "LOAD_RECOVERY", "loadRecovery"),
+			param("load-report", bench.ParamTypeString, "", "LOAD_REPORT", "loadReport"),
+			loadRetries,
 			boundedIntParam("load-retry-attempts", 3, "LOAD_RETRY_ATTEMPTS", "loadRetryAttempts", 1),
 			param("load-workers", bench.ParamTypeInt, 0, "LOAD_WORKERS", "loadWorkers"),
 			tpchModeParam(),
+			param("namespace", bench.ParamTypeString, "tpch", "NAMESPACE", "namespace"),
 			param("pg-unlogged", bench.ParamTypeBool, false, "PG_UNLOGGED", "pgUnlogged"),
 			picodataLimitParam("pico-motion-row-max", "PICO_MOTION_ROW_MAX", "picoMotionRowMax"),
 			picodataLimitParam("pico-vdbe-opcode-max", "PICO_VDBE_OPCODE_MAX", "picoVdbeOpcodeMax"),
@@ -74,11 +88,17 @@ func TestBuiltInWorkloadParameterSchemas(t *testing.T) {
 			param("refresh-functions", bench.ParamTypeBool, false, "REFRESH_FUNCTIONS", "refreshFunctions"),
 			tpchRefreshSetParam(),
 			tpchReportRowsParam(),
+			param("reset", bench.ParamTypeBool, false, "RESET", "reset"),
 			param("resume-load", bench.ParamTypeBool, false, "RESUME_LOAD", "resumeLoad"),
+			boundedIntParam("row-group-rows", 1_000_000, "ROW_GROUP_ROWS", "rowGroupRows", 1),
+			param("s3-endpoint", bench.ParamTypeString, "", "S3_ENDPOINT", "s3Endpoint"),
+			param("s3-region", bench.ParamTypeString, "", "S3_REGION", "s3Region"),
 			param("scale-factor", bench.ParamTypeFloat64, float64(1), "SCALE_FACTOR", "scaleFactor"),
+			param("skip-load-verification", bench.ParamTypeBool, false, "SKIP_LOAD_VERIFICATION", "skipLoadVerification"),
 			mppDialectParam(),
 			param("sql-file", bench.ParamTypeString, "", "SQL_FILE", "sqlFile"),
 			boundedIntParam("streams", 1, "STREAMS", "streams", 1),
+			param("warehouse", bench.ParamTypeString, "s3://warehouse", "WAREHOUSE", "warehouse"),
 			param("ydb-store-mode", bench.ParamTypeString, "column", "YDB_STORE_MODE", "ydbStoreMode"),
 		}},
 	}
