@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/apache/iceberg-go/catalog"
+	"github.com/apache/iceberg-go/table"
 	"github.com/google/uuid"
 
 	"github.com/stroppy-io/stroppy/v6/pkg/bench"
@@ -35,7 +36,7 @@ func (i *icebergBenchmark) parameters(d *bench.Def, driver bench.DriverTypeName,
 		i.loader.workers = 4
 	}
 
-	i.loader.reset, _ = d.Param.Bool("reset", false, "Replace existing TPC-H Iceberg tables on a combined load.")
+	i.loader.reset, _ = d.Param.Bool("iceberg-reset", false, "Replace existing TPC-H Iceberg tables on a combined load.")
 	i.loadReport, _ = d.Param.String("load-report", "", "Use the existing Iceberg dataset from this tpch/s3 JSON report.")
 	i.skipVerification, _ = d.Param.Bool("skip-load-verification", false,
 		"Trust the load report without checking the live snapshots.")
@@ -56,7 +57,7 @@ func (i *icebergBenchmark) validate(driver bench.DriverTypeName, mode string) er
 	}
 
 	if i.loader.reset && i.loadReport != "" {
-		return inputModeError("reset cannot be combined with load-report")
+		return inputModeError("iceberg-reset cannot be combined with load-report")
 	}
 
 	if driver == bench.DriverImpala {
@@ -244,6 +245,22 @@ func (i *icebergBenchmark) checkResetTarget(ctx context.Context, b *bench.Bench)
 	defer func() { err = errors.Join(err, i.loader.closeCatalog(ctx, b)) }()
 
 	cfg := i.loader.config()
+	// A previous reset may have moved every public name aside. Automatic
+	// recovery would restore and purge data before Trino could identify it.
+	for id, err := range i.loader.catalog.ListTables(ctx, table.Identifier{cfg.Namespace}) {
+		if errors.Is(err, catalog.ErrNoSuchNamespace) {
+			return nil
+		}
+
+		if err != nil {
+			return err
+		}
+
+		if len(id) == 2 && strings.HasPrefix(id[1], "__stroppy_reset_") {
+			return inputModeError("interrupted reset; recover with tpch/s3 before running the benchmark")
+		}
+	}
+
 	for _, name := range tpchTables {
 		tbl, err := cfg.ReuseTable(ctx, i.loader.catalog, name)
 		if errors.Is(err, catalog.ErrNoSuchTable) {

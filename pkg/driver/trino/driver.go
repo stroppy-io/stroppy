@@ -37,6 +37,7 @@ func init() {
 // Driver executes queries through a database/sql connection to Trino.
 type Driver struct {
 	db      *sql.DB
+	dsn     string
 	lg      *zap.Logger
 	timeout time.Duration
 }
@@ -74,7 +75,7 @@ func NewDriver(ctx context.Context, opts driver.Options) (*Driver, error) {
 		return nil, err
 	}
 
-	return &Driver{db: db, lg: lg, timeout: opts.QueryTimeout}, nil
+	return &Driver{db: db, dsn: opts.Config.URL, lg: lg, timeout: opts.QueryTimeout}, nil
 }
 
 func (d *Driver) PoolMaxConns() int { return d.db.Stats().MaxOpenConnections }

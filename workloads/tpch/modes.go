@@ -176,6 +176,12 @@ func (w *workload) declarePerformanceModes(
 	d *bench.Def, g *bench.Graph, dialect *mpp.Selection, options modeOptions, setup []bench.NodeRef,
 ) {
 	for _, name := range []string{"full", "power", "power-query-only", "throughput", "throughput-query-only"} {
+		// Iceberg setup differs between read-only and mutating schedules.
+		if queryOnlyDriver(w.driverType) && name != options.name &&
+			(modeExecutesRefresh(name) || options.name != "legacy" && modeExecutesRefresh(options.name)) {
+			continue
+		}
+
 		candidate := options
 		candidate.name = name
 		members := g.Group(name, func(group *bench.Graph) { w.declarePerformance(d, group, dialect, candidate, setup) })

@@ -257,6 +257,12 @@ func TestIcebergCatalogMismatchBeforeReset(t *testing.T) {
 
 		w.Header().Set("Content-Type", "application/json")
 
+		if r.URL.Path == "/v1/namespaces/tpch/tables" {
+			_, _ = w.Write([]byte(`{"identifiers":[{"namespace":["tpch"],"name":"region"}]}`))
+
+			return
+		}
+
 		if r.URL.Path == "/v1/config" {
 			_, _ = w.Write([]byte(`{"defaults":{},"overrides":{}}`))
 
@@ -324,4 +330,27 @@ func TestFailedIcebergLoadDoesNotClaimVerification(t *testing.T) {
 	}
 
 	t.Fatal("missing benchmark report")
+}
+
+func TestIcebergInterruptedResetBlocksCombinedLoad(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+
+		switch r.Method + " " + r.URL.Path {
+		case "GET /v1/config":
+			_, _ = w.Write([]byte(`{"defaults":{},"overrides":{}}`))
+		case "GET /v1/namespaces/tpch/tables":
+			_, _ = w.Write([]byte(`{"identifiers":[{"namespace":["tpch"],
+				"name":"__stroppy_reset_region_0123456789abcdef0123456789abcdef"}]}`))
+		default:
+			t.Errorf("unexpected catalog operation: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer server.Close()
+
+	i := icebergBenchmark{loader: s3Workload{
+		reset: true, namespace: "tpch", catalogURI: server.URL, warehouse: "s3://warehouse",
+	}}
+	require.ErrorContains(t, i.checkResetTarget(t.Context(), nil), "interrupted reset")
 }

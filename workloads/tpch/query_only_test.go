@@ -27,7 +27,7 @@ func TestIcebergBenchmarkModes(t *testing.T) {
 		for _, mode := range []string{"power", "throughput", "full"} {
 			require.NoError(t, resolve(map[string]string{"mode": mode}), string(driver)+"/"+mode)
 			require.NoError(t, resolve(map[string]string{"mode": mode, "load-report": "load.json"}))
-			require.Error(t, resolve(map[string]string{"mode": mode, "load-report": "load.json", "reset": "true"}))
+			require.Error(t, resolve(map[string]string{"mode": mode, "load-report": "load.json", "iceberg-reset": "true"}))
 		}
 	}
 }
@@ -152,4 +152,34 @@ func hasMode(modes []bench.ModeDescription, name string) bool {
 	}
 
 	return false
+}
+
+func TestIcebergProbeOnlyAdvertisesCompatibleSetup(t *testing.T) {
+	for _, tc := range []struct {
+		driver             bench.DriverTypeName
+		mode, incompatible string
+	}{
+		{bench.DriverTrino, "power-query-only", "power"},
+		{bench.DriverImpala, "power", "power-query-only"},
+	} {
+		graphs, err := bench.DescribeGraphs(Test, bench.RunOptions{
+			Params:  bench.ParamInputs{CLI: map[string]string{"mode": tc.mode, "query-seed": "42"}},
+			Drivers: map[string]bench.DriverConfig{"default": {Kind: tc.driver}},
+		})
+		require.NoError(t, err)
+		require.True(t, hasMode(graphs[0].Modes, tc.mode))
+		require.False(t, hasMode(graphs[0].Modes, tc.incompatible))
+	}
+}
+
+func TestIcebergQueryOnlyIgnoresLoaderReset(t *testing.T) {
+	t.Setenv("RESET", "true")
+
+	catalog, err := bench.NewCatalog(Test)
+	require.NoError(t, err)
+	_, err = catalog.ResolveRun(Test.Name, bench.RunOptions{
+		Params:  bench.ParamInputs{CLI: map[string]string{"mode": "power-query-only", "query-seed": "42"}},
+		Drivers: map[string]bench.DriverConfig{"default": {Kind: bench.DriverTrino}},
+	})
+	require.NoError(t, err)
 }

@@ -164,10 +164,12 @@ Refresh modes require every setup and phase step, including both RF1 and RF2.
 ```
 
 Combined loading uses the `tpch/s3` settings above, but **refuses existing
-tables by default**. Pass `--reset=true` only to replace and purge the dataset.
+tables by default**. Pass `--iceberg-reset=true` only to replace and purge the dataset.
 Trino writes directly to the loaded Iceberg v2 tables. Its connection schema
 must equal `--namespace`. Before a reset, Trino must see the same current
-Iceberg metadata files as the REST catalog. Impala defaults to `s3a://warehouse` and uses
+Iceberg metadata files as the REST catalog. Resolve interrupted resets with
+`tpch/s3` before running a combined benchmark. Trino refresh sessions disable
+HTTP retries to prevent replay after an ambiguous write. Impala defaults to `s3a://warehouse` and uses
 `--impala-catalog tpch_rest`. It creates a private database with managed copies,
 runs both queries and refreshes there, then removes the copies. Allow database
 and table creation and removal. Refresh modes require the built-in SQL.

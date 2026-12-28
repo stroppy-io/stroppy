@@ -6,6 +6,7 @@ import (
 
 	"github.com/stroppy-io/stroppy/v6/pkg/bench"
 	"github.com/stroppy-io/stroppy/v6/pkg/bench/mpp"
+	"github.com/stroppy-io/stroppy/v6/pkg/driver/trino"
 	"github.com/stroppy-io/stroppy/v6/workloads/tpch/dbgen"
 )
 
@@ -131,6 +132,10 @@ func (w *workload) modeRefreshInitializer(
 	dialect *mpp.Selection, phase *benchmarkPhase, first int64, pairs int, function string,
 ) bench.WorkerInit {
 	return func(ctx context.Context, b *bench.Bench) (bench.Action, error) {
+		if w.driverType == bench.DriverTrino {
+			ctx = trino.WithSingleAttempt(ctx)
+		}
+
 		session, err := w.modeSession(ctx, b, dialect)
 		if err != nil {
 			return nil, err

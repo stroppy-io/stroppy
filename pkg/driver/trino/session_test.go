@@ -5,7 +5,12 @@ import (
 	"database/sql"
 	sqldriverapi "database/sql/driver"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -81,3 +86,42 @@ func (r errorRows) Values() []any       { return nil }
 func (r errorRows) ReadAll(int) [][]any { return nil }
 func (r errorRows) Err() error          { return r.err }
 func (r errorRows) Close() error        { return r.err }
+
+func TestSingleAttemptSessionDoesNotReplayWrites(t *testing.T) {
+	var posts atomic.Int32
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			posts.Add(1)
+			w.WriteHeader(http.StatusGatewayTimeout)
+
+			return
+		}
+
+		_, _ = w.Write([]byte("{}"))
+	}))
+	defer server.Close()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	url := strings.Replace(server.URL, "http://", "http://trino@", 1) + "?request_retry_max_attempts=2"
+	d, err := NewDriver(ctx, driver.Options{Config: &config.DriverConfig{URL: url}})
+	require.NoError(t, err)
+
+	defer d.Teardown(ctx)
+
+	session, err := d.OpenSession(WithSingleAttempt(ctx))
+	require.NoError(t, err)
+	_, err = session.RunQuery(ctx, "INSERT INTO orders VALUES (1)", nil)
+	require.Error(t, err)
+	require.NoError(t, session.Close(ctx))
+	require.EqualValues(t, 1, posts.Load())
+
+	session, err = d.OpenSession(ctx)
+	require.NoError(t, err)
+	_, err = session.RunQuery(ctx, "SELECT 1", nil)
+	require.Error(t, err)
+	require.NoError(t, session.Close(ctx))
+	require.EqualValues(t, 3, posts.Load())
+}
