@@ -89,3 +89,14 @@ func TestTPCDSYDBGeneratedStreams(t *testing.T) {
 		t.Fatal("missing tpcds.query_benchmark report")
 	}
 }
+
+func TestTPCDSYDBBenchmark(t *testing.T) {
+	for _, store := range []string{"column", "row"} {
+		t.Run(store, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "benchmark.json")
+			runStroppy(t, 10*time.Minute, "run", "tpcds", "-d", "ydb", "-D", "url="+envOr(envYDBAllURL, defaultYDBAllURL),
+				"--benchmark=true", "--scale-factor", "0.01", "--streams", "4", "--ydb-store-mode", store, "--report-file", path)
+			assertTPCDSBenchmark(t, path, true)
+		})
+	}
+}

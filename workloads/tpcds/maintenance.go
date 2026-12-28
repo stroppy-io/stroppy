@@ -37,10 +37,9 @@ const maintenanceReadState = "SELECT scale_factor,next_set,active_set " +
 const engineMaintenanceReadState = "SELECT scale_factor,next_set,active_set " +
 	"FROM stroppy_tpcds_refresh WHERE id=1"
 
-// engineMaintenance reports whether maintenance runs against a query engine
-// instead of a transaction-capable SQL driver.
+// Staging DDL and fact updates cannot share one transaction on these engines.
 func engineMaintenance(dt bench.DriverTypeName) bool {
-	return dt == bench.DriverTrino || dt == bench.DriverImpala
+	return dt == bench.DriverTrino || dt == bench.DriverImpala || dt == bench.DriverYDB
 }
 
 // engineMaintenanceDDL creates the refresh marker in the engine's catalog.
@@ -48,6 +47,9 @@ func engineMaintenance(dt bench.DriverTypeName) bool {
 // separately; a failed growth attempt still leaves the marker at the last set.
 func (w *workload) engineMaintenanceDDL() string {
 	switch w.driver {
+	case bench.DriverYDB:
+		return `CREATE TABLE IF NOT EXISTS stroppy_tpcds_refresh (
+ id Int64 NOT NULL, scale_factor Utf8, next_set Int64, active_set Int64, PRIMARY KEY (id))`
 	case bench.DriverTrino:
 		return "CREATE TABLE IF NOT EXISTS stroppy_tpcds_refresh (" +
 			"id INTEGER, scale_factor VARCHAR, next_set BIGINT, active_set BIGINT) " +
@@ -190,7 +192,8 @@ func (w *workload) initializeEngineMaintenance(ctx context.Context, b *bench.Ben
 		scale := escapeSQLLiteral(strconv.FormatFloat(w.scaleFactor, 'g', -1, 64))
 
 		if err := b.Exec(ctx, fmt.Sprintf(
-			"INSERT INTO stroppy_tpcds_refresh VALUES (1, '%s', %d, 0)", scale, w.benchmark.FirstSet), nil); err != nil {
+			"INSERT INTO stroppy_tpcds_refresh (id, scale_factor, next_set, active_set) "+
+				"VALUES (1, '%s', %d, 0)", scale, w.benchmark.FirstSet), nil); err != nil {
 			return err
 		}
 
@@ -483,7 +486,7 @@ func (w *workload) insertMaintenanceEngine(
 		return w.insertMaintenanceExternal(ctx, b, set, function)
 	}
 
-	if len(function.sources) == 1 {
+	if len(function.sources) == 1 && w.driver != bench.DriverYDB {
 		return w.insertSingleSourceEngine(ctx, b, set, function)
 	}
 
@@ -1149,6 +1152,10 @@ func (w *workload) engineDeleteStatements(table string, dates []string) ([]engin
 		dateRange = "d_date BETWEEN CAST('" + first + "' AS DATE) AND CAST('" + last + "' AS DATE)"
 	}
 
+	if w.driver == bench.DriverYDB {
+		return ydbDeletes(table, first, last), nil
+	}
+
 	if table == "inventory" {
 		where := "inv_date_sk IN (SELECT d_date_sk FROM date_dim WHERE " + dateRange + ")"
 
@@ -1191,6 +1198,10 @@ func (w *workload) loadMaintenanceEngineFile(
 		return 0, err
 	}
 	defer func() { err = errors.Join(err, file.Close()) }()
+
+	if w.driver == bench.DriverYDB {
+		return loadYDBStaging(ctx, b, table, ddl, bufio.NewScanner(file))
+	}
 
 	return w.loadMaintenanceEngineScanner(ctx, b, table, ddl, bufio.NewScanner(file), limit)
 }

@@ -20,7 +20,7 @@ import (
 )
 
 var (
-	errBenchmarkOptions = errors.New("tpcds: benchmark needs pg/mysql/trino/impala, logged built-in schemas/queries, " +
+	errBenchmarkOptions = errors.New("tpcds: benchmark needs pg/mysql/ydb/trino/impala, logged built-in SQL, " +
 		"an even streams count >=4, and default single-iteration executor settings")
 	errBenchmarkFresh    = errors.New("tpcds: a fresh benchmark load requires refresh-set 1")
 	errBenchmarkExisting = errors.New("tpcds: existing data requires explicit refresh-set " +
@@ -52,22 +52,23 @@ type benchmarkPhase struct {
 }
 
 type benchmarkState struct {
-	ScaleFactor   float64              `json:"scale_factor"`
-	Sq            int                  `json:"sq"`
-	FirstSet      int64                `json:"first_set"`
-	NextSet       int64                `json:"next_set,omitempty"`
-	Phases        []*benchmarkPhase    `json:"phases"`
-	Attempts      []maintenanceAttempt `json:"maintenance"`
-	SequenceValid bool                 `json:"sequence_valid"`
-	Score         *float64             `json:"qphds_at_sf,omitempty"`
-	TLD           float64              `json:"t_ld"`
-	TPT           float64              `json:"t_pt"`
-	TTT           float64              `json:"t_tt"`
-	TDM           float64              `json:"t_dm"`
-	TimeUnit      string               `json:"time_unit"`
-	TPCCompliant  bool                 `json:"tpc_compliant"`
-	Reason        string               `json:"reason"`
-	directory     string
+	ScaleFactor      float64              `json:"scale_factor"`
+	Sq               int                  `json:"sq"`
+	FirstSet         int64                `json:"first_set"`
+	NextSet          int64                `json:"next_set,omitempty"`
+	Phases           []*benchmarkPhase    `json:"phases"`
+	Attempts         []maintenanceAttempt `json:"maintenance"`
+	NonAtomicRefresh bool                 `json:"non_atomic_refresh,omitempty"`
+	SequenceValid    bool                 `json:"sequence_valid"`
+	Score            *float64             `json:"qphds_at_sf,omitempty"`
+	TLD              float64              `json:"t_ld"`
+	TPT              float64              `json:"t_pt"`
+	TTT              float64              `json:"t_tt"`
+	TDM              float64              `json:"t_dm"`
+	TimeUnit         string               `json:"time_unit"`
+	TPCCompliant     bool                 `json:"tpc_compliant"`
+	Reason           string               `json:"reason"`
+	directory        string
 }
 
 func benchmarkStreamDefault(enabled bool) int {
@@ -80,7 +81,7 @@ func benchmarkStreamDefault(enabled bool) int {
 
 func benchmarkOptionsSupported(w *workload, settings bench.RunSettings) bool {
 	supported := w.driver == bench.DriverPostgres || w.driver == bench.DriverMySQL ||
-		queryOnlyDriver(w.driver)
+		engineMaintenance(w.driver)
 
 	return supported && !w.useUnlogged &&
 		w.schemaFile == "" && w.sqlFile == "" && w.genStream < 0 && w.streams >= 4 && w.streams%2 == 0 &&
@@ -90,6 +91,8 @@ func benchmarkOptionsSupported(w *workload, settings bench.RunSettings) bool {
 
 func maintenanceSQLFile(dt bench.DriverTypeName) string {
 	switch dt {
+	case bench.DriverYDB:
+		return "maintenance.ydb.sql"
 	case bench.DriverTrino:
 		return "maintenance.trino.sql"
 	case bench.DriverImpala:
@@ -135,6 +138,7 @@ func (w *workload) configureBenchmark(
 	w.benchmark = &benchmarkState{
 		ScaleFactor: w.scaleFactor, Sq: w.streams, FirstSet: set, TimeUnit: "hours",
 		Attempts: []maintenanceAttempt{}, Reason: benchmarkDisclaimer,
+		NonAtomicRefresh: engineMaintenance(w.driver),
 	}
 	if selected {
 		d.Report.Contribute("tpcds.benchmark", 1, w.benchmarkContribution)
@@ -504,6 +508,13 @@ func renderBenchmark(writer io.Writer, data json.RawMessage) error {
 	var value benchmarkState
 	if err := json.Unmarshal(data, &value); err != nil {
 		return err
+	}
+
+	if value.NonAtomicRefresh {
+		const warning = "TPC-DS refresh is non-atomic; reload or reconcile after a failed write."
+		if _, err := fmt.Fprintln(writer, warning); err != nil {
+			return err
+		}
 	}
 
 	if value.Score != nil {

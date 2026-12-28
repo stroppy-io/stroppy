@@ -198,9 +198,7 @@ Use a disposable database: this target resets its schema.
   with shared answer comparison on the baked set. Column storage is the default;
   row storage is optional. Dates are ISO text because TPC-DS spans years outside
   YDB's date epoch. Read-only `--query-benchmark` runs generated YQL streams on
-  YDB. Full `--benchmark=true` maintenance is not yet supported on YDB because
-  the maintenance path relies on temporary staging tables, `SELECT ... FOR UPDATE`,
-  read-committed transactions, and column-table `RETURNING` that YDB does not provide.
+  YDB. Full `--benchmark=true` runs on both column and row tables.
 - **Picodata:** loading is supported. Query execution is not supported yet;
   use `--no-steps workload` for load-only runs.
 
@@ -212,16 +210,20 @@ checked-in dialect files for the exact rewrites.
 
 Ordinary runs retain the load and query-only behavior above. Opt into the complete
 execution sequence on PostgreSQL, Greenplum-family servers (`--sql-dialect gp`),
-MySQL, or MariaDB (`--sql-dialect mariadb`):
+MySQL, MariaDB (`--sql-dialect mariadb`), or YDB:
 
 ```bash
 ./build/stroppy run tpcds -d pg -D url=postgres://... \
   --benchmark=true --scale-factor 1 --streams 4
 ```
 
-YDB supports generated query streams and read-only `--query-benchmark`, but not
-the full `--benchmark=true` maintenance sequence yet (see the YDB dialect status
-above).
+On YDB use `-d ydb --benchmark=true --streams 4` with `--ydb-store-mode column`
+(the default) or `--ydb-store-mode row`. Both use uniquely named row tables for
+staging. Grant permission to create and drop them. Each maintenance statement
+commits separately, so a failed function can leave partial changes. The report
+marks `non_atomic_refresh: true`. Use a dedicated dataset without other writers;
+row counts come from the matching keys or transformed rows before each write.
+After a failure, reload or reconcile the dataset before continuing.
 
 `--benchmark=true` uses one power stream, then `Sq` concurrent streams,
 maintenance test 1, another `Sq` streams, and maintenance test 2, without reloading
@@ -237,7 +239,7 @@ The native dsdgen implementation generates refresh flat files before database
 loading. Generation is not timed as maintenance; reading/loading staging files,
 SQL transformations, deletes, and commits are timed. Each maintenance test applies
 `Sq/2` distinct numbered sets serially. All four delete functions precede the seven
-load functions, and each function has its own transaction. `tpcds.benchmark` in the
+load functions. On PostgreSQL and MySQL families, each function has its own transaction. `tpcds.benchmark` in the
 JSON report records each attempted function's set, committed rows, elapsed seconds,
 and failure status, plus per-phase/per-stream query measurements.
 

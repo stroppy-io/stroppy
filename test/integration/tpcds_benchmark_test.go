@@ -20,10 +20,11 @@ import (
 )
 
 type tpcdsBenchmarkReport struct {
-	SequenceValid bool     `json:"sequence_valid"`
-	Score         *float64 `json:"qphds_at_sf"`
-	NextSet       *int64   `json:"next_set"`
-	Phases        []struct {
+	NonAtomicRefresh bool     `json:"non_atomic_refresh"`
+	SequenceValid    bool     `json:"sequence_valid"`
+	Score            *float64 `json:"qphds_at_sf"`
+	NextSet          *int64   `json:"next_set"`
+	Phases           []struct {
 		Name    string  `json:"name"`
 		Status  string  `json:"status"`
 		Seconds float64 `json:"seconds"`
@@ -68,6 +69,43 @@ func TestTPCDSBenchmarkSequence(t *testing.T) {
 	runStroppy(t, 5*time.Minute, "run", "tpcds", "-d", "pg", "-D", "url="+envOr(envTmpfsURL, defaultTmpfsURL),
 		"--benchmark=true", "--scale-factor", "0.01", "--query-timeout", "30s", "--report-file", path)
 
+	assertTPCDSBenchmark(t, path, false)
+
+	for _, table := range []struct{ name, key, item string }{
+		{"store_sales", "ss_ticket_number", "ss_item_sk"},
+		{"catalog_sales", "cs_order_number", "cs_item_sk"},
+		{"web_sales", "ws_order_number", "ws_item_sk"},
+	} {
+		var count int64
+
+		query := fmt.Sprintf("SELECT COUNT(*) FROM (SELECT %s,%s FROM %s GROUP BY 1,2 HAVING COUNT(*)>1) d",
+			table.key, table.item, table.name)
+		if err := pool.QueryRow(t.Context(), query).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+
+		if count != 0 {
+			t.Fatalf("%s duplicate keys: %d", table.name, count)
+		}
+	}
+
+	testTPCDSMaintenanceContinuation(t)
+
+	var duplicateInventory int64
+	if err := pool.QueryRow(t.Context(), `SELECT COUNT(*) FROM (
+SELECT inv_item_sk,inv_warehouse_sk,inv_date_sk FROM inventory GROUP BY 1,2,3 HAVING COUNT(*)>1
+) duplicates`).Scan(&duplicateInventory); err != nil {
+		t.Fatal(err)
+	}
+
+	if duplicateInventory != 0 {
+		t.Fatalf("inventory duplicate keys after set 8: %d", duplicateInventory)
+	}
+}
+
+func assertTPCDSBenchmark(t *testing.T, path string, nonAtomic bool) {
+	t.Helper()
+
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -101,36 +139,8 @@ func TestTPCDSBenchmarkSequence(t *testing.T) {
 	}
 
 	assertTPCDSMaintenanceOrder(t, &value)
-
-	for _, table := range []struct{ name, key, item string }{
-		{"store_sales", "ss_ticket_number", "ss_item_sk"},
-		{"catalog_sales", "cs_order_number", "cs_item_sk"},
-		{"web_sales", "ws_order_number", "ws_item_sk"},
-	} {
-		var count int64
-
-		query := fmt.Sprintf("SELECT COUNT(*) FROM (SELECT %s,%s FROM %s GROUP BY 1,2 HAVING COUNT(*)>1) d",
-			table.key, table.item, table.name)
-		if err := pool.QueryRow(t.Context(), query).Scan(&count); err != nil {
-			t.Fatal(err)
-		}
-
-		if count != 0 {
-			t.Fatalf("%s duplicate keys: %d", table.name, count)
-		}
-	}
-
-	testTPCDSMaintenanceContinuation(t)
-
-	var duplicateInventory int64
-	if err := pool.QueryRow(t.Context(), `SELECT COUNT(*) FROM (
-SELECT inv_item_sk,inv_warehouse_sk,inv_date_sk FROM inventory GROUP BY 1,2,3 HAVING COUNT(*)>1
-) duplicates`).Scan(&duplicateInventory); err != nil {
-		t.Fatal(err)
-	}
-
-	if duplicateInventory != 0 {
-		t.Fatalf("inventory duplicate keys after set 8: %d", duplicateInventory)
+	if value.NonAtomicRefresh != nonAtomic {
+		t.Fatalf("non_atomic_refresh = %t, want %t", value.NonAtomicRefresh, nonAtomic)
 	}
 }
 
