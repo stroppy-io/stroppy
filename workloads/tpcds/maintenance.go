@@ -37,6 +37,14 @@ const maintenanceReadState = "SELECT scale_factor,next_set,active_set " +
 const engineMaintenanceReadState = "SELECT scale_factor,next_set,active_set " +
 	"FROM stroppy_tpcds_refresh WHERE id=1"
 
+func (w *workload) engineReadState() string {
+	if w.driver == bench.DriverYDB {
+		return engineMaintenanceReadState + " AND is_column=" + strconv.FormatBool(w.ydbColumn)
+	}
+
+	return engineMaintenanceReadState
+}
+
 // Staging DDL and fact updates cannot share one transaction on these engines.
 func engineMaintenance(dt bench.DriverTypeName) bool {
 	return dt == bench.DriverTrino || dt == bench.DriverImpala || dt == bench.DriverYDB
@@ -49,7 +57,7 @@ func (w *workload) engineMaintenanceDDL() string {
 	switch w.driver {
 	case bench.DriverYDB:
 		return `CREATE TABLE IF NOT EXISTS stroppy_tpcds_refresh (
- id Int64 NOT NULL, scale_factor Utf8, next_set Int64, active_set Int64, PRIMARY KEY (id))`
+ id Int64 NOT NULL, scale_factor Utf8, next_set Int64, active_set Int64, is_column Bool, PRIMARY KEY (id))`
 	case bench.DriverTrino:
 		return "CREATE TABLE IF NOT EXISTS stroppy_tpcds_refresh (" +
 			"id INTEGER, scale_factor VARCHAR, next_set BIGINT, active_set BIGINT) " +
@@ -171,29 +179,30 @@ func (w *workload) createEngineMaintenanceMarker(ctx context.Context, b *bench.B
 }
 
 func (w *workload) initializeEngineMaintenance(ctx context.Context, b *bench.Bench) error {
-	if err := w.createEngineMaintenanceMarker(ctx, b); err != nil {
-		return err
+	if w.driver != bench.DriverYDB {
+		if err := w.createEngineMaintenanceMarker(ctx, b); err != nil {
+			return err
+		}
 	}
 
 	if err := w.refreshEngine(ctx, b, "stroppy_tpcds_refresh"); err != nil {
 		return fmt.Errorf("refresh maintenance marker: %w", err)
 	}
 
-	rows, err := b.RawRows(ctx, engineMaintenanceReadState, nil)
+	rows, err := b.RawRows(ctx, w.engineReadState(), nil)
 	if err != nil {
 		return err
 	}
 
 	if len(rows) == 0 {
-		if w.benchmark.FirstSet != 1 {
+		if w.driver == bench.DriverYDB || w.benchmark.FirstSet != 1 {
 			return errMaintenanceState
 		}
 
 		scale := escapeSQLLiteral(strconv.FormatFloat(w.scaleFactor, 'g', -1, 64))
 
 		if err := b.Exec(ctx, fmt.Sprintf(
-			"INSERT INTO stroppy_tpcds_refresh (id, scale_factor, next_set, active_set) "+
-				"VALUES (1, '%s', %d, 0)", scale, w.benchmark.FirstSet), nil); err != nil {
+			"INSERT INTO stroppy_tpcds_refresh VALUES (1, '%s', %d, 0)", scale, w.benchmark.FirstSet), nil); err != nil {
 			return err
 		}
 
@@ -216,7 +225,7 @@ func (w *workload) claimMaintenanceEngine(ctx context.Context, b *bench.Bench, s
 		return err
 	}
 
-	rows, err := b.RawRows(ctx, engineMaintenanceReadState, nil)
+	rows, err := b.RawRows(ctx, w.engineReadState(), nil)
 	if err != nil {
 		return err
 	}
@@ -240,7 +249,7 @@ func (w *workload) claimMaintenanceEngine(ctx context.Context, b *bench.Bench, s
 		return err
 	}
 
-	rows, err = b.RawRows(ctx, engineMaintenanceReadState, nil)
+	rows, err = b.RawRows(ctx, w.engineReadState(), nil)
 	if err != nil {
 		return err
 	}

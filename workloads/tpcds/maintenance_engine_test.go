@@ -73,6 +73,24 @@ func TestYDBInterruptedResetKeepsFailedSet(t *testing.T) {
 	}
 }
 
+func TestYDBContinuationNeedsMatchingCompletedLoad(t *testing.T) {
+	work := &workload{driver: bench.DriverYDB, scaleFactor: 1, benchmark: &benchmarkState{FirstSet: 1}}
+	recorder := &record.Recorder{}
+	test := bench.Test{Name: "resume", Define: func(d *bench.Def) error {
+		d.Execution.Step("prepare", work.initializeMaintenance)
+
+		return d.Execution.Err()
+	}}
+	_, err := testkit.Record(t.Context(), test, recorder, bench.RunOptions{})
+	require.ErrorIs(t, err, errMaintenanceState)
+
+	for _, op := range recorder.Operations() {
+		if op.SQL != "" {
+			require.Equal(t, engineMaintenanceReadState+" AND is_column=false", op.SQL)
+		}
+	}
+}
+
 func TestEngineMaintenanceKeepsExistingMarker(t *testing.T) {
 	recorder := &record.Recorder{}
 	recorder.Reply(engineMaintenanceReadState, record.Response{Rows: [][]any{{"1", int64(2), int64(0)}}})

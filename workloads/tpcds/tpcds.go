@@ -394,6 +394,12 @@ func (w *workload) create(ctx context.Context, b *bench.Bench) error {
 		return err
 	}
 
+	if w.driver == bench.DriverYDB && w.schemaFile == "" {
+		w.maintenanceReset = true
+
+		return b.Exec(ctx, "DROP TABLE IF EXISTS stroppy_tpcds_refresh", nil)
+	}
+
 	if w.benchmark != nil && !queryOnlyDriver(w.driver) && w.benchmark.FirstSet == 1 {
 		return b.Exec(ctx, "DROP TABLE IF EXISTS stroppy_tpcds_refresh", nil)
 	}
@@ -585,6 +591,10 @@ func (w *workload) load(ctx context.Context, b *bench.Bench) error {
 		}
 
 		b.Progress(ctx, bench.ProgressUpdate{Activity: table, Unit: "tables", Current: float64(index + 1), Total: &total})
+	}
+
+	if w.driver == bench.DriverYDB && w.benchmark != nil && w.maintenanceReset {
+		return w.completeYDBLoad(ctx, b)
 	}
 
 	return nil

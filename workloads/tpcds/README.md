@@ -223,7 +223,9 @@ the same storage type as the target. Grant permission to create and drop them. E
 commits separately, so a failed function can leave partial changes. The report
 marks `non_atomic_refresh: true`. Use a dedicated dataset without other writers;
 row counts come from the matching keys or transformed rows before each write.
-After a failure, reload or reconcile the dataset before continuing.
+Only a completed YDB benchmark load with `create_schema` creates a refresh
+marker. Use the same `--ydb-store-mode` to resume. After a failure, reload or
+reconcile the dataset before continuing.
 
 `--benchmark=true` uses one power stream, then `Sq` concurrent streams,
 maintenance test 1, another `Sq` streams, and maintenance test 2, without reloading

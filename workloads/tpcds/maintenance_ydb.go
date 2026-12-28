@@ -4,11 +4,23 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/stroppy-io/stroppy/v6/pkg/bench"
 	"github.com/stroppy-io/stroppy/v6/pkg/gen"
 )
+
+// A missing marker must never be treated as proof that a partial load is usable.
+func (w *workload) completeYDBLoad(ctx context.Context, b *bench.Bench) error {
+	if err := b.Exec(ctx, w.engineMaintenanceDDL(), nil); err != nil {
+		return err
+	}
+
+	return b.Exec(ctx, fmt.Sprintf(`INSERT INTO stroppy_tpcds_refresh
+ (id, scale_factor, next_set, active_set, is_column) VALUES (1, '%s', 1, 0, %t)`,
+		strconv.FormatFloat(w.scaleFactor, 'g', -1, 64), w.ydbColumn), nil)
+}
 
 // DELETE ON takes the full primary key. Returns must match both the sale's
 // item and its order, not the date when the customer returned it.

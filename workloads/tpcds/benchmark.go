@@ -20,6 +20,7 @@ import (
 )
 
 var (
+	errBenchmarkYDBLoad = errors.New("tpcds: a YDB benchmark load requires create_schema")
 	errBenchmarkOptions = errors.New("tpcds: benchmark needs pg/mysql/ydb/trino/impala, logged built-in SQL, " +
 		"an even streams count >=4, and default single-iteration executor settings")
 	errBenchmarkFresh    = errors.New("tpcds: a fresh benchmark load requires refresh-set 1")
@@ -111,6 +112,10 @@ func (w *workload) configureBenchmark(
 
 	if set > math.MaxInt64-int64(w.streams) {
 		return errBenchmarkOptions
+	}
+
+	if w.driver == bench.DriverYDB && d.Execution.Enabled("load_data") && !d.Execution.Enabled("create_schema") {
+		return errBenchmarkYDBLoad
 	}
 
 	if !queryOnlyDriver(w.driver) {

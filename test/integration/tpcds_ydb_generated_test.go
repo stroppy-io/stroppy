@@ -145,11 +145,6 @@ AND ABS(cr_net_loss - (cr_return_amt_inc_tax + cr_fee + cr_return_ship_cost
 func assertYDBRefreshFailure(t *testing.T, db *sql.DB, store string) {
 	t.Helper()
 
-	// DF_CS commits before DF_SS tries to read the missing table.
-	if _, err := db.ExecContext(t.Context(), "DROP TABLE store_returns"); err != nil {
-		t.Fatal(err)
-	}
-
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 
@@ -161,6 +156,24 @@ func assertYDBRefreshFailure(t *testing.T, db *sql.DB, store string) {
 		Steps:   []string{"generate_maintenance", "prepare_maintenance", "maintenance_1"},
 		Metrics: &bench.MetricsConfig{Quiet: true}, Report: &bench.ReportOptions{},
 	}
+	other := "column"
+	if store == "column" {
+		other = "row"
+	}
+	options.Params.CLI["ydb-store-mode"] = other
+	run, err := bench.RunTest(ctx, tpcds.Test, options)
+	if err == nil || !strings.Contains(err.Error(), "refresh state mismatch") || run == nil ||
+		len(tpcdsBenchmarkData(t, run).Maintenance) != 0 {
+		t.Fatalf("expected mismatched storage to be refused before writes: %v", err)
+	}
+	assertTPCDSYDBRow(t, db, "SELECT next_set, active_set FROM stroppy_tpcds_refresh", 2, map[int]string{0: "5", 1: "0"})
+	options.Params.CLI["ydb-store-mode"] = store
+
+	// DF_CS commits before DF_SS tries to read the missing table.
+	if _, err := db.ExecContext(t.Context(), "DROP TABLE store_returns"); err != nil {
+		t.Fatal(err)
+	}
+
 	for attempt := range 2 {
 		run, err := bench.RunTest(ctx, tpcds.Test, options)
 		if err == nil || run == nil {
