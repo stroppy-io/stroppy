@@ -204,10 +204,6 @@ func (w *workload) declarePerformance(
 		NonAtomicRefresh: !refreshAtomic(w.driverType) && modeExecutesRefresh(options.name),
 		nextSet:          options.firstSet,
 	}
-	if queryOnlyDriver(w.driverType) && modeExecutesRefresh(options.name) {
-		state.LoadVerification = w.iceberg.verification()
-	}
-
 	if !options.seedExplicit {
 		state.SeedSource = "load_completion"
 	}

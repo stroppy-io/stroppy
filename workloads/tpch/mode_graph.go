@@ -66,6 +66,10 @@ func (w *workload) prepareModeSeed(options modeOptions, state *benchmarkReport) 
 		state.Seed = seed
 	}
 
+	if queryOnlyDriver(w.driverType) && modeExecutesRefresh(options.name) {
+		state.LoadVerification = w.iceberg.verification()
+	}
+
 	state.loadComplete = !w.modeLoadCompleted.IsZero()
 	if state.Seed+int64(options.streams) >= querySeedModulus {
 		return errStreamSeed

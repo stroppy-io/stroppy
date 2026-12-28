@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/apache/iceberg-go/catalog"
 	"github.com/google/uuid"
 
 	"github.com/stroppy-io/stroppy/v6/pkg/bench"
@@ -134,7 +135,8 @@ func (i *icebergBenchmark) setup(d *bench.Def, g *bench.Graph, w *workload) []be
 
 	step(prepare, func(ctx context.Context, b *bench.Bench) error {
 		w.modeLoadCompleted = *i.loader.report.CompletedAt
-		b.Log.Warn("Iceberg refreshes are non-atomic; reload or reconcile after a failure", "load", i.verification())
+
+		b.Log.Warn("Iceberg refreshes are non-atomic; reload or reconcile after a failure")
 
 		if w.driverType == bench.DriverImpala {
 			return i.provision(ctx, b, w.schema)
@@ -197,6 +199,7 @@ func (i *icebergBenchmark) acceptLoad(load *s3LoadReport) error {
 	}
 
 	if load.CatalogURI != icebergs3.RedactURL(l.catalogURI) ||
+		load.CatalogWarehouse != icebergs3.RedactURL(l.config().CatalogWarehouseName()) ||
 		load.Warehouse != icebergs3.RedactURL(l.warehouse) || load.SchemaSHA256 != l.report.SchemaSHA256 {
 		return inputModeError("Iceberg catalog, warehouse or schema differs from load-report")
 	}
@@ -223,6 +226,44 @@ func (i *icebergBenchmark) checkTrinoSchema(ctx context.Context, b *bench.Bench)
 
 	if namespace != i.loader.namespace {
 		return inputModeError("Trino schema must match namespace")
+	}
+
+	if i.loader.reset {
+		return i.checkResetTarget(ctx, b)
+	}
+
+	return nil
+}
+
+// A schema name can exist in several catalogs. Compare the current metadata
+// files before any reset, including for tables without a first snapshot.
+func (i *icebergBenchmark) checkResetTarget(ctx context.Context, b *bench.Bench) (err error) {
+	if err := i.loader.connect(ctx); err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, i.loader.closeCatalog(ctx, b)) }()
+
+	cfg := i.loader.config()
+	for _, name := range tpchTables {
+		tbl, err := cfg.ReuseTable(ctx, i.loader.catalog, name)
+		if errors.Is(err, catalog.ErrNoSuchTable) {
+			continue
+		}
+
+		if err != nil {
+			return err
+		}
+
+		query := `SELECT file FROM "` + name + `$metadata_log_entries" ORDER BY "timestamp" DESC, file DESC LIMIT 1`
+
+		file, err := b.QueryValue[string](ctx, query, nil)
+		if err != nil {
+			return err
+		}
+
+		if file == "" || file != tbl.MetadataLocation() {
+			return inputModeError("Trino metadata differs from the REST catalog for " + name + "; refusing reset")
+		}
 	}
 
 	return nil

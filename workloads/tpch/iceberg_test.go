@@ -3,6 +3,8 @@ package tpch
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -22,7 +24,7 @@ func TestIcebergLoadEvidence(t *testing.T) {
 	now := time.Now().UTC()
 	load := s3LoadReport{
 		Namespace: "tpch", ScaleFactor: 1, CatalogURI: "http://localhost:8181",
-		Warehouse: "s3://warehouse", CompletedAt: &now,
+		Warehouse: "s3://warehouse", CatalogWarehouse: "s3://warehouse", CompletedAt: &now,
 	}
 	loader := s3Workload{scaleFactor: 1, namespace: load.Namespace, warehouse: load.Warehouse, catalogURI: load.CatalogURI}
 	_, err := loader.loadSchema()
@@ -43,6 +45,7 @@ func TestIcebergLoadEvidence(t *testing.T) {
 		{"namespace", func(s *s3LoadReport) { s.Namespace = "other" }},
 		{"schema", func(s *s3LoadReport) { s.SchemaSHA256 = "other" }},
 		{"warehouse", func(s *s3LoadReport) { s.Warehouse = "s3://other" }},
+		{"selector", func(s *s3LoadReport) { s.CatalogWarehouse = "other" }},
 		{"catalog", func(s *s3LoadReport) { s.CatalogURI = "http://localhost:8182" }},
 		{"missing", func(s *s3LoadReport) { s.Tables = s.Tables[:7] }},
 		{"duplicate", func(s *s3LoadReport) { s.Tables[1] = s.Tables[0] }},
@@ -241,4 +244,84 @@ func TestIcebergCleanupReopensInvalidSession(t *testing.T) {
 	require.Len(t, sessions, 3)
 	require.NotEqual(t, sessions[0], sessions[1])
 	require.Equal(t, sessions[1], sessions[2])
+}
+
+func TestIcebergCatalogMismatchBeforeReset(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Errorf("unexpected catalog mutation: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+
+		if r.URL.Path == "/v1/config" {
+			_, _ = w.Write([]byte(`{"defaults":{},"overrides":{}}`))
+
+			return
+		}
+
+		_, _ = w.Write([]byte(`{"metadata-location":"s3://warehouse/tpch/region/metadata/expected.json",
+			"metadata":{"format-version":2,"table-uuid":"dc3c93ef-b8ff-4806-a579-45b60930a584",
+			"location":"s3://warehouse/tpch/region","last-updated-ms":1,"last-column-id":1,
+			"last-sequence-number":0,
+			"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":false,"type":"int"}]}],
+			"current-schema-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"default-spec-id":0,
+			"last-partition-id":999,"sort-orders":[{"order-id":0,"fields":[]}],"default-sort-order-id":0}}`))
+	}))
+	defer server.Close()
+
+	recorder := &record.Recorder{}
+	recorder.Reply("SELECT current_schema", record.Response{Rows: [][]any{{"tpch"}}})
+	recorder.Reply(`SELECT file FROM "region$metadata_log_entries" ORDER BY "timestamp" DESC, file DESC LIMIT 1`,
+		record.Response{Rows: [][]any{{"s3://other/tpch/region/metadata/other.json"}}})
+
+	test := bench.Test{Name: "trino-catalog", Define: func(d *bench.Def) error {
+		w := &workload{driverType: bench.DriverTrino}
+		w.iceberg.loader = s3Workload{reset: true, namespace: "tpch", catalogURI: server.URL, warehouse: "s3://warehouse"}
+		g := d.Execution.Graph("trino")
+		g.Mode("full", "full", w.iceberg.setup(d, g, w)...)
+
+		return g.Run("full")
+	}}
+	_, err := testkit.Record(t.Context(), test, recorder, bench.RunOptions{})
+	require.ErrorContains(t, err, "Trino metadata differs")
+}
+
+func TestFailedIcebergLoadDoesNotClaimVerification(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing.json")
+	recorder := &record.Recorder{}
+	recorder.Reply("SELECT current_schema", record.Response{Rows: [][]any{{"tpch"}}})
+
+	test := bench.Test{Name: "missing-load", Define: func(d *bench.Def) error {
+		w := &workload{driverType: bench.DriverTrino, scaleFactor: 1}
+		w.iceberg.loader = s3Workload{
+			namespace: "tpch", catalogURI: "http://localhost:8181",
+			warehouse: "s3://warehouse", scaleFactor: 1,
+		}
+
+		w.iceberg.loadReport = path
+		if err := w.loadSQL(d, false); err != nil {
+			return err
+		}
+
+		return w.executeMode(d, nil, modeOptions{name: "full", firstSet: 1})
+	}}
+	run, err := testkit.Record(t.Context(), test, recorder, bench.RunOptions{})
+	require.ErrorIs(t, err, os.ErrNotExist)
+
+	for _, part := range run.WorkloadReports {
+		if part.Kind == "tpch.benchmark" {
+			var state benchmarkReport
+			require.NoError(t, json.Unmarshal(part.Data, &state))
+			require.Empty(t, state.LoadVerification)
+			require.Nil(t, state.QphHAtSize)
+
+			return
+		}
+	}
+
+	t.Fatal("missing benchmark report")
 }

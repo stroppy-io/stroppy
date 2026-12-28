@@ -69,19 +69,20 @@ type s3Workload struct {
 // s3LoadReport is the dataset identity consumed by query tooling. It describes
 // what was written, not how fast.
 type s3LoadReport struct {
-	CatalogURI      string        `json:"catalog_uri"`
-	Warehouse       string        `json:"warehouse"`
-	Namespace       string        `json:"namespace"`
-	ScaleFactor     float64       `json:"scale_factor"`
-	Workers         int           `json:"load_workers"`
-	Tables          []s3TableStat `json:"tables"`
-	TotalRows       int64         `json:"total_rows"`
-	TotalFiles      int           `json:"total_files"`
-	TotalBytes      int64         `json:"total_bytes"`
-	GenerateSeconds float64       `json:"generate_seconds"`
-	WriteSeconds    float64       `json:"write_seconds"`
-	SchemaSHA256    string        `json:"schema_sha256"`
-	CompletedAt     *time.Time    `json:"load_completed_at,omitempty"`
+	CatalogURI       string        `json:"catalog_uri"`
+	CatalogWarehouse string        `json:"catalog_warehouse"`
+	Warehouse        string        `json:"warehouse"`
+	Namespace        string        `json:"namespace"`
+	ScaleFactor      float64       `json:"scale_factor"`
+	Workers          int           `json:"load_workers"`
+	Tables           []s3TableStat `json:"tables"`
+	TotalRows        int64         `json:"total_rows"`
+	TotalFiles       int           `json:"total_files"`
+	TotalBytes       int64         `json:"total_bytes"`
+	GenerateSeconds  float64       `json:"generate_seconds"`
+	WriteSeconds     float64       `json:"write_seconds"`
+	SchemaSHA256     string        `json:"schema_sha256"`
+	CompletedAt      *time.Time    `json:"load_completed_at,omitempty"`
 }
 
 type s3TableStat struct {
@@ -188,7 +189,8 @@ func (w *s3Workload) parameters(d *bench.Def, driver bench.DriverTypeName) {
 func (w *s3Workload) declareReport(d *bench.Def) {
 	w.report = s3LoadReport{
 		CatalogURI: icebergs3.RedactURL(w.catalogURI), Warehouse: icebergs3.RedactURL(w.warehouse),
-		Namespace: w.namespace, ScaleFactor: w.scaleFactor, Workers: w.workers,
+		CatalogWarehouse: icebergs3.RedactURL(w.config().CatalogWarehouseName()),
+		Namespace:        w.namespace, ScaleFactor: w.scaleFactor, Workers: w.workers,
 	}
 
 	d.Report.Contribute("tpch.s3_load", 1, w.loadContribution)

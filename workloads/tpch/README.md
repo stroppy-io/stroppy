@@ -166,7 +166,8 @@ Refresh modes require every setup and phase step, including both RF1 and RF2.
 Combined loading uses the `tpch/s3` settings above, but **refuses existing
 tables by default**. Pass `--reset=true` only to replace and purge the dataset.
 Trino writes directly to the loaded Iceberg v2 tables. Its connection schema
-must equal `--namespace`. Impala defaults to `s3a://warehouse` and uses
+must equal `--namespace`. Before a reset, Trino must see the same current
+Iceberg metadata files as the REST catalog. Impala defaults to `s3a://warehouse` and uses
 `--impala-catalog tpch_rest`. It creates a private database with managed copies,
 runs both queries and refreshes there, then removes the copies. Allow database
 and table creation and removal. Refresh modes require the built-in SQL.
@@ -184,11 +185,11 @@ it with the same catalog, warehouse, namespace and scale. For example:
 
 By default Stroppy checks the table schemas, UUIDs, current snapshots and row
 counts against the load. `--skip-load-verification=true` explicitly trusts the
-report instead of checking live snapshots and row counts. Catalog, warehouse,
-namespace, schema and scale must still match. Both paths require the fresh
+report instead of checking live snapshots and row counts. Catalog URL, `--catalog-warehouse`,
+warehouse location, namespace, schema and scale must still match. Both paths require the fresh
 load timestamp and table identities; append loads and older reports without
 these fields cannot establish the seed. `tpch.benchmark.load_verification`
-records `combined`, `verified_report`, or `skipped`.
+records `combined`, `verified_report`, or `skipped` after successful setup.
 
 Leave other writers idle. `non_atomic_refresh: true` means queries can see
 partial changes between commits. A failed refresh withholds the score. Reload
