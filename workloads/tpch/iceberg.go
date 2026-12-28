@@ -96,7 +96,7 @@ func (i *icebergBenchmark) validateSelection(d *bench.Def, driver bench.DriverTy
 	if driver == bench.DriverImpala {
 		names = append(names, "provision_iceberg", "cleanup_iceberg")
 	} else {
-		names = append(names, "prepare_iceberg")
+		names = append(names, "check_schema", "prepare_iceberg")
 	}
 
 	return validateRequiredSelection(d, options.name, names)
@@ -113,6 +113,10 @@ func (i *icebergBenchmark) setup(d *bench.Def, g *bench.Graph, w *workload) []be
 
 		setup = append(setup, node)
 	}
+	if w.driverType == bench.DriverTrino {
+		step("check_schema", i.checkTrinoSchema)
+	}
+
 	if i.loadReport != "" {
 		step("read_load_report", i.readReport)
 	} else {
@@ -192,8 +196,8 @@ func (i *icebergBenchmark) acceptLoad(load *s3LoadReport) error {
 		return err
 	}
 
-	if !i.skipVerification && (load.CatalogURI != icebergs3.RedactURL(l.catalogURI) ||
-		load.Warehouse != icebergs3.RedactURL(l.warehouse) || load.SchemaSHA256 != l.report.SchemaSHA256) {
+	if load.CatalogURI != icebergs3.RedactURL(l.catalogURI) ||
+		load.Warehouse != icebergs3.RedactURL(l.warehouse) || load.SchemaSHA256 != l.report.SchemaSHA256 {
 		return inputModeError("Iceberg catalog, warehouse or schema differs from load-report")
 	}
 
@@ -211,7 +215,7 @@ func (i *icebergBenchmark) acceptLoad(load *s3LoadReport) error {
 	return nil
 }
 
-func (i *icebergBenchmark) checkTrino(ctx context.Context, b *bench.Bench) error {
+func (i *icebergBenchmark) checkTrinoSchema(ctx context.Context, b *bench.Bench) error {
 	namespace, err := b.QueryValue[string](ctx, "SELECT current_schema", nil)
 	if err != nil {
 		return err
@@ -221,6 +225,10 @@ func (i *icebergBenchmark) checkTrino(ctx context.Context, b *bench.Bench) error
 		return inputModeError("Trino schema must match namespace")
 	}
 
+	return nil
+}
+
+func (i *icebergBenchmark) checkTrino(ctx context.Context, b *bench.Bench) error {
 	if i.skipVerification {
 		// Even a trusted load must not replay a partially committed RF1. Its
 		// first order survives every supported RF2 set (1..999).
@@ -317,23 +325,45 @@ func (i *icebergBenchmark) cleanup(ctx context.Context, b *bench.Bench) error {
 	if i.database == "" {
 		return nil
 	}
-	// A pooled connection may still have the managed database selected.
-	session, err := b.Session(ctx)
-	if err != nil {
-		return err
-	}
 
-	if err := session.Exec(ctx, "USE default", nil); err != nil {
-		return err
-	}
+	var err error
 
 	if i.created {
 		for _, name := range tpchTables {
 			for _, prefix := range []string{"", "source_"} {
-				err = errors.Join(err, session.Exec(ctx, "DROP TABLE IF EXISTS "+i.database+"."+prefix+name, nil))
+				err = errors.Join(err, dropImpala(ctx, b, "TABLE", i.database+"."+prefix+name))
 			}
 		}
 	}
 
-	return errors.Join(err, session.Exec(ctx, "DROP DATABASE IF EXISTS "+i.database, nil))
+	return errors.Join(err, dropImpala(ctx, b, "DATABASE", i.database))
+}
+
+// A lost HS2 reply can leave the drop committed. Repeating IF EXISTS on a
+// fresh session is safe, but a failed refresh statement is never retried.
+func dropImpala(ctx context.Context, b *bench.Bench, kind, name string) error {
+	for attempt := 0; ; attempt++ {
+		session, err := b.Session(ctx)
+		if err != nil {
+			return err
+		}
+
+		if kind == "DATABASE" {
+			// A pooled connection may still have the managed database selected.
+			err = session.Exec(ctx, "USE default", nil)
+		}
+
+		if err == nil {
+			err = session.Exec(ctx, "DROP "+kind+" IF EXISTS "+name, nil)
+		}
+
+		if !errors.Is(err, bench.ErrSessionInvalidated) {
+			return err
+		}
+
+		closeErr := session.Close(ctx)
+		if attempt > 0 || ctx.Err() != nil {
+			return errors.Join(err, closeErr)
+		}
+	}
 }

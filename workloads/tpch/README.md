@@ -184,7 +184,8 @@ it with the same catalog, warehouse, namespace and scale. For example:
 
 By default Stroppy checks the table schemas, UUIDs, current snapshots and row
 counts against the load. `--skip-load-verification=true` explicitly trusts the
-report instead of checking the live snapshots. Both paths require the fresh
+report instead of checking live snapshots and row counts. Catalog, warehouse,
+namespace, schema and scale must still match. Both paths require the fresh
 load timestamp and table identities; append loads and older reports without
 these fields cannot establish the seed. `tpch.benchmark.load_verification`
 records `combined`, `verified_report`, or `skipped`.

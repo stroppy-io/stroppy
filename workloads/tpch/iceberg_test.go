@@ -55,6 +55,8 @@ func TestIcebergLoadEvidence(t *testing.T) {
 			candidate.Tables = append([]s3TableStat(nil), load.Tables...)
 			test.modify(&candidate)
 			require.ErrorIs(t, i.acceptLoad(&candidate), errBenchmarkMode)
+			i.skipVerification = true
+			require.ErrorIs(t, i.acceptLoad(&candidate), errBenchmarkMode)
 		})
 	}
 
@@ -187,4 +189,56 @@ func TestIcebergCustomerKeyBound(t *testing.T) {
 		_, err = catalog.ResolveRun(name, options)
 		require.ErrorIs(t, err, errS3Configuration)
 	}
+}
+
+func TestIcebergSchemaMismatchStopsBeforeReset(t *testing.T) {
+	recorder := &record.Recorder{}
+	recorder.Reply("SELECT current_schema", record.Response{Rows: [][]any{{"other"}}})
+
+	test := bench.Test{Name: "trino-schema", Define: func(d *bench.Def) error {
+		w := &workload{driverType: bench.DriverTrino}
+		w.iceberg.loader = s3Workload{reset: true, namespace: "tpch", catalogURI: "http://127.0.0.1:0"}
+		g := d.Execution.Graph("trino")
+		g.Mode("full", "full", w.iceberg.setup(d, g, w)...)
+
+		return g.Run("full")
+	}}
+	run, err := testkit.Record(t.Context(), test, recorder, bench.RunOptions{})
+	require.ErrorContains(t, err, "Trino schema must match namespace")
+
+	for _, step := range run.Steps {
+		if step.Name == "create_tables" {
+			require.Equal(t, "blocked", step.Status)
+		}
+	}
+}
+
+func TestIcebergCleanupReopensInvalidSession(t *testing.T) {
+	i := icebergBenchmark{database: "test_copy", created: true}
+
+	const first = "DROP TABLE IF EXISTS test_copy.region"
+
+	recorder := &record.Recorder{}
+	recorder.Reply(first, record.Response{Err: bench.ErrSessionInvalidated})
+	recorder.Reply(first, record.Response{})
+
+	test := bench.Test{Name: "impala-cleanup", Define: func(d *bench.Def) error {
+		d.Execution.Step("cleanup", i.cleanup)
+
+		return d.Execution.Err()
+	}}
+	_, err := testkit.Record(t.Context(), test, recorder, bench.RunOptions{})
+	require.NoError(t, err)
+
+	var sessions []uint64
+
+	for _, op := range recorder.Operations() {
+		if op.SQL == first || op.SQL == "DROP DATABASE IF EXISTS test_copy" {
+			sessions = append(sessions, op.Session)
+		}
+	}
+
+	require.Len(t, sessions, 3)
+	require.NotEqual(t, sessions[0], sessions[1])
+	require.Equal(t, sessions[1], sessions[2])
 }
