@@ -73,6 +73,13 @@ func TestRefreshOracle(t *testing.T) {
 					if name == "s_store_returns" {
 						cells[7] = oracle[7]
 					}
+					// Kit 4.0.0 emits the zero key instead of a call center.
+					if name == "s_catalog_order" && oracle[6] == MakeBusinessKey(0) {
+						if cells[6] == oracle[6] {
+							t.Fatalf("row %d: missing call center", line)
+						}
+						cells[6] = oracle[6]
+					}
 					actualText = strings.Join(cells, "|")
 				}
 				if actualText != expectedText {
@@ -86,6 +93,39 @@ func TestRefreshOracle(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestRefreshCatalogCallCenters(t *testing.T) {
+	for _, scale := range []float64{0.01, 1} {
+		dir := t.TempDir()
+		if err := GenerateRefresh(t.Context(), scale, 1, dir); err != nil {
+			t.Fatal(err)
+		}
+		current := map[string]bool{}
+		count := NewScaling(scale).RowCount(TCallCenter)
+		for row := int64(1); row <= count; row++ {
+			key := ComputeScdKey(TCallCenter, row)
+			if key.EndDate == -1 {
+				current[key.BusinessKey] = false
+			}
+		}
+		data, err := os.ReadFile(filepath.Join(dir, "s_catalog_order.dat"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
+			id := strings.Split(line, "|")[6]
+			if _, ok := current[id]; !ok {
+				t.Fatalf("SF=%g: no current call center for %q", scale, id)
+			}
+			current[id] = true
+		}
+		for id, used := range current {
+			if !used {
+				t.Fatalf("SF=%g: no orders for call center %q", scale, id)
+			}
+		}
 	}
 }
 
