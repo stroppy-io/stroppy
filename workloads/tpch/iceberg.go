@@ -135,6 +135,10 @@ func (i *icebergBenchmark) setup(d *bench.Def, g *bench.Graph, w *workload) []be
 	}
 
 	step(prepare, func(ctx context.Context, b *bench.Bench) error {
+		if i.loader.report.CompletedAt == nil {
+			return inputModeError("Iceberg benchmark requires a fresh load")
+		}
+
 		w.modeLoadCompleted = *i.loader.report.CompletedAt
 
 		b.Log.Warn("Iceberg refreshes are non-atomic; reload or reconcile after a failure")
@@ -372,7 +376,7 @@ func (i *icebergBenchmark) provision(ctx context.Context, b *bench.Bench, schema
 		ddl = strings.Replace(ddl, "'tpch_rest'", "'"+i.impalaCatalog+"'", 1)
 
 		ddl = strings.Replace(ddl, "'tpch.", "'"+i.loader.namespace+".", 1)
-		if err := session.Exec(ctx, ddl, nil); err != nil {
+		if err := i.createImpalaObject(ctx, session, ddl); err != nil {
 			return err
 		}
 
@@ -383,7 +387,7 @@ func (i *icebergBenchmark) provision(ctx context.Context, b *bench.Bench, schema
 
 		create := "CREATE TABLE " + target + " STORED AS ICEBERG TBLPROPERTIES ('format-version'='2') " +
 			"AS SELECT * FROM " + from
-		if err := session.Exec(ctx, create, nil); err != nil {
+		if err := i.createImpalaObject(ctx, session, create); err != nil {
 			return fmt.Errorf("copy %s: %w", stat.Name, err)
 		}
 
@@ -410,13 +414,25 @@ func (i *icebergBenchmark) createDatabase(ctx context.Context, b *bench.Bench) e
 		return err
 	}
 
-	location := strings.TrimRight(i.loader.warehouse, "/") + "/" + i.database
-	if err := session.Exec(ctx, "CREATE DATABASE "+i.database+" LOCATION '"+location+"'", nil); err != nil {
-		return fmt.Errorf("database creation may finish after cleanup; reconcile database %s at %s: %w",
-			i.database, location, err)
+	ddl := "CREATE DATABASE " + i.database + " LOCATION '" + i.databaseLocation() + "'"
+	if err := i.createImpalaObject(ctx, session, ddl); err != nil {
+		return err
 	}
 
 	i.created = true
+
+	return nil
+}
+
+func (i *icebergBenchmark) databaseLocation() string {
+	return strings.TrimRight(i.loader.warehouse, "/") + "/" + i.database
+}
+
+func (i *icebergBenchmark) createImpalaObject(ctx context.Context, session *bench.Session, ddl string) error {
+	if err := session.Exec(ctx, ddl, nil); err != nil {
+		return fmt.Errorf("creation may finish after cleanup; reconcile database %s at %s: %w",
+			i.database, i.databaseLocation(), err)
+	}
 
 	return nil
 }

@@ -449,15 +449,24 @@ func (w *s3Workload) load(ctx context.Context, b *bench.Bench) (err error) {
 		}
 	}
 
+	w.recordLoadCompletion()
 	w.rememberTableIdentities()
-
 	w.provisioned = true
-	if w.reset || w.fresh {
-		now := time.Now().UTC()
-		w.report.CompletedAt = &now
-	}
 
 	return nil
+}
+
+// A non-purging load is fresh only when every table started without a snapshot.
+func (w *s3Workload) recordLoadCompletion() {
+	for _, name := range tpchTables {
+		before, ok := w.identities[name]
+		if !ok || before.SnapshotID != 0 {
+			return
+		}
+	}
+
+	now := time.Now().UTC()
+	w.report.CompletedAt = &now
 }
 
 func (w *s3Workload) loadTable(ctx context.Context, b *bench.Bench, entry *icebergs3.Table) error {

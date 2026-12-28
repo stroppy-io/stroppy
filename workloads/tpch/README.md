@@ -173,7 +173,7 @@ HTTP retries to prevent replay after an ambiguous write. Impala defaults to `s3a
 `--impala-catalog tpch_rest`. It creates a private database with managed copies,
 runs both queries and refreshes there, then removes the copies. Allow database
 and table creation and removal. Managed sessions set `SYNC_DDL=1` for catalog
-visibility across coordinators. If the `CREATE DATABASE` reply is lost, check
+visibility across coordinators. If a database or table creation reply is lost, check
 the database and location named in the error after the operation settles.
 Refresh modes require the built-in SQL.
 
@@ -192,7 +192,8 @@ By default Stroppy checks the table schemas, UUIDs, current snapshots and row
 counts against the load. `--skip-load-verification=true` explicitly trusts the
 report instead of checking live snapshots and row counts. Catalog URL, `--catalog-warehouse`,
 warehouse location, namespace, schema and scale must still match. Both paths require the fresh
-load timestamp and table identities; append loads and older reports without
+load timestamp and table identities. A load with `--reset=false` qualifies if
+all eight tables started without snapshots; append loads and older reports without
 these fields cannot establish the seed. `tpch.benchmark.load_verification`
 records `combined`, `verified_report`, or `skipped` after successful setup.
 

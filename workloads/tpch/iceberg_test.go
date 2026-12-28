@@ -17,6 +17,7 @@ import (
 	"github.com/stroppy-io/stroppy/v6/pkg/bench"
 	"github.com/stroppy-io/stroppy/v6/pkg/bench/mpp"
 	"github.com/stroppy-io/stroppy/v6/pkg/bench/testkit"
+	"github.com/stroppy-io/stroppy/v6/pkg/icebergs3"
 	"github.com/stroppy-io/stroppy/v6/pkg/record"
 	"github.com/stroppy-io/stroppy/v6/pkg/report"
 )
@@ -394,4 +395,44 @@ func TestTrinoSameSnapshotDifferentMetadata(t *testing.T) {
 	}}
 	_, err := testkit.Record(t.Context(), test, recorder, bench.RunOptions{})
 	require.ErrorContains(t, err, "Trino metadata differs")
+}
+
+func TestIcebergNonResetLoadCompletion(t *testing.T) {
+	w := &s3Workload{identities: map[string]icebergs3.TableIdentity{}}
+	for _, name := range tpchTables {
+		w.identities[name] = icebergs3.TableIdentity{UUID: name}
+	}
+
+	w.recordLoadCompletion()
+	require.NotNil(t, w.report.CompletedAt)
+
+	w.report = s3LoadReport{}
+	w.identities["lineitem"] = icebergs3.TableIdentity{UUID: "lineitem", SnapshotID: 1}
+	w.recordLoadCompletion()
+	require.Nil(t, w.report.CompletedAt)
+}
+
+func TestIcebergLostCopyReplyNamesDatabase(t *testing.T) {
+	i := icebergBenchmark{database: "test_copy", loader: s3Workload{warehouse: "s3a://warehouse"}}
+
+	const ddl = "CREATE TABLE test_copy.region STORED AS ICEBERG AS SELECT * FROM test_copy.source_region"
+
+	recorder := &record.Recorder{}
+	recorder.Reply(ddl, record.Response{Err: context.DeadlineExceeded})
+
+	test := bench.Test{Name: "impala-copy", Define: func(d *bench.Def) error {
+		d.Execution.Step("copy", func(ctx context.Context, b *bench.Bench) error {
+			session, err := b.Session(ctx)
+			if err != nil {
+				return err
+			}
+
+			return i.createImpalaObject(ctx, session, ddl)
+		})
+
+		return d.Execution.Err()
+	}}
+	_, err := testkit.Record(t.Context(), test, recorder, bench.RunOptions{})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.ErrorContains(t, err, "reconcile database test_copy at s3a://warehouse/test_copy")
 }
