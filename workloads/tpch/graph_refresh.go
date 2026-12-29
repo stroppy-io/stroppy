@@ -44,7 +44,7 @@ func (w *workload) graphRefreshInitializer(
 	dialect *mpp.Selection, selection streamSelection, function string,
 ) bench.WorkerInit {
 	return func(ctx context.Context, b *bench.Bench) (bench.Action, error) {
-		session, err := modeSession(ctx, b, dialect)
+		session, err := w.modeSession(ctx, b, dialect)
 		if err != nil {
 			return nil, err
 		}

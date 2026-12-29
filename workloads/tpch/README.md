@@ -122,8 +122,8 @@ fixture only defines `tpcds_rest`, so Impala verification there used a
 `--sql-file` override mapping the built-in schema to `tpcds_rest`; the built-in
 `tpch_rest` path was not exercised on that VM.
 
-When the driver is `trino` or `impala`, `tpch/tx` expects the tables to already
-exist. It does not run `drop_schema`, `load_data`, `create_indexes`, or `analyze`;
+For legacy and query-only runs on `trino` or `impala`, `tpch/tx` expects
+the tables to already exist. It does not run `drop_schema`, `load_data`, `create_indexes`, or `analyze`;
 Impala runs `create_schema` and `refresh_schema` to register or refresh the
 external Iceberg tables. On Impala in legacy mode, use
 `--steps create_schema,refresh_schema,workload` to register tables, or
@@ -142,13 +142,81 @@ The named query-only modes require an explicit `--query-seed` because no load or
 analyze step supplies one; legacy query runs without stream flags use pinned
 §2.4 substitutions, while generated streams use the default or explicit seed.
 Query parameters are rendered as literal SQL
-for both engines (Impala rejects bound parameters). RF1/RF2 refresh functions
-and the `power`, `throughput`, and `full` modes are rejected on Trino and
-Impala: those engines lack managed transactions, and `tpch/tx` does not load or
-mutate Iceberg tables. `qualification` is also rejected because it compares
-PostgreSQL SF=1 answers and these engines do not run that load/validation path.
-This is a documented limitation; use the query-only modes until Iceberg refresh
-support is implemented. `tpch/s3` reset uses the shared TPC-DS table-reset
+for both engines (Impala rejects bound parameters). `qualification` still requires
+PostgreSQL. For Iceberg refreshes use named modes, not legacy `--refresh-functions`.
+
+### Iceberg refresh benchmarks
+
+`power`, `throughput`, and `full` load a fresh dataset and run RF1 and RF2.
+The commands below assume S3 credentials in the environment and separate,
+dedicated namespaces. Only `full` runs the two complete schedules for QphH@Size.
+Iceberg customer keys are 32-bit, so the largest standard scale is SF=10,000.
+Refresh modes require every setup and phase step, including both RF1 and RF2.
+
+```bash
+./build/stroppy run tpch/tx -d trino \
+  -D url='http://trino@localhost:8080?catalog=iceberg&schema=tpch_trino' \
+  --mode full --namespace tpch_trino --s3-endpoint http://localhost:19000
+
+./build/stroppy run tpch/tx -d impala \
+  -D url='impala://localhost:21050/default?auth=NOSASL' \
+  --mode full --namespace tpch_impala --s3-endpoint http://localhost:19000
+```
+
+Combined loading uses the `tpch/s3` settings above, but **refuses existing
+tables by default**. Pass `--iceberg-reset=true` only to replace and purge the dataset.
+Trino writes directly to the loaded Iceberg v2 tables. Its connection schema
+must equal `--namespace`. Trino refresh sessions disable HTTP retries to
+prevent replay after an ambiguous write. Impala defaults to `s3a://warehouse` and uses
+`--impala-catalog tpch_rest`. It creates a private database with managed copies,
+runs both queries and refreshes there, then removes the copies. Allow database
+and table creation and removal. Managed sessions set `SYNC_DDL=1` for catalog
+visibility across coordinators. If a database or table creation reply is lost, check
+the database and location named in the error after the operation settles.
+Refresh modes require the built-in SQL.
+
+Before replacing existing data, Stroppy checks every target through the SQL
+engine. Trino must see the REST catalog's current metadata files. Impala must
+resolve the same table locations and current snapshot IDs through its
+configured alias. If an existing Impala source has no snapshot, or an earlier
+reset left temporary registrations, recover with `tpch/s3` first.
+
+To load separately, save a successful fresh `tpch/s3` JSON report and supply
+it with the same catalog, warehouse, namespace and scale. For example:
+
+```bash
+./build/stroppy run tpch/s3 --namespace tpch_separate --s3-endpoint http://localhost:19000 \
+  --report-file load.json
+./build/stroppy run tpch/tx -d trino \
+  -D url='http://trino@localhost:8080?catalog=iceberg&schema=tpch_separate' \
+  --namespace tpch_separate --s3-endpoint http://localhost:19000 --mode full --load-report load.json
+```
+
+By default Stroppy checks the table schemas, UUIDs, current snapshots and row
+counts against the load. `--skip-load-verification=true` explicitly trusts the
+report instead of checking snapshot freshness and row counts. Catalog URL,
+`--catalog-warehouse`, warehouse location, namespace, schema and scale must
+still match. Identity checks need only read access to REST. The live table
+UUIDs must match the report. Impala must resolve the REST locations and
+current snapshots before copying them. Trino must see the same current
+metadata files as REST. These checks cannot distinguish two catalogs
+that register the same UUIDs and metadata files. In that case, confirm the
+Trino connection selects the intended catalog before running refreshes.
+
+Both paths require the fresh load timestamp and table identities.
+A load with `--reset=false` qualifies if all eight tables started without
+snapshots; append loads and older reports without these fields cannot
+establish the seed. `tpch.benchmark.load_verification`
+records `combined`, `verified_report`, or `skipped` after successful setup.
+
+Leave other writers idle. `non_atomic_refresh: true` means queries can see
+partial changes between commits. A failed refresh withholds the score. Reload
+or reconcile before another run. Iceberg modes always start at set 1 and never
+report `next_set`. Do not replay a report against a refreshed Trino dataset.
+
+### Iceberg reset recovery
+
+`tpch/s3` reset uses the shared TPC-DS table-reset
 procedure; if a reset is interrupted after moving a table to its unique
 `__stroppy_reset_<table>_<token>` registration, retry with the current binary so
 recovery reconciles it before downgrading or removing S3 data. Do not run resets
@@ -266,10 +334,7 @@ The explicit graph modes are:
 - `throughput-query-only`: diagnostic query streams without refreshes.
 - `full`: fresh load followed by two power/throughput runs on the evolving database.
 
-On Trino and Impala only `power-query-only` and `throughput-query-only` are
-available; `qualification` is rejected because it requires the PostgreSQL SF=1
-answer-validation path, and `power`, `throughput`, and `full` are rejected
-because those engines cannot run RF1/RF2.
+For Trino and Impala see [Iceberg refresh benchmarks](#iceberg-refresh-benchmarks).
 
 ```bash
 # Complete two-run schedule; SF=1 defaults to two throughput streams.
@@ -282,9 +347,10 @@ because those engines cannot run RF1/RF2.
 
 Named modes reject conflicting `--refresh-functions` and `--query-stream` inputs.
 Their worker counts and one-pass policies belong to the graph; run-policy overrides
-cannot change the schedule. Existing-data subsets require explicit `--query-seed`
-and, when writing refreshes, `--refresh-set`. Use `tpch.benchmark.next_set` only after
-a complete phase; failed or ambiguous writes require reload or reconciliation.
+cannot change the schedule. Outside Iceberg refresh modes, existing-data subsets
+require explicit `--query-seed` and, when writing refreshes, `--refresh-set`.
+Use `tpch.benchmark.next_set` only after a complete phase; failed or ambiguous
+writes require reload or reconciliation.
 Full mode rejects filters that remove required setup or phase work before any action.
 Qualification is separate from performance modes and must run before refresh mutation.
 

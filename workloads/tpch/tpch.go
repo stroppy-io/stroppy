@@ -46,6 +46,7 @@ type workload struct {
 	reportRows        string
 	selectedMode      string
 	modeLoadCompleted time.Time
+	iceberg           icebergBenchmark
 
 	params         map[string]map[string]any // final per-query params (end dates + q1 cutoff precomputed)
 	m              map[string]*queryMetrics
@@ -106,6 +107,8 @@ func define(d *bench.Def) error {
 	db := d.Drivers.Declare("default", bench.DriverConfig{})
 
 	w.driverType = db.Kind()
+	w.iceberg.parameters(d, w.driverType, w.scaleFactor, w.loadWorkers)
+
 	if w.loadOptions.ID != "" {
 		switch w.driverType {
 		case bench.DriverPostgres, bench.DriverCRDB, bench.DriverMySQL:
@@ -231,6 +234,10 @@ func (w *workload) executeLegacyGraph(
 }
 
 func (w *workload) prepareExecution(d *bench.Def, selection streamSelection) error {
+	if err := w.iceberg.validate(w.driverType, selection.mode); err != nil {
+		return err
+	}
+
 	w.m = w.initMetrics(&d.Metrics)
 
 	w.params = w.buildParams()

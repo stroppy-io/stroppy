@@ -6,6 +6,7 @@ import (
 	sqldriverapi "database/sql/driver"
 	"errors"
 	"fmt"
+	"net/url"
 	"time"
 
 	"go.uber.org/zap"
@@ -19,17 +20,53 @@ var _ driver.SessionProvider = (*Driver)(nil)
 
 func (d *Driver) SessionCapacity() int { return d.db.Stats().MaxOpenConnections }
 
+type singleAttemptKey struct{}
+
+// WithSingleAttempt prevents a gateway timeout from replaying a non-idempotent
+// write. The Trino client fixes the retry limit when it opens a connection.
+func WithSingleAttempt(ctx context.Context) context.Context {
+	return context.WithValue(ctx, singleAttemptKey{}, true)
+}
+
 func (d *Driver) OpenSession(ctx context.Context) (driver.Session, error) {
-	conn, err := d.db.Conn(ctx)
+	db := d.db
+	if ctx.Value(singleAttemptKey{}) == true {
+		// Use a session-owned connector so read streams keep their configured retries.
+		parsed, err := url.Parse(d.dsn)
+		if err != nil {
+			return nil, errUnsupported
+		}
+
+		params := parsed.Query()
+		params.Set("request_retry_max_attempts", "1")
+		parsed.RawQuery = params.Encode()
+
+		db, err = sql.Open("trino", parsed.String())
+		if err != nil {
+			return nil, fmt.Errorf("open single-attempt Trino session: %w", err)
+		}
+	}
+
+	conn, err := db.Conn(ctx)
 	if err != nil {
+		if db != d.db {
+			_ = db.Close()
+		}
+
 		return nil, err
 	}
 
-	return &sqlSession{conn: conn, lg: d.lg, timeout: d.timeout}, nil
+	session := &sqlSession{conn: conn, lg: d.lg, timeout: d.timeout}
+	if db != d.db {
+		session.owned = db
+	}
+
+	return session, nil
 }
 
 type sqlSession struct {
 	conn    *sql.Conn
+	owned   *sql.DB
 	lg      *zap.Logger
 	timeout time.Duration
 }
@@ -94,7 +131,12 @@ func (s *sqlSession) Begin(
 }
 
 func (s *sqlSession) Close(context.Context) error {
-	return sessionCloseError(s.conn.Close())
+	err := sessionCloseError(s.conn.Close())
+	if s.owned != nil {
+		err = errors.Join(err, s.owned.Close())
+	}
+
+	return err
 }
 
 func sessionCloseError(err error) error {

@@ -170,6 +170,10 @@ func insertRefreshRowsForDriver(
 	ctx context.Context, exec refreshExecutor, table string, columns []string,
 	rows [][]any, driverType bench.DriverTypeName,
 ) error {
+	if literalParamsDriver(driverType) {
+		return insertIcebergRows(ctx, exec, table, columns, rows)
+	}
+
 	if driverType != bench.DriverYDB || len(columns) == 0 {
 		return insertRefreshRows(ctx, exec, table, columns, rows)
 	}
@@ -184,6 +188,32 @@ func insertRefreshRowsForDriver(
 	}
 
 	return nil
+}
+
+func insertIcebergRows(ctx context.Context, exec refreshExecutor, table string, columns []string, rows [][]any) error {
+	groups := make([]string, len(rows))
+	for i, row := range rows {
+		cells := make([]string, len(row))
+		for j, value := range row {
+			switch v := value.(type) {
+			case int64:
+				cells[j] = strconv.FormatInt(v, 10)
+			case float64:
+				cells[j] = strconv.FormatFloat(v, 'f', 2, 64)
+			case string:
+				cells[j] = "'" + strings.ReplaceAll(v, "'", "''") + "'"
+				if strings.HasSuffix(columns[j], "date") {
+					cells[j] = "DATE " + cells[j]
+				}
+			default:
+				return fmt.Errorf("%w: unexpected %T for %s", errRefreshData, value, columns[j])
+			}
+		}
+
+		groups[i] = "(" + strings.Join(cells, ",") + ")"
+	}
+
+	return exec.Exec(ctx, "INSERT INTO "+table+" ("+strings.Join(columns, ",")+") VALUES "+strings.Join(groups, ","), nil)
 }
 
 func insertRefreshRows(ctx context.Context, exec refreshExecutor, table string, columns []string, rows [][]any) error {
@@ -213,7 +243,13 @@ func deleteRefresh(
 		keys, args := make([]string, count), make(map[string]any, count)
 		for i := range count {
 			name := fmt.Sprintf("key%d", i)
-			keys[i], args[name] = ":"+name, generator.DeleteKey(start+i)
+
+			key := generator.DeleteKey(start + i)
+			if literalParamsDriver(driverType) {
+				keys[i] = strconv.FormatInt(key, 10)
+			} else {
+				keys[i], args[name] = ":"+name, key
+			}
 		}
 
 		predicate := " IN (" + strings.Join(keys, ", ") + ")"

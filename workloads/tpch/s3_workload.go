@@ -57,6 +57,7 @@ type s3Workload struct {
 	rowGroupRows int
 	loadRetries  int
 	reset        bool
+	fresh        bool
 	provisioned  bool
 	identities   map[string]icebergs3.TableIdentity
 
@@ -68,27 +69,32 @@ type s3Workload struct {
 // s3LoadReport is the dataset identity consumed by query tooling. It describes
 // what was written, not how fast.
 type s3LoadReport struct {
-	CatalogURI      string        `json:"catalog_uri"`
-	Warehouse       string        `json:"warehouse"`
-	Namespace       string        `json:"namespace"`
-	ScaleFactor     float64       `json:"scale_factor"`
-	Workers         int           `json:"load_workers"`
-	Tables          []s3TableStat `json:"tables"`
-	TotalRows       int64         `json:"total_rows"`
-	TotalFiles      int           `json:"total_files"`
-	TotalBytes      int64         `json:"total_bytes"`
-	GenerateSeconds float64       `json:"generate_seconds"`
-	WriteSeconds    float64       `json:"write_seconds"`
-	SchemaSHA256    string        `json:"schema_sha256"`
+	CatalogURI       string        `json:"catalog_uri"`
+	CatalogWarehouse string        `json:"catalog_warehouse"`
+	Warehouse        string        `json:"warehouse"`
+	Namespace        string        `json:"namespace"`
+	ScaleFactor      float64       `json:"scale_factor"`
+	Workers          int           `json:"load_workers"`
+	Tables           []s3TableStat `json:"tables"`
+	TotalRows        int64         `json:"total_rows"`
+	TotalFiles       int           `json:"total_files"`
+	TotalBytes       int64         `json:"total_bytes"`
+	GenerateSeconds  float64       `json:"generate_seconds"`
+	WriteSeconds     float64       `json:"write_seconds"`
+	SchemaSHA256     string        `json:"schema_sha256"`
+	CompletedAt      *time.Time    `json:"load_completed_at,omitempty"`
 }
 
 type s3TableStat struct {
-	Name       string `json:"name"`
-	Location   string `json:"location"`
-	Rows       int64  `json:"rows"`
-	Files      int    `json:"files"`
-	Bytes      int64  `json:"bytes"`
-	SnapshotID int64  `json:"snapshot_id"`
+	Name             string `json:"name"`
+	Location         string `json:"location"`
+	Rows             int64  `json:"rows"`
+	Files            int    `json:"files"`
+	Bytes            int64  `json:"bytes"`
+	UUID             string `json:"uuid"`
+	SnapshotID       int64  `json:"snapshot_id"`
+	metadataLocation string
+	liveSnapshot     int64
 }
 
 func init() { bench.Register(S3) }
@@ -96,30 +102,9 @@ func init() { bench.Register(S3) }
 func defineS3(d *bench.Def) error {
 	w := &s3Workload{}
 
-	w.catalogURI, _ = d.Param.String("catalog-uri", "http://localhost:8181", "Iceberg REST catalog URL.")
-	w.catalogWarehouse, _ = d.Param.String("catalog-warehouse", "",
-		"Iceberg REST catalog warehouse identifier; empty uses the warehouse location.")
-	w.catalogCredential, _ = d.Param.String("catalog-credential", "",
-		"Iceberg REST OAuth2 credential as client_id:client_secret.", bench.Secret())
-	w.catalogScope, _ = d.Param.String("catalog-scope", "",
-		"Iceberg REST OAuth2 scope; empty uses the iceberg-go default.")
-	w.catalogOAuth2ServerURI, _ = d.Param.String("catalog-oauth2-server-uri", "",
-		"Iceberg REST OAuth2 token endpoint override.")
-	w.warehouse, _ = d.Param.String("warehouse", "s3://warehouse", "S3 warehouse location; the bucket must exist.")
-	w.namespace, _ = d.Param.String("namespace", "tpch",
-		"Iceberg namespace to create and load tables into; built-in Impala registrations expect tpch.")
-	w.endpoint, _ = d.Param.String("s3-endpoint", "", "S3 endpoint override; empty uses AWS S3.")
-	w.region, _ = d.Param.String("s3-region", "", "S3 region; empty uses the AWS default region.")
+	w.parameters(d, bench.DriverS3)
 	w.scaleFactor, _ = d.Param.Float64("scale-factor", 1, "TPC-H scale factor.")
 	w.workers, _ = d.Param.Int("load-workers", 4, "Parallel Parquet writers per table.", bench.Min(1))
-	w.fileRows, _ = d.Param.Int("file-rows", 65536,
-		"Rows per Parquet file; larger files reduce lakehouse scan overhead.", bench.Min(1))
-	w.rowGroupRows, _ = d.Param.Int("row-group-rows", 1_000_000,
-		"Maximum rows per Parquet row group; capped by --file-rows. One open row group stays in memory per active writer.",
-		bench.Min(1))
-	w.loadRetries, _ = d.Param.Int("load-retries", 2,
-		"Retry a table load from a fresh source after a transient S3 insert error when reset is enabled.",
-		bench.Min(0), bench.Max(100))
 
 	var resetInfo bench.ParamInfo
 
@@ -140,21 +125,11 @@ func defineS3(d *bench.Def) error {
 		w.reset = false
 	}
 
-	if err := w.config().Validate(); err != nil {
+	if err := w.validate(); err != nil {
 		return err
 	}
 
-	if math.IsNaN(w.scaleFactor) || math.IsInf(w.scaleFactor, 0) || w.scaleFactor <= 0 {
-		return fmt.Errorf("%w: scale factor must be finite and positive, got %g", errS3Configuration, w.scaleFactor)
-	}
-
-	w.report = s3LoadReport{
-		CatalogURI: icebergs3.RedactURL(w.catalogURI), Warehouse: icebergs3.RedactURL(w.warehouse),
-		Namespace: w.namespace, ScaleFactor: w.scaleFactor, Workers: w.workers,
-	}
-
-	d.Report.Contribute("tpch.s3_load", 1, w.loadContribution)
-	d.Report.Render("tpch.s3_load", renderS3Load)
+	w.declareReport(d)
 
 	d.Drivers.Declare("default", bench.DriverConfig{Kind: bench.DriverS3, URL: w.endpointOrS3()})
 
@@ -165,6 +140,63 @@ func defineS3(d *bench.Def) error {
 	d.Execution.Step("close_catalog", w.closeCatalog, bench.Always(30*time.Second))
 
 	return d.Execution.Err()
+}
+
+func (w *s3Workload) validate() error {
+	if math.IsNaN(w.scaleFactor) || math.IsInf(w.scaleFactor, 0) || w.scaleFactor <= 0 {
+		return fmt.Errorf("%w: scale factor must be finite and positive, got %g", errS3Configuration, w.scaleFactor)
+	}
+
+	// c_custkey and o_custkey are Iceberg INT; DBGEN emits 150,000 customers per scale unit.
+	if math.Floor(150_000*w.scaleFactor) > math.MaxInt32 {
+		return fmt.Errorf("%w: scale factor %g exceeds the Iceberg customer key range", errS3Configuration, w.scaleFactor)
+	}
+
+	return w.config().Validate()
+}
+
+func (w *s3Workload) parameters(d *bench.Def, driver bench.DriverTypeName) {
+	w.catalogURI, _ = d.Param.String("catalog-uri", "http://localhost:8181", "Iceberg REST catalog URL.")
+	w.catalogWarehouse, _ = d.Param.String("catalog-warehouse", "",
+		"Iceberg REST catalog warehouse identifier; empty uses the warehouse location.")
+	w.catalogCredential, _ = d.Param.String("catalog-credential", "",
+		"Iceberg REST OAuth2 credential as client_id:client_secret.", bench.Secret())
+	w.catalogScope, _ = d.Param.String("catalog-scope", "",
+		"Iceberg REST OAuth2 scope; empty uses the iceberg-go default.")
+	w.catalogOAuth2ServerURI, _ = d.Param.String("catalog-oauth2-server-uri", "",
+		"Iceberg REST OAuth2 token endpoint override.")
+
+	var warehouseInfo bench.ParamInfo
+
+	w.warehouse, warehouseInfo = d.Param.String("warehouse", "s3://warehouse",
+		"S3 warehouse; Impala defaults to s3a://warehouse.")
+	if driver == bench.DriverImpala && !warehouseInfo.Explicit() {
+		w.warehouse = "s3a://warehouse"
+	}
+
+	w.namespace, _ = d.Param.String("namespace", "tpch",
+		"Iceberg namespace to create and load tables into; built-in Impala registrations expect tpch.")
+	w.endpoint, _ = d.Param.String("s3-endpoint", "", "S3 endpoint override; empty uses AWS S3.")
+	w.region, _ = d.Param.String("s3-region", "", "S3 region; empty uses the AWS default region.")
+	w.fileRows, _ = d.Param.Int("file-rows", 65536,
+		"Rows per Parquet file; larger files reduce lakehouse scan overhead.", bench.Min(1))
+	w.rowGroupRows, _ = d.Param.Int("row-group-rows", 1_000_000,
+		"Maximum rows per Parquet row group; capped by --file-rows. One open row group stays in memory per active writer.",
+		bench.Min(1))
+	w.loadRetries, _ = d.Param.Int("load-retries", 2,
+		"Retry a table load from a fresh source after a transient S3 insert error when reset is enabled.",
+		bench.Min(0), bench.Max(100))
+}
+
+func (w *s3Workload) declareReport(d *bench.Def) {
+	w.report = s3LoadReport{
+		CatalogURI: icebergs3.RedactURL(w.catalogURI), Warehouse: icebergs3.RedactURL(w.warehouse),
+		CatalogWarehouse: icebergs3.RedactURL(w.config().CatalogWarehouseName()),
+		Namespace:        w.namespace, ScaleFactor: w.scaleFactor, Workers: w.workers,
+	}
+
+	d.Report.Contribute("tpch.s3_load", 1, w.loadContribution)
+	d.Report.Render("tpch.s3_load", renderS3Load)
 }
 
 func (w *s3Workload) config() *icebergs3.Config {
@@ -254,6 +286,10 @@ func (w *s3Workload) ensureTables(ctx context.Context, reset bool) error {
 		if err := cfg.ResetTables(ctx, w.catalog, tables); err != nil {
 			return err
 		}
+	} else if w.fresh {
+		if err := checkFreshTables(ctx, w.namespace, w.catalog.LoadTable); err != nil {
+			return err
+		}
 	}
 
 	w.tables = make([]icebergs3.Table, 0, len(tables))
@@ -263,7 +299,7 @@ func (w *s3Workload) ensureTables(ctx context.Context, reset bool) error {
 			entry icebergs3.Table
 			err   error
 		)
-		if reset {
+		if reset || w.fresh {
 			entry, err = cfg.CreateTable(ctx, w.catalog, schema)
 		} else {
 			entry, err = cfg.ProvisionTable(ctx, w.catalog, schema, false)
@@ -278,6 +314,24 @@ func (w *s3Workload) ensureTables(ctx context.Context, reset bool) error {
 
 	w.rememberTableIdentities()
 	w.provisioned = true
+
+	return nil
+}
+
+// Refuse a partially populated namespace before creating even the first table.
+func checkFreshTables(ctx context.Context, namespace string,
+	load func(context.Context, table.Identifier) (*table.Table, error),
+) error {
+	for _, name := range tpchTables {
+		_, err := load(ctx, table.Identifier{namespace, name})
+		if err == nil {
+			return fmt.Errorf("%w: %s.%s exists; use --load-report or explicitly reset", errS3Configuration, namespace, name)
+		}
+
+		if !errors.Is(err, catalog.ErrNoSuchTable) {
+			return err
+		}
+	}
 
 	return nil
 }
@@ -396,10 +450,24 @@ func (w *s3Workload) load(ctx context.Context, b *bench.Bench) (err error) {
 		}
 	}
 
+	w.recordLoadCompletion()
 	w.rememberTableIdentities()
 	w.provisioned = true
 
 	return nil
+}
+
+// A non-purging load is fresh only when every table started without a snapshot.
+func (w *s3Workload) recordLoadCompletion() {
+	for _, name := range tpchTables {
+		before, ok := w.identities[name]
+		if !ok || before.SnapshotID != 0 {
+			return
+		}
+	}
+
+	now := time.Now().UTC()
+	w.report.CompletedAt = &now
 }
 
 func (w *s3Workload) loadTable(ctx context.Context, b *bench.Bench, entry *icebergs3.Table) error {
@@ -425,7 +493,7 @@ func (w *s3Workload) loadTable(ctx context.Context, b *bench.Bench, entry *icebe
 	w.report.Tables = append(w.report.Tables, s3TableStat{
 		Name: entry.Schema.Name, Location: location,
 		Rows: result.Rows, Files: len(result.Paths),
-		Bytes: result.Bytes, SnapshotID: entry.Tbl.CurrentSnapshot().SnapshotID,
+		Bytes: result.Bytes, UUID: icebergs3.IdentityOf(entry.Tbl).UUID, SnapshotID: entry.Tbl.CurrentSnapshot().SnapshotID,
 	})
 	w.report.GenerateSeconds += result.GenerateSeconds
 	w.report.WriteSeconds += result.WriteSeconds
@@ -458,6 +526,14 @@ func (w *s3Workload) verify(ctx context.Context, b *bench.Bench) (err error) {
 		rows, err := cfg.VerifyTable(ctx, entry)
 		if err != nil {
 			return err
+		}
+
+		if w.fresh {
+			if rows != w.report.Tables[i].Rows {
+				return fmt.Errorf("%w: %s row count differs from load", errS3Configuration, entry.Schema.Name)
+			}
+
+			w.report.Tables[i].metadataLocation = entry.Tbl.MetadataLocation()
 		}
 
 		b.Log.Info("TPC-H table verified", "table", w.namespace+"."+entry.Schema.Name, "rows", rows)

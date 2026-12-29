@@ -6,6 +6,7 @@ import (
 
 	"github.com/stroppy-io/stroppy/v6/pkg/bench"
 	"github.com/stroppy-io/stroppy/v6/pkg/bench/mpp"
+	"github.com/stroppy-io/stroppy/v6/pkg/driver/trino"
 	"github.com/stroppy-io/stroppy/v6/workloads/tpch/dbgen"
 )
 
@@ -22,20 +23,33 @@ func retainedRows(rows [][]any, full bool) ([][]any, bool) {
 	return rows[:retainedReportRows], true
 }
 
-func modeSession(ctx context.Context, b *bench.Bench, dialect *mpp.Selection) (*bench.Session, error) {
+func (w *workload) modeSession(ctx context.Context, b *bench.Bench, dialect *mpp.Selection) (*bench.Session, error) {
 	check := dialect.Step(func(context.Context, *bench.Bench) error { return nil })
 	if err := check(ctx, b); err != nil {
 		return nil, err
 	}
 
-	return b.Session(ctx)
+	if w.iceberg.database == "" {
+		return b.Session(ctx)
+	}
+
+	session, err := impalaWriteSession(ctx, b)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := session.Exec(ctx, "USE "+w.iceberg.database, nil); err != nil {
+		return nil, err
+	}
+
+	return session, nil
 }
 
 func (w *workload) modeQueryInitializer(
 	dialect *mpp.Selection, state *benchmarkReport, phase *benchmarkPhase, power bool,
 ) bench.WorkerInit {
 	return func(ctx context.Context, b *bench.Bench) (bench.Action, error) {
-		session, err := modeSession(ctx, b, dialect)
+		session, err := w.modeSession(ctx, b, dialect)
 		if err != nil {
 			return nil, err
 		}
@@ -126,7 +140,11 @@ func (w *workload) modeRefreshInitializer(
 	dialect *mpp.Selection, phase *benchmarkPhase, first int64, pairs int, function string,
 ) bench.WorkerInit {
 	return func(ctx context.Context, b *bench.Bench) (bench.Action, error) {
-		session, err := modeSession(ctx, b, dialect)
+		if w.driverType == bench.DriverTrino {
+			ctx = trino.WithSingleAttempt(ctx)
+		}
+
+		session, err := w.modeSession(ctx, b, dialect)
 		if err != nil {
 			return nil, err
 		}

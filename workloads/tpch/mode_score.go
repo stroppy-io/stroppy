@@ -28,7 +28,7 @@ func benchmarkContribution(state *benchmarkReport, snapshot bench.ReportContext)
 		state.Status = "incomplete"
 	}
 
-	if state.Status == "complete" && pairs > 0 {
+	if state.Status == "complete" && pairs > 0 && !queryOnlyDriver(bench.DriverTypeName(state.Backend)) {
 		next := state.FirstSet + int64(pairs)
 		if next <= lastExecutableRefreshSet {
 			state.NextSet = next
