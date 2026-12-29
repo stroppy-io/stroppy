@@ -219,7 +219,7 @@ func (w *workload) prepareIceberg(ctx context.Context, b *bench.Bench) error {
 	return nil
 }
 
-func (w *workload) provisionVerifiedIceberg(ctx context.Context, b *bench.Bench) error {
+func (w *workload) provisionVerifiedIceberg(ctx context.Context, b *bench.Bench) (err error) {
 	session, err := b.Session(ctx)
 	if err != nil {
 		return err
@@ -238,6 +238,15 @@ func (w *workload) provisionVerifiedIceberg(ctx context.Context, b *bench.Bench)
 	if database == "" || strings.EqualFold(database, "default") || len(tables) != 0 {
 		return fmt.Errorf("%w: select an empty dedicated Impala database in the URL", errLoadReport)
 	}
+
+	// Wait for copies to reach all coordinators, but do not let a pooled
+	// connection impose this wait on subsequent maintenance statements.
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), attemptCleanupTimeout)
+		defer cancel()
+
+		err = errors.Join(err, session.Exec(cleanup, "SET SYNC_DDL=''", nil))
+	}()
 
 	if err := session.Exec(ctx, "SET SYNC_DDL=1", nil); err != nil {
 		return err

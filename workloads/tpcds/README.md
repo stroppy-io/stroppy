@@ -500,6 +500,8 @@ For Impala, load a separate fresh namespace with `--warehouse s3a://warehouse`.
 Use `-d impala` and select a dedicated **empty** database in the URL, for example
 `-D url='impala://localhost:21050/ds_run_1?auth=NOSASL'`. Create it first at a
 new storage location. The `tpcds_rest` alias must point at the loader's catalog.
+Maintenance uses `--s3-region` and `--s3-endpoint` for staging and cleanup;
+`STROPPY_S3_ENDPOINT` is the fallback when no endpoint flag is set.
 Stroppy refuses `default` or a nonempty database, registers the source tables,
 and copies the verified snapshots into managed Iceberg v2 tables. The registrations
 and copies remain in that database, including any partial setup after a failure.

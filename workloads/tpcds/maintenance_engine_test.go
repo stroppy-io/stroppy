@@ -47,7 +47,16 @@ func TestEngineStagingUsesAWSCredentialChain(t *testing.T) {
 	t.Setenv("AWS_REGION", "region-primary")
 	t.Setenv("AWS_DEFAULT_REGION", "region-fallback")
 	t.Setenv("STROPPY_S3_ENDPOINT", "http://localhost:19000")
-	require.Equal(t, map[string]string{iceio.S3EndpointURL: "http://localhost:19000"}, engineStagingProperties())
+
+	w := &workload{}
+	require.Equal(t, map[string]string{iceio.S3EndpointURL: "http://localhost:19000"}, w.engineStagingProperties())
+
+	w.loadReport = "load.json"
+	w.loader.endpoint, w.loader.region = "http://localhost:9000", "selected-region"
+	want := map[string]string{iceio.S3EndpointURL: w.loader.endpoint, iceio.S3Region: w.loader.region}
+	require.Equal(t, want, w.engineStagingProperties())
+	t.Setenv("STROPPY_S3_ENDPOINT", "")
+	require.Equal(t, want, w.engineStagingProperties())
 }
 
 func TestYDBInterruptedResetInvalidatesContinuation(t *testing.T) {

@@ -169,6 +169,57 @@ func TestLoadReportRequiresWholeFreshBenchmark(t *testing.T) {
 	}
 }
 
+func TestImpalaProvisionRestoresSession(t *testing.T) {
+	schema, err := files.ReadFile("schema.impala.sql")
+	require.NoError(t, err)
+
+	for _, fail := range []bool{false, true} {
+		w := &workload{driver: bench.DriverImpala, schemaSQL: bench.ParseSQL(string(schema)), benchmark: &benchmarkState{}}
+		w.loader.warehouse, w.loader.namespace = "s3a://warehouse", "fresh"
+		w.loader.report.LoadSeconds = 12
+		w.loader.report.Tables = []s3TableStat{{Name: "income_band", Rows: 20, SnapshotID: 73}}
+		recorder := &record.Recorder{}
+		recorder.Reply("SELECT current_database()", record.Response{Rows: [][]any{{"empty_db"}}})
+		recorder.Reply("DESCRIBE FORMATTED stroppy_snapshot_income_band", record.Response{
+			Rows: [][]any{{"Location:", "s3a://warehouse/fresh/income_band"}},
+		})
+		recorder.Reply("DESCRIBE HISTORY stroppy_snapshot_income_band", record.Response{Rows: [][]any{{"date", 73}}})
+
+		const copySQL = "INSERT INTO income_band SELECT * FROM stroppy_snapshot_income_band FOR SYSTEM_VERSION AS OF 73"
+		if fail {
+			recorder.Reply(copySQL, record.Response{Err: errors.New("copy failed")})
+		}
+
+		recorder.Reply("SELECT COUNT(*) FROM income_band", record.Response{Rows: [][]any{{20}}})
+
+		test := bench.Test{Name: "impala-copy", Define: func(d *bench.Def) error {
+			d.Execution.Step("provision_iceberg", w.prepareIceberg)
+
+			return d.Execution.Err()
+		}}
+
+		_, err := testkit.Record(t.Context(), test, recorder, bench.RunOptions{})
+		if fail {
+			require.ErrorContains(t, err, "copy failed")
+			require.Zero(t, w.benchmark.S3LoadSeconds)
+		} else {
+			require.NoError(t, err)
+			require.Positive(t, w.benchmark.S3LoadSeconds)
+		}
+
+		var statements []string
+
+		for _, op := range recorder.Operations() {
+			switch op.SQL {
+			case "SET SYNC_DDL=1", copySQL, "SET SYNC_DDL=''":
+				statements = append(statements, op.SQL)
+			}
+		}
+
+		require.Equal(t, []string{"SET SYNC_DDL=1", copySQL, "SET SYNC_DDL=''"}, statements)
+	}
+}
+
 func TestIcebergSetupFailureWithholdsLoad(t *testing.T) {
 	for _, driver := range []bench.DriverTypeName{bench.DriverTrino, bench.DriverImpala} {
 		recorder := &record.Recorder{}

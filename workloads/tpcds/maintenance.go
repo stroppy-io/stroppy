@@ -702,7 +702,7 @@ func (w *workload) insertMaintenanceExternal(
 	}
 
 	pattern := map[string]*regexp.Regexp{}
-	properties := engineStagingProperties()
+	properties := w.engineStagingProperties()
 	tables := make([]string, 0, len(function.sources))
 	paths := make([]string, 0, len(function.sources))
 
@@ -788,10 +788,13 @@ func engineStagingText(ctx context.Context, input io.Reader, output io.Writer) (
 	return rows, errors.Join(scanner.Err(), writer.Flush())
 }
 
-func engineStagingProperties() map[string]string {
+func (w *workload) engineStagingProperties() map[string]string {
 	properties := map[string]string{}
+	if w.loadReport != "" {
+		properties = w.loader.properties()
+	}
 
-	if endpoint := os.Getenv("STROPPY_S3_ENDPOINT"); endpoint != "" {
+	if endpoint := os.Getenv("STROPPY_S3_ENDPOINT"); endpoint != "" && properties[iceio.S3EndpointURL] == "" {
 		properties[iceio.S3EndpointURL] = endpoint
 	}
 
