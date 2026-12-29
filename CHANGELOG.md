@@ -14,6 +14,10 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 
 - `tpcds -d ydb --benchmark=true` now runs both maintenance tests on column and row tables and reports QphDS after a complete fresh run. Refreshes are non-atomic. ([#337](https://github.com/stroppy-io/stroppy/pull/337))
 
+### Fixed
+
+- `tpcc/procs` on CockroachDB no longer fails with `XXUUU` when a new order draws stock from another warehouse. ([#334](https://github.com/stroppy-io/stroppy/pull/334))
+
 ## [6.8.0] - 2026-12-25
 
 ### Added
