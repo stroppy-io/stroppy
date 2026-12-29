@@ -546,10 +546,16 @@ func (i *icebergBenchmark) createImpalaObject(ctx context.Context, session *benc
 	return nil
 }
 
-func (i *icebergBenchmark) cleanup(ctx context.Context, b *bench.Bench) error {
+func (i *icebergBenchmark) cleanup(ctx context.Context, b *bench.Bench) (err error) {
 	if i.database == "" {
 		return nil
 	}
+
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("cleanup failed; reconcile database %s at %s: %w", i.database, i.databaseLocation(), err)
+		}
+	}()
 
 	// A lost HS2 reply can leave the drop committed. Repeating IF EXISTS on a
 	// fresh session is safe, but a failed refresh statement is never retried.

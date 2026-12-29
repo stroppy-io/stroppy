@@ -233,6 +233,22 @@ func TestIcebergSchemaMismatchStopsBeforeReset(t *testing.T) {
 	}
 }
 
+func TestImpalaCleanupFailureNamesDatabase(t *testing.T) {
+	i := icebergBenchmark{database: "test_copy", loader: s3Workload{warehouse: "s3a://warehouse"}}
+	recorder := &record.Recorder{}
+	recorder.Reply("SET SYNC_DDL=0", record.Response{Err: context.DeadlineExceeded})
+
+	test := bench.Test{Name: "impala-cleanup", Define: func(d *bench.Def) error {
+		d.Execution.Step("provision", i.createDatabase)
+		d.Execution.Step("teardown", i.cleanup, bench.Always(time.Minute))
+
+		return d.Execution.Err()
+	}}
+	_, err := testkit.Record(t.Context(), test, recorder, bench.RunOptions{})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.ErrorContains(t, err, "reconcile database test_copy at s3a://warehouse/test_copy")
+}
+
 func TestIcebergCleanupReopensInvalidSession(t *testing.T) {
 	i := icebergBenchmark{database: "test_copy", created: true}
 
