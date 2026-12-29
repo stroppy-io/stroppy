@@ -217,9 +217,7 @@ BEGIN
        stays inside warehouses this instance actually loaded. */
     IF no_max_w_id > no_min_w_id AND floor(random() * 100.0)::INTEGER = 0 THEN
       v_supply_w_id := no_min_w_id + (floor(random() * (no_max_w_id - no_min_w_id)::DOUBLE PRECISION))::INTEGER;
-      IF v_supply_w_id >= no_w_id THEN
-        v_supply_w_id := v_supply_w_id + 1;
-      END IF;
+      v_supply_w_id := v_supply_w_id + CASE WHEN v_supply_w_id >= no_w_id THEN 1 ELSE 0 END;
       no_o_all_local := 0;
     ELSE
       v_supply_w_id := no_w_id;

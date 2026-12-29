@@ -127,7 +127,7 @@ func TestTheDefinitionGeneratesWithTheEnginesDialect(t *testing.T) {
 	}
 }
 
-func TestYDBQueryBenchmarkAcceptedAndFullBenchmarkRefused(t *testing.T) {
+func TestYDBBenchmarks(t *testing.T) {
 	catalog, err := bench.NewCatalog(Test)
 	if err != nil {
 		t.Fatalf("NewCatalog: %v", err)
@@ -140,10 +140,12 @@ func TestYDBQueryBenchmarkAcceptedAndFullBenchmarkRefused(t *testing.T) {
 		t.Fatalf("YDB query benchmark: %v", err)
 	}
 
-	if _, err := catalog.ResolveRun(Test.Name, bench.RunOptions{
-		Params:  bench.ParamInputs{CLI: map[string]string{"benchmark": "true"}},
-		Drivers: map[string]bench.DriverConfig{"default": {Kind: bench.DriverYDB}},
-	}); !errors.Is(err, errBenchmarkOptions) {
-		t.Fatalf("YDB full benchmark error = %v, want errBenchmarkOptions", err)
+	for _, mode := range []string{"column", "row"} {
+		if _, err := catalog.ResolveRun(Test.Name, bench.RunOptions{
+			Params:  bench.ParamInputs{CLI: map[string]string{"benchmark": "true", "ydb-store-mode": mode}},
+			Drivers: map[string]bench.DriverConfig{"default": {Kind: bench.DriverYDB}},
+		}); err != nil {
+			t.Errorf("YDB %s full benchmark: %v", mode, err)
+		}
 	}
 }

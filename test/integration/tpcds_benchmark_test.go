@@ -20,10 +20,11 @@ import (
 )
 
 type tpcdsBenchmarkReport struct {
-	SequenceValid bool     `json:"sequence_valid"`
-	Score         *float64 `json:"qphds_at_sf"`
-	NextSet       *int64   `json:"next_set"`
-	Phases        []struct {
+	NonAtomicRefresh bool     `json:"non_atomic_refresh"`
+	SequenceValid    bool     `json:"sequence_valid"`
+	Score            *float64 `json:"qphds_at_sf"`
+	NextSet          *int64   `json:"next_set"`
+	Phases           []struct {
 		Name    string  `json:"name"`
 		Status  string  `json:"status"`
 		Seconds float64 `json:"seconds"`
@@ -68,39 +69,7 @@ func TestTPCDSBenchmarkSequence(t *testing.T) {
 	runStroppy(t, 5*time.Minute, "run", "tpcds", "-d", "pg", "-D", "url="+envOr(envTmpfsURL, defaultTmpfsURL),
 		"--benchmark=true", "--scale-factor", "0.01", "--query-timeout", "30s", "--report-file", path)
 
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	var run report.Run
-	if err := json.Unmarshal(data, &run); err != nil {
-		t.Fatal(err)
-	}
-
-	value := tpcdsBenchmarkData(t, &run)
-	if !value.SequenceValid || value.Score == nil || value.NextSet == nil || *value.NextSet != 5 {
-		t.Fatalf("benchmark: %+v", value)
-	}
-
-	want := []string{"power", "throughput_1", "maintenance_1", "throughput_2", "maintenance_2"}
-	if len(value.Phases) != len(want) || len(value.Maintenance) != 44 {
-		t.Fatalf("phases/maintenance: %+v", value)
-	}
-
-	for i, phase := range value.Phases {
-		if phase.Name != want[i] || phase.Status != "completed" || phase.Seconds <= 0 {
-			t.Fatalf("phase: %+v", phase)
-		}
-
-		for _, stream := range phase.Streams {
-			if !stream.Complete || len(stream.Queries) != 103 {
-				t.Fatalf("incomplete stream: %+v", stream)
-			}
-		}
-	}
-
-	assertTPCDSMaintenanceOrder(t, &value)
+	assertTPCDSBenchmark(t, path, false)
 
 	for _, table := range []struct{ name, key, item string }{
 		{"store_sales", "ss_ticket_number", "ss_item_sk"},
@@ -134,16 +103,59 @@ SELECT inv_item_sk,inv_warehouse_sk,inv_date_sk FROM inventory GROUP BY 1,2,3 HA
 	}
 }
 
+func assertTPCDSBenchmark(t *testing.T, path string, nonAtomic bool) {
+	t.Helper()
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var run report.Run
+	if err := json.Unmarshal(data, &run); err != nil {
+		t.Fatal(err)
+	}
+
+	value := tpcdsBenchmarkData(t, &run)
+	if !value.SequenceValid || value.Score == nil || value.NextSet == nil || *value.NextSet != 5 {
+		t.Fatalf("benchmark: %+v", value)
+	}
+
+	want := []string{"power", "throughput_1", "maintenance_1", "throughput_2", "maintenance_2"}
+	if len(value.Phases) != len(want) || len(value.Maintenance) != 44 {
+		t.Fatalf("phases/maintenance: %+v", value)
+	}
+
+	for i, phase := range value.Phases {
+		if phase.Name != want[i] || phase.Status != "completed" || phase.Seconds <= 0 {
+			t.Fatalf("phase: %+v", phase)
+		}
+
+		for _, stream := range phase.Streams {
+			if !stream.Complete || len(stream.Queries) != 103 {
+				t.Fatalf("incomplete stream: %+v", stream)
+			}
+		}
+	}
+
+	assertTPCDSMaintenanceOrder(t, &value)
+	if value.NonAtomicRefresh != nonAtomic {
+		t.Fatalf("non_atomic_refresh = %t, want %t", value.NonAtomicRefresh, nonAtomic)
+	}
+}
+
 func assertTPCDSMaintenanceOrder(t *testing.T, value *tpcdsBenchmarkReport) {
 	t.Helper()
 
+	functions := []string{"DF_CS", "DF_SS", "DF_WS", "DF_I", "LF_CS", "LF_CR", "LF_SS", "LF_SR", "LF_WS", "LF_WR", "LF_I"}
 	for i, attempt := range value.Maintenance {
-		if attempt.Set != int64(i/11+1) || attempt.Status != "completed" {
+		if attempt.Set != int64(i/len(functions)+1) || attempt.Status != "completed" ||
+			attempt.Function != functions[i%len(functions)] {
 			t.Fatalf("maintenance order: %+v", attempt)
 		}
 
-		if (i%11 < 4) != strings.HasPrefix(attempt.Function, "DF_") {
-			t.Fatalf("maintenance delete/insert order: %+v", attempt)
+		if (attempt.Function == "DF_I" || attempt.Function == "LF_I") && attempt.Rows == 0 {
+			t.Fatalf("no inventory rows changed: %+v", attempt)
 		}
 	}
 }
