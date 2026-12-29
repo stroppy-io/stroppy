@@ -228,6 +228,42 @@ func TestRejectedLoadReportBlocksGeneration(t *testing.T) {
 	}
 }
 
+func TestScoredIcebergUsesEmbeddedSQL(t *testing.T) {
+	t.Chdir(t.TempDir())
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	require.NoError(t, os.Mkdir(filepath.Join(home, ".stroppy"), 0o700))
+
+	shadow := []byte("--+ LF_I\n--= rows\nSELECT 1 WHERE FALSE;")
+	require.NoError(t, os.WriteFile("maintenance.trino.sql", shadow, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(home, ".stroppy", "schema.impala.sql"), shadow, 0o600))
+
+	for _, driver := range []bench.DriverTypeName{bench.DriverTrino, bench.DriverImpala} {
+		for _, path := range []string{"", "load.json"} {
+			w := &workload{driver: driver, scaleFactor: 1, streams: 4, genStream: -1, loadReport: path}
+			d := &bench.Def{}
+			schema, queries := w.sqlFiles(false)
+			require.NoError(t, w.loadSQL(d, schema, queries))
+
+			settings := bench.RunSettings{Executor: "shared-iterations", Workers: 1, Iterations: 1}
+			require.NoError(t, w.configureBenchmark(d, settings, 1, true, false))
+
+			asset, name := w.maintenanceSQL, maintenanceSQLFile(driver)
+			if driver == bench.DriverImpala {
+				asset, name = w.schemaSQL, schema
+			}
+
+			if path == "" {
+				require.Equal(t, bench.ParseSQL(string(shadow)), asset)
+			} else {
+				embedded, err := files.ReadFile(name)
+				require.NoError(t, err)
+				require.Equal(t, bench.ParseSQL(string(embedded)), asset)
+			}
+		}
+	}
+}
+
 func TestLoadReportFileLimits(t *testing.T) {
 	_, err := readLoadFile(t.Context(), os.DevNull)
 	require.ErrorIs(t, err, errLoadReport)

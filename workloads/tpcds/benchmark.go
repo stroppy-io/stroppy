@@ -134,7 +134,7 @@ func (w *workload) configureBenchmark(
 
 	var err error
 
-	w.maintenanceSQL, err = d.Queries.Load(files, maintenanceSQLFile(w.driver))
+	w.maintenanceSQL, err = w.builtinSQL(d, maintenanceSQLFile(w.driver))
 	if err != nil {
 		return err
 	}

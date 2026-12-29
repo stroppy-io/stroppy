@@ -351,12 +351,27 @@ func (w *workload) sqlFiles(gp bool) (schemaFile, queryFile string) {
 	return schemaFile, queryFile
 }
 
+// A verified load must not be copied or maintained by local SQL that happens
+// to share an embedded filename.
+func (w *workload) builtinSQL(d *bench.Def, name string) (*bench.SQL, error) {
+	if w.loadReport == "" {
+		return d.Queries.Load(files, name)
+	}
+
+	data, err := files.ReadFile(name)
+	if err != nil {
+		return nil, err
+	}
+
+	return bench.ParseSQL(string(data)), nil
+}
+
 func (w *workload) loadSQL(d *bench.Def, schemaFile, queryFile string) error {
 	var err error
 	if w.schemaFile != "" {
 		w.schemaSQL, err = d.Queries.Override(schemaFile)
 	} else {
-		w.schemaSQL, err = d.Queries.Load(files, schemaFile)
+		w.schemaSQL, err = w.builtinSQL(d, schemaFile)
 	}
 
 	if err != nil {
@@ -366,7 +381,7 @@ func (w *workload) loadSQL(d *bench.Def, schemaFile, queryFile string) error {
 	if w.sqlFile != "" {
 		w.querySQL, err = d.Queries.Override(queryFile)
 	} else {
-		w.querySQL, err = d.Queries.Load(files, queryFile)
+		w.querySQL, err = w.builtinSQL(d, queryFile)
 	}
 
 	return err

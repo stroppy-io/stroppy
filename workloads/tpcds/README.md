@@ -486,8 +486,9 @@ Use the same catalog, warehouse, namespace and scale for both commands. Pass
 non-default catalog and storage settings again; the report supplies no credentials
 or connection settings. On `tpcds`, catalog and S3 load settings require
 `--load-report`; they do not redirect an unscored run. Stroppy checks the schema,
-all 24 table UUIDs and current
-snapshots against REST, and the engine's view of the data. Use the original,
+all 24 table UUIDs and current snapshots against REST, and the engine's view of
+the data. Scored runs use embedded SQL, ignoring same-named local files in the
+working directory and `~/.stroppy`. Use the original,
 unmodified report. Older reports without fresh-load timing, appends, changed
 snapshots, partial schedules and later refresh sets are rejected. Keep other
 writers off the tables throughout the benchmark.
