@@ -151,6 +151,10 @@ func (w *workload) runRefresh(ctx context.Context, session *bench.Session, set i
 		return insertRefresh(ctx, session, generator, &attempt, w.driverType)
 	}
 
+	if w.isGP {
+		return deleteGreenplumRefresh(ctx, session, generator, &attempt)
+	}
+
 	return deleteRefresh(ctx, session, generator, &attempt, w.driverType)
 }
 

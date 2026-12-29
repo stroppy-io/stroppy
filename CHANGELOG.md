@@ -17,6 +17,7 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 
 ### Fixed
 
+- TPC-H on Greenplum-family databases no longer scans `orders` and `lineitem` for every 100 orders deleted by RF2.
 - `tpcc/procs` on CockroachDB no longer fails with `XXUUU` when a new order draws stock from another warehouse. ([#334](https://github.com/stroppy-io/stroppy/pull/334))
 - TPC-DS catalog refresh orders now reference loaded call centers, so refreshed sales retain their call-center and tax data. ([#336](https://github.com/stroppy-io/stroppy/pull/336))
 

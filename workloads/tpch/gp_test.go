@@ -6,8 +6,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/stroppy-io/stroppy/v6/pkg/bench"
 	"github.com/stroppy-io/stroppy/v6/pkg/bench/mpp"
+	"github.com/stroppy-io/stroppy/v6/pkg/bench/testkit"
+	"github.com/stroppy-io/stroppy/v6/pkg/record"
 )
 
 // TestGreenplumSchemaPlacesEveryTable pins the property that makes the MPP schema
@@ -85,6 +89,76 @@ func TestGreenplumRefreshTablesAreHeap(t *testing.T) {
 			t.Errorf("schema.gp.sql creates %s without appendoptimized=false; "+
 				"server defaults can make it append-optimized, where RF2 cannot DELETE", table)
 		}
+	}
+}
+
+func TestGreenplumRefreshDeletesOneSparseSet(t *testing.T) {
+	const (
+		orders = "orders WHERE o_orderkey BETWEEN :first AND :last AND (o_orderkey & 24) = 0"
+		lines  = "lineitem WHERE l_orderkey BETWEEN :first AND :last AND (l_orderkey & 24) = 0"
+	)
+
+	for _, tc := range []struct {
+		name, step    string
+		orders, items int
+		wantDeletes   bool
+	}{
+		{"power", "power", 150, 150, true},
+		{"legacy", "workload", 150, 150, true},
+		{"duplicate hides missing order", "power", 149, 150, false},
+		{"missing lineitems", "power", 150, 149, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			params := map[string]string{
+				"sql-dialect": "gp", "scale-factor": "0.1", "refresh-set": "2", "query-seed": "42",
+			}
+			if tc.step == "power" {
+				params["mode"] = "power"
+			} else {
+				params["refresh-functions"] = "true"
+			}
+
+			recorder := &record.Recorder{}
+			recorder.Reply("SELECT COUNT(*) AS total, COUNT(DISTINCT o_orderkey) AS matched FROM "+orders,
+				record.Response{Columns: []string{"total", "matched"}, Rows: [][]any{{150, tc.orders}}})
+			recorder.Reply("SELECT COUNT(*) AS total, COUNT(DISTINCT l_orderkey) AS matched FROM "+lines,
+				record.Response{Columns: []string{"total", "matched"}, Rows: [][]any{{602, tc.items}}})
+			_, err := testkit.Record(t.Context(), Test, recorder, bench.RunOptions{
+				Params: bench.ParamInputs{CLI: params}, Steps: []string{tc.step},
+			})
+
+			var writes []string
+
+			for _, op := range recorder.Operations() {
+				if !strings.HasSuffix(op.Scope.Step, "rf2") {
+					continue
+				}
+
+				switch op.Kind {
+				case "begin":
+					writes = append(writes, op.Isolation)
+				case "commit", "rollback":
+					writes = append(writes, op.Kind)
+				case "query":
+					require.Equal(t, "583", string(op.Arguments["first"].Data))
+					require.Equal(t, "1188", string(op.Arguments["last"].Data))
+
+					if strings.HasPrefix(op.SQL, "DELETE FROM ") {
+						writes = append(writes, op.SQL)
+					}
+				}
+			}
+
+			if !tc.wantDeletes {
+				require.ErrorIs(t, err, errRefreshData)
+				require.Equal(t, []string{"serializable", "rollback"}, writes)
+
+				return
+			}
+
+			require.NoError(t, err)
+			require.Equal(t, []string{"serializable", "DELETE FROM " + lines, "DELETE FROM " + orders, "commit"}, writes)
+		})
 	}
 }
 

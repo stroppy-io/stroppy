@@ -49,6 +49,11 @@ server storage defaults cannot turn them append-optimized. There are no
 constraints or indexes, as in the pivotalguru/TPC-H Greenplum kit, whose
 distribution keys these follow. SF=1 answer comparison applies as on PostgreSQL.
 
+RF2 validates and deletes the entire refresh set in one serializable transaction.
+It filters the order-key range by DBGEN's sparse sequence to preserve new RF1
+orders and avoid rescanning both tables for every 100 old orders. RF1 still
+inserts in batches.
+
 The server is checked before the first step: a Greenplum-family server without
 `--sql-dialect gp`, or `gp` against plain PostgreSQL, stops the run before any
 statement changes the database. A run with `--sql-file` skips this check, because
