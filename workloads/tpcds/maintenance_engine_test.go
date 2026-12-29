@@ -47,7 +47,16 @@ func TestEngineStagingUsesAWSCredentialChain(t *testing.T) {
 	t.Setenv("AWS_REGION", "region-primary")
 	t.Setenv("AWS_DEFAULT_REGION", "region-fallback")
 	t.Setenv("STROPPY_S3_ENDPOINT", "http://localhost:19000")
-	require.Equal(t, map[string]string{iceio.S3EndpointURL: "http://localhost:19000"}, engineStagingProperties())
+
+	w := &workload{}
+	require.Equal(t, map[string]string{iceio.S3EndpointURL: "http://localhost:19000"}, w.engineStagingProperties())
+
+	w.loadReport = "load.json"
+	w.loader.endpoint, w.loader.region = "http://localhost:9000", "selected-region"
+	want := map[string]string{iceio.S3EndpointURL: w.loader.endpoint, iceio.S3Region: w.loader.region}
+	require.Equal(t, want, w.engineStagingProperties())
+	t.Setenv("STROPPY_S3_ENDPOINT", "")
+	require.Equal(t, want, w.engineStagingProperties())
 }
 
 func TestYDBInterruptedResetInvalidatesContinuation(t *testing.T) {
@@ -249,6 +258,36 @@ func TestEngineFailedDeleteReportsCommittedRows(t *testing.T) {
 	require.Equal(t, "failed", work.benchmark.Attempts[0].Status)
 	require.True(t, work.benchmark.Attempts[0].CommitOutcomeUnknown)
 	require.Zero(t, work.benchmark.NextSet)
+}
+
+func TestScoredTrinoCountsTransformedReturns(t *testing.T) {
+	const query = "SELECT id FROM staged_returns WHERE valid"
+
+	for _, selected := range []int64{0, 11} {
+		recorder := &record.Recorder{}
+		recorder.Reply("SELECT COUNT(*) FROM ("+query+") affected", record.Response{Rows: [][]any{{selected}}})
+
+		w := &workload{driver: bench.DriverTrino, loadReport: "load.json"}
+
+		var committed int64
+
+		test := bench.Test{Name: "filtered-returns", Define: func(d *bench.Def) error {
+			d.Execution.Step("insert", func(ctx context.Context, b *bench.Bench) error {
+				var err error
+
+				committed, err = w.insertStagedChunk(ctx, b, "catalog_returns", query, 26)
+
+				return err
+			})
+
+			return d.Execution.Err()
+		}}
+		_, err := testkit.Record(t.Context(), test, recorder, bench.RunOptions{})
+		require.NoError(t, err)
+		require.Equal(t, selected, committed)
+		require.Len(t, recorder.Operations(), 2)
+		require.Equal(t, "INSERT INTO catalog_returns "+query, recorder.Operations()[1].SQL)
+	}
 }
 
 func TestEngineScannerContinuesAcrossChunks(t *testing.T) {

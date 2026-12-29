@@ -465,7 +465,10 @@ values are explicit, e.g. `--validate=false`. There is no `-e` or config `env`
 compatibility layer and no duration-based executor inference.
 
 `DescribeTest`, `Catalog.Describe`, and `DescribeAll` discover declared defaults
-without ambient input. `Catalog.Resolve` adds values, sources, and winning
+without ambient input. `d.Param.Discovering()` is true only during this discovery.
+Declare conditional parameters when discovering or when their feature is active;
+otherwise the runtime rejects their CLI/config keys and ignores their environment
+variables. `Catalog.Resolve` adds values, sources, and winning
 spellings under supplied input; `ResolveRun` also applies step selection for
 input-dependent preflight. Neither runs actions. CLI equivalents:
 

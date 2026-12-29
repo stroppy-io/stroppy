@@ -654,11 +654,12 @@ func (w *workload) insertSingleSourceEngine(
 			return total, err
 		}
 
-		if err := b.Exec(ctx, "INSERT INTO "+function.table+" "+pattern.ReplaceAllString(query, table), nil); err != nil {
-			return total, errors.Join(errMaintenanceCommitUnknown, err)
+		rows, err := w.insertStagedChunk(ctx, b, function.table, pattern.ReplaceAllString(query, table), loaded)
+		if err != nil {
+			return total, err
 		}
 
-		total += loaded
+		total += rows
 
 		if err := b.Exec(ctx, "DROP TABLE IF EXISTS "+table, nil); err != nil {
 			return total, err
@@ -672,6 +673,27 @@ func (w *workload) insertSingleSourceEngine(
 	}
 
 	return total, nil
+}
+
+func (w *workload) insertStagedChunk(
+	ctx context.Context, b *bench.Bench, target, query string, rows int64,
+) (int64, error) {
+	// Dimension joins can filter staged returns. Count the rows selected for
+	// a scored insert without adding scans to existing phase-only runs.
+	if w.loadReport != "" {
+		selected, err := b.QueryValue[int64](ctx, "SELECT COUNT(*) FROM ("+query+") affected", nil)
+		if err != nil {
+			return 0, err
+		}
+
+		rows = selected
+	}
+
+	if err := b.Exec(ctx, "INSERT INTO "+target+" "+query, nil); err != nil {
+		return 0, errors.Join(errMaintenanceCommitUnknown, err)
+	}
+
+	return rows, nil
 }
 
 // insertMaintenanceExternal stages the generated flat files as external text
@@ -702,7 +724,7 @@ func (w *workload) insertMaintenanceExternal(
 	}
 
 	pattern := map[string]*regexp.Regexp{}
-	properties := engineStagingProperties()
+	properties := w.engineStagingProperties()
 	tables := make([]string, 0, len(function.sources))
 	paths := make([]string, 0, len(function.sources))
 
@@ -788,10 +810,13 @@ func engineStagingText(ctx context.Context, input io.Reader, output io.Writer) (
 	return rows, errors.Join(scanner.Err(), writer.Flush())
 }
 
-func engineStagingProperties() map[string]string {
+func (w *workload) engineStagingProperties() map[string]string {
 	properties := map[string]string{}
+	if w.loadReport != "" {
+		properties = w.loader.properties()
+	}
 
-	if endpoint := os.Getenv("STROPPY_S3_ENDPOINT"); endpoint != "" {
+	if endpoint := os.Getenv("STROPPY_S3_ENDPOINT"); endpoint != "" && properties[iceio.S3EndpointURL] == "" {
 		properties[iceio.S3EndpointURL] = endpoint
 	}
 
