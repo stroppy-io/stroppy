@@ -196,9 +196,13 @@ By default Stroppy checks the table schemas, UUIDs, current snapshots and row
 counts against the load. `--skip-load-verification=true` explicitly trusts the
 report instead of checking snapshot freshness and row counts. Catalog URL,
 `--catalog-warehouse`, warehouse location, namespace, schema and scale must
-still match. Trino still needs REST access: the live table UUIDs must match
-the report and Trino must see those tables' current metadata files before it
-can write. Both paths require the fresh load timestamp and table identities.
+still match. For Trino, the identity checks need only read access to REST.
+The live table UUIDs must match the report, and Trino must see the same
+current metadata files as REST. These checks cannot distinguish two catalogs
+that register the same UUIDs and metadata files. In that case, confirm the
+Trino connection selects the intended catalog before running refreshes.
+
+Both paths require the fresh load timestamp and table identities.
 A load with `--reset=false` qualifies if all eight tables started without
 snapshots; append loads and older reports without these fields cannot
 establish the seed. `tpch.benchmark.load_verification`
