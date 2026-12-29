@@ -352,8 +352,9 @@ func TestIcebergCatalogMismatchBeforeReset(t *testing.T) {
 
 		return g.Run("full")
 	}}
-	_, err := testkit.Record(t.Context(), test, recorder, bench.RunOptions{})
+	run, err := testkit.Record(t.Context(), test, recorder, bench.RunOptions{})
 	require.ErrorContains(t, err, "Trino metadata differs")
+	requireBlockedCreateTables(t, run)
 }
 
 func TestFailedIcebergLoadDoesNotClaimVerification(t *testing.T) {
@@ -548,8 +549,9 @@ func TestImpalaRejectsHistoricalSnapshotBeforeReset(t *testing.T) {
 
 		return g.Run("full")
 	}}
-	_, err = testkit.Record(t.Context(), test, recorder, bench.RunOptions{})
+	run, err := testkit.Record(t.Context(), test, recorder, bench.RunOptions{})
 	require.ErrorContains(t, err, "Impala current snapshot")
+	requireBlockedCreateTables(t, run)
 }
 
 func TestImpalaMismatchBlocksCopy(t *testing.T) {
