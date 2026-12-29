@@ -6,10 +6,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	iceio "github.com/apache/iceberg-go/io"
 	"github.com/stretchr/testify/require"
@@ -46,6 +48,123 @@ func TestEngineStagingUsesAWSCredentialChain(t *testing.T) {
 	t.Setenv("AWS_DEFAULT_REGION", "region-fallback")
 	t.Setenv("STROPPY_S3_ENDPOINT", "http://localhost:19000")
 	require.Equal(t, map[string]string{iceio.S3EndpointURL: "http://localhost:19000"}, engineStagingProperties())
+}
+
+func TestYDBInterruptedResetInvalidatesContinuation(t *testing.T) {
+	source, err := files.ReadFile("schema.ydb.sql")
+	require.NoError(t, err)
+
+	work := &workload{
+		driver: bench.DriverYDB, schemaSQL: bench.ParseSQL(string(source)),
+		benchmark: &benchmarkState{FirstSet: 1},
+	}
+	drops := work.schemaSQL.Section("drop_schema")
+	recorder := &record.Recorder{}
+	recorder.Reply(drops[1], record.Response{Err: context.Canceled})
+
+	test := bench.Test{Name: "reset", Define: func(d *bench.Def) error {
+		d.Execution.Step("drop_schema", work.drop)
+
+		return d.Execution.Err()
+	}}
+	_, err = testkit.Record(t.Context(), test, recorder, bench.RunOptions{})
+	require.ErrorIs(t, err, context.Canceled)
+
+	var statements []string
+
+	for _, op := range recorder.Operations() {
+		if op.SQL != "" {
+			statements = append(statements, op.SQL)
+		}
+	}
+
+	require.Equal(t, []string{"DROP TABLE IF EXISTS stroppy_tpcds_refresh", drops[0], drops[1]}, statements)
+}
+
+func TestYDBLoadOnlyInvalidatesBeforeUpsert(t *testing.T) {
+	for _, schema := range []string{"", "custom.sql"} {
+		work := &workload{driver: bench.DriverYDB, scaleFactor: 0.01, schemaFile: schema}
+		recorder := &record.Recorder{}
+		recorder.Reply("DROP TABLE IF EXISTS stroppy_tpcds_refresh", record.Response{Err: context.Canceled})
+
+		test := bench.Test{Name: "load-only", Define: func(d *bench.Def) error {
+			d.Execution.Step("load_data", work.load)
+
+			return d.Execution.Err()
+		}}
+		_, err := testkit.Record(t.Context(), test, recorder, bench.RunOptions{})
+		require.ErrorIs(t, err, context.Canceled, schema)
+
+		for _, op := range recorder.Operations() {
+			require.Empty(t, op.Table)
+		}
+	}
+}
+
+func TestYDBStagingCountPreservesQueryFailure(t *testing.T) {
+	work := &workload{driver: bench.DriverYDB}
+	recorder := &record.Recorder{}
+	recorder.Reply("SELECT COUNT(*) FROM stage", record.Response{Err: io.ErrUnexpectedEOF})
+
+	test := bench.Test{Name: "count", Define: func(d *bench.Def) error {
+		d.Execution.Step("count", func(ctx context.Context, b *bench.Bench) error {
+			return work.waitEngineRows(ctx, b, "stage", 1)
+		})
+
+		return d.Execution.Err()
+	}}
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+
+	_, err := testkit.Record(ctx, test, recorder, bench.RunOptions{})
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+}
+
+func TestYDBStagingUsesNativeConversion(t *testing.T) {
+	recorder := &record.Recorder{}
+	test := bench.Test{Name: "stage", Define: func(d *bench.Def) error {
+		d.Drivers.Declare("default", bench.DriverConfig{DefaultInsertMethod: bench.InsertPlainQuery})
+		d.Execution.Step("stage", func(ctx context.Context, b *bench.Bench) error {
+			const ddl = "CREATE TABLE stage (\nrow_id Int64 NOT NULL,\nqty Int64,\nPRIMARY KEY (row_id)\n)"
+
+			_, err := loadYDBStaging(ctx, b, "stage", ddl, bufio.NewScanner(strings.NewReader("42|\n")))
+
+			return err
+		})
+
+		return d.Execution.Err()
+	}}
+	_, err := testkit.Record(t.Context(), test, recorder, bench.RunOptions{})
+	require.NoError(t, err)
+
+	for _, op := range recorder.Operations() {
+		if op.Table == "stage" {
+			require.Equal(t, "native", op.Method)
+
+			return
+		}
+	}
+
+	t.Fatal("missing staging insert")
+}
+
+func TestYDBContinuationNeedsMatchingCompletedLoad(t *testing.T) {
+	work := &workload{driver: bench.DriverYDB, scaleFactor: 1, benchmark: &benchmarkState{FirstSet: 1}}
+	recorder := &record.Recorder{}
+	test := bench.Test{Name: "resume", Define: func(d *bench.Def) error {
+		d.Execution.Step("prepare", work.initializeMaintenance)
+
+		return d.Execution.Err()
+	}}
+	_, err := testkit.Record(t.Context(), test, recorder, bench.RunOptions{})
+	require.ErrorIs(t, err, errMaintenanceState)
+
+	for _, op := range recorder.Operations() {
+		if op.SQL != "" {
+			require.Equal(t, engineMaintenanceReadState+" AND is_column=false", op.SQL)
+		}
+	}
 }
 
 func TestEngineMaintenanceKeepsExistingMarker(t *testing.T) {

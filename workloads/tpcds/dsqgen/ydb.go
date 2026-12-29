@@ -78,6 +78,14 @@ func ydbRewriteStatement(query, stmt string) string {
 	case "query49":
 		stmt = strings.ReplaceAll(stmt, "order by 1,4,5,2", "order by channel, return_rank, currency_rank, item")
 	case "query14":
+		// The row-table planner cannot combine the week subqueries with
+		// scalar subqueries in HAVING. Filter both totals after the inner join.
+		if strings.Contains(stmt, "where this_year.i_brand_id=") {
+			stmt = strings.ReplaceAll(stmt, "having sum(ss_quantity*ss_list_price) > (select average_sales from avg_sales)", "")
+			stmt = strings.Replace(stmt, "where this_year.i_brand_id=",
+				"where this_year.sales > (select average_sales from avg_sales) and "+
+					"last_year.sales > (select average_sales from avg_sales) and this_year.i_brand_id=", 1)
+		}
 		stmt = ydbQ14ICSRe.ReplaceAllString(stmt,
 			"${1} as brand_id${2} as class_id${3} as category_id")
 		stmt = ydbQ14IWSRe.ReplaceAllString(stmt,
