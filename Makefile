@@ -102,11 +102,11 @@ integration-load-recovery: # Verify durable recovery against PostgreSQL, MySQL, 
 
 integration-engines: # Run the borrowed-protocol engines CI provides (CockroachDB, YugabyteDB, TiDB)
 	@test -x $(STROPPY_OUT_FILE) || { echo "error: $(STROPPY_OUT_FILE) is missing; run 'make build' first"; exit 1; }
-	go test -tags='integration integration_optional' -count=1 -timeout=30m -run 'TestTpchLoadOn(CockroachDB|Yugabyte|TiDB)|TestRoutineBorrowedProtocolEngines|TestTPCDSGeneratedTiDBAllQueries|TestTPCDSAnswerValidation(TiDB|Yugabyte)' ./test/integration
+	go test -tags='integration integration_optional' -count=1 -timeout=30m -run 'TestTpchLoadOn(CockroachDB|Yugabyte|TiDB)|TestTpccCockroachRemoteOrder|TestRoutineBorrowedProtocolEngines|TestTPCDSGeneratedTiDBAllQueries|TestTPCDSAnswerValidation(TiDB|Yugabyte)' ./test/integration
 
 integration-optional: # Run optional tagged integration tests (Picodata, YDB, CockroachDB, YugabyteDB, TiDB)
 	@test -x $(STROPPY_OUT_FILE) || { echo "error: $(STROPPY_OUT_FILE) is missing; run 'make build' first"; exit 1; }
-	go test -tags='integration integration_optional' -count=1 -timeout=30m -run 'TestTpchLoadOn(Picodata|YDB|CockroachDB|Yugabyte|TiDB)|TestTpchPicodata(MotionLimit|SQLOverride)|TestTpccPicodataAtomicOrderAllocation|TestRoutineBorrowedProtocolEngines|TestTPCDSGeneratedTiDBAllQueries|TestTPCDSAnswerValidation(TiDB|Yugabyte|YDB)|TestTPCDSYDBQualificationRows|TestTPCDSYDBGeneratedStreams|TestYDBConservativeDefaults' ./test/integration
+	go test -tags='integration integration_optional' -count=1 -timeout=30m -run 'TestTpchLoadOn(Picodata|YDB|CockroachDB|Yugabyte|TiDB)|TestTpchPicodata(MotionLimit|SQLOverride)|TestTpccPicodataAtomicOrderAllocation|TestTpccCockroachRemoteOrder|TestRoutineBorrowedProtocolEngines|TestTPCDSGeneratedTiDBAllQueries|TestTPCDSAnswerValidation(TiDB|Yugabyte|YDB)|TestTPCDSYDBQualificationRows|TestTPCDSYDBGeneratedStreams|TestYDBConservativeDefaults' ./test/integration
 
 integration-sf1: # Run the explicit heavy TPC-H SF=1 answer validation
 	@test -x $(STROPPY_OUT_FILE) || { echo "error: $(STROPPY_OUT_FILE) is missing; run 'make build' first"; exit 1; }
