@@ -42,11 +42,17 @@ func initialLoadSeconds(steps []report.Step) float64 {
 }
 
 func (w *workload) configureLoadReport(d *bench.Def, benchmark bool, set int64) error {
-	w.loadReport, _ = d.Param.String("load-report", "", "Verify a fresh tpcds/s3 JSON report and count its load time.")
+	var info bench.ParamInfo
+
+	w.loadReport, info = d.Param.String("load-report", "", "Verify a fresh tpcds/s3 JSON report and count its load time.")
 	w.loader.catalogParameters(d, w.driver)
 
-	if w.loadReport == "" {
+	if !info.Explicit() {
 		return nil
+	}
+
+	if strings.TrimSpace(w.loadReport) == "" {
+		return fmt.Errorf("%w: path cannot be empty", errLoadReport)
 	}
 
 	if !benchmark || !queryOnlyDriver(w.driver) {
@@ -100,6 +106,15 @@ func (w *workload) readLoadReport(ctx context.Context, b *bench.Bench) (err erro
 
 	if err := w.loader.reopenTables(ctx); err != nil {
 		return err
+	}
+
+	// Recreating a column with the same name and type changes its field ID
+	// without changing the table UUID, data snapshot or row count.
+	for _, entry := range w.loader.tables {
+		snapshot := entry.Tbl.CurrentSnapshot()
+		if snapshot.SchemaID == nil || *snapshot.SchemaID != entry.Tbl.Schema().ID {
+			return fmt.Errorf("%w: schema changed since loading %s", errLoadReport, entry.Schema.Name)
+		}
 	}
 
 	if w.driver == bench.DriverTrino {

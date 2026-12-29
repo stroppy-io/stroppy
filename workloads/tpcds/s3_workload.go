@@ -95,26 +95,25 @@ type s3TableStat struct {
 func init() { bench.Register(S3) }
 
 func (w *s3Workload) catalogParameters(d *bench.Def, driver bench.DriverTypeName) {
-	w.catalogURI, _ = d.Param.String("catalog-uri", "http://localhost:8181", "Iceberg REST catalog URL.")
+	w.catalogURI, _ = d.Param.String("catalog-uri", "http://localhost:8181",
+		"Iceberg REST catalog URL.", bench.Secret())
 	w.catalogWarehouse, _ = d.Param.String("catalog-warehouse", "",
-		"Iceberg REST catalog warehouse identifier; empty uses the warehouse location.")
+		"Iceberg REST catalog warehouse identifier; empty uses the warehouse location.", bench.Secret())
 	w.catalogCredential, _ = d.Param.String("catalog-credential", "",
 		"Iceberg REST OAuth2 credential as client_id:client_secret.", bench.Secret())
 	w.catalogScope, _ = d.Param.String("catalog-scope", "",
 		"Iceberg REST OAuth2 scope; empty uses the iceberg-go default.")
 	w.catalogOAuth2ServerURI, _ = d.Param.String("catalog-oauth2-server-uri", "",
-		"Iceberg REST OAuth2 token endpoint override.")
+		"Iceberg REST OAuth2 token endpoint override.", bench.Secret())
 
-	var warehouseInfo bench.ParamInfo
-
-	w.warehouse, warehouseInfo = d.Param.String("warehouse", "s3://warehouse",
-		"S3 warehouse location; Impala defaults to s3a://warehouse.")
-	if driver == bench.DriverImpala && !warehouseInfo.Explicit() {
-		w.warehouse = "s3a://warehouse"
+	warehouse := "s3://warehouse"
+	if driver == bench.DriverImpala {
+		warehouse = "s3a://warehouse"
 	}
 
+	w.warehouse, _ = d.Param.String("warehouse", warehouse, "S3 warehouse location; Impala defaults to s3a://warehouse.")
 	w.namespace, _ = d.Param.String("namespace", "tpcds", "Iceberg namespace of the TPC-DS tables.")
-	w.endpoint, _ = d.Param.String("s3-endpoint", "", "S3 endpoint override; empty uses AWS S3.")
+	w.endpoint, _ = d.Param.String("s3-endpoint", "", "S3 endpoint override; empty uses AWS S3.", bench.Secret())
 	w.region, _ = d.Param.String("s3-region", "", "S3 region; empty uses the AWS default region.")
 }
 

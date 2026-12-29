@@ -71,6 +71,7 @@ var (
 	errInvalidReportFormat   = errors.New("report format must be json")
 	errReportDisabledOutput  = errors.New("--no-report cannot be combined with report output options")
 	errReportOutputCollision = errors.New("JSON and HTML report paths must differ")
+	errLoadReportCollision   = errors.New("report output must not overwrite --load-report")
 )
 
 var Cmd = NewCommand(bench.RegisteredCatalog(), "")
@@ -897,25 +898,25 @@ func runGoWorkload(
 		return err
 	}
 
+	runOptions := bench.RunOptions{
+		Drivers: drivers,
+		Params:  paramInputs,
+		Steps:   steps,
+		NoSteps: noSteps,
+		Logger:  bench.LoggerFromBackend(logger.Global()),
+		Metrics: metrics,
+		Report:  options,
+		Capture: captureOptions,
+	}
+	if err := output.checkLoadReport(catalog, name, &runOptions); err != nil {
+		return invalidConfig(err)
+	}
+
 	if err := profilecmd.Activate(cmd); err != nil {
 		return err
 	}
 
-	runReport, runErr := bench.RunCatalog(
-		cmd.Context(),
-		catalog,
-		name,
-		bench.RunOptions{
-			Drivers: drivers,
-			Params:  paramInputs,
-			Steps:   steps,
-			NoSteps: noSteps,
-			Logger:  bench.LoggerFromBackend(logger.Global()),
-			Metrics: metrics,
-			Report:  options,
-			Capture: captureOptions,
-		},
-	)
+	runReport, runErr := bench.RunCatalog(cmd.Context(), catalog, name, runOptions)
 
 	var outputErr error
 
@@ -1325,6 +1326,37 @@ type reportOutput struct {
 	captureDirectory string
 	captureInterval  time.Duration
 	captureMaxBytes  int64
+}
+
+// A failed run can still publish both reports. Compare the effective input
+// before any work rather than waiting until after a benchmark mutates data.
+func (o *reportOutput) checkLoadReport(catalog *bench.Catalog, name string, options *bench.RunOptions) error {
+	if name != "tpcds" || (o.file == "" && o.html == "") {
+		return nil
+	}
+
+	description, err := catalog.ResolveRun(name, *options)
+	if err != nil {
+		return err
+	}
+
+	input, _ := description.Values["load-report"].Value.(string)
+	for _, path := range []string{o.file, o.html} {
+		if input == "" || path == "" {
+			continue
+		}
+
+		same, err := report.SameOutput(input, path)
+		if err != nil {
+			return err
+		}
+
+		if same {
+			return errLoadReportCollision
+		}
+	}
+
+	return nil
 }
 
 func (o *reportOutput) requested() bool { return o.format != "" || o.file != "" || o.html != "" }

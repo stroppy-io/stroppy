@@ -135,6 +135,39 @@ func TestVerifiedIcebergScore(t *testing.T) {
 	}
 }
 
+func TestLoadReportParameterSafety(t *testing.T) {
+	catalog, err := bench.NewCatalog(Test)
+	require.NoError(t, err)
+
+	drivers := map[string]bench.DriverConfig{"": {Kind: bench.DriverImpala}}
+	for _, inputs := range []bench.ParamInputs{
+		{CLI: map[string]string{"benchmark": "true", "load-report": ""}},
+		{
+			CLI:            map[string]string{"benchmark": "true"},
+			WorkloadConfig: map[string]json.RawMessage{"loadReport": json.RawMessage(`""`)},
+		},
+	} {
+		_, err := catalog.Resolve(Test.Name, inputs, drivers)
+		require.ErrorIs(t, err, errLoadReport)
+	}
+
+	desc, err := catalog.Resolve(Test.Name, bench.ParamInputs{CLI: map[string]string{
+		"benchmark": "true", "load-report": "load.json",
+	}}, drivers)
+	require.NoError(t, err)
+	require.Equal(t, "s3a://warehouse", desc.Values["warehouse"].Value)
+
+	for _, name := range []string{"CATALOG_URI", "CATALOG_WAREHOUSE", "CATALOG_OAUTH2_SERVER_URI", "S3_ENDPOINT"} {
+		t.Setenv(name, "https://example:sentinel@localhost/path?token=sentinel")
+	}
+
+	run, err := testkit.Run(t.Context(), Test, bench.RunOptions{Steps: []string{"create_schema"}})
+	require.NoError(t, err)
+	data, err := json.Marshal(run)
+	require.NoError(t, err)
+	require.NotContains(t, string(data), "sentinel")
+}
+
 func TestLoadReportRequiresWholeFreshBenchmark(t *testing.T) {
 	catalog, err := bench.NewCatalog(Test)
 	require.NoError(t, err)
