@@ -10,6 +10,8 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 
 ## [Unreleased]
 
+## [6.9.0] - 2026-12-29
+
 ### Added
 
 - TPC-DS on Trino and Impala now reports QphDS for complete benchmarks when `--load-report` verifies a fresh `tpcds/s3` load. ([#343](https://github.com/stroppy-io/stroppy/pull/343))
