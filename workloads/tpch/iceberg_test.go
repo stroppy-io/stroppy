@@ -581,10 +581,15 @@ func TestImpalaMismatchBlocksReset(t *testing.T) {
 	require.NoError(t, err)
 
 	recorder := &record.Recorder{}
+	recorder.Reply("DESCRIBE FORMATTED test_copy.source_region", record.Response{Rows: [][]any{
+		{"Location:", "s3a://other/tpch/region"},
+	}})
+
 	test := bench.Test{Name: "impala-reset", Define: func(d *bench.Def) error {
 		w := &workload{driverType: bench.DriverImpala, schema: bench.ParseSQL(string(raw))}
 		w.iceberg.loader = s3Workload{reset: true, namespace: "tpch", catalogURI: uri, warehouse: "s3a://warehouse"}
 		w.iceberg.impalaCatalog = "different_rest"
+		w.iceberg.database, w.iceberg.created = "test_copy", true
 		g := d.Execution.Graph("impala")
 		g.Mode("full", "full", w.iceberg.setup(d, g, w)...)
 
