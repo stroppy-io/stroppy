@@ -189,8 +189,15 @@ func refreshTime(value int64) string {
 func generateRefreshChannel(out *refreshWriter, scaling *Scaling, channel string, dates [6]int64, bases map[TableID]int64) {
 	random := refreshRandom{}
 	lines, itemColumn, permutationColumn, table := 12, 679, 689, TStoreSales
+	var callCenters int64
 	if channel == "catalog" {
 		lines, itemColumn, permutationColumn, table = 9, 524, 538, TCatalogSales
+		// LF_CS joins only current revisions. A fractional load can stop
+		// before the last business key's current revision.
+		callCenters = scaling.IDCount(TCallCenter)
+		if ComputeScdKey(TCallCenter, scaling.RowCount(TCallCenter)).EndDate != -1 {
+			callCenters--
+		}
 	}
 	if channel == "web" {
 		itemColumn, permutationColumn, table = 748, 760, TWebSales
@@ -228,6 +235,8 @@ func generateRefreshChannel(out *refreshWriter, scaling *Scaling, channel string
 				name, commentColumn := "s_catalog_order", 525
 				if channel == "web" {
 					site, name, commentColumn = join(746, TWebSite, 1), "s_web_order", 747
+				} else {
+					site = firstRefreshSK(GenerateUniformRandomKey(1, callCenters, random.at(523)))
 				}
 				out.row(name, order, MakeBusinessKey(bill), MakeBusinessKey(ship), refreshDate(date), timeValue, MakeBusinessKey(mode), MakeBusinessKey(site), GenerateRandomText(60, 100, random.at(commentColumn)))
 			}

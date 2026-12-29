@@ -250,8 +250,10 @@ and failure status, plus per-phase/per-stream query measurements.
 The generator follows kit 4.0.0 source-schema values, with specification-correct
 reason cardinalities. It corrects the kit's reused order IDs: refresh ticket/order
 ranges start after initial data and all earlier refresh sets, preserving
-sales/returns relationships and avoiding duplicate warehouse keys. Oracle tests
-normalize only these corrected IDs before comparing every remaining byte.
+sales/returns relationships and avoiding duplicate warehouse keys. Catalog
+refresh orders draw a call-center ID with a current loaded revision instead of
+the kit's zero key. Oracle tests normalize these corrected IDs before comparing
+every remaining byte.
 
 Full returns can leave a query 75 previous-year group with zero net quantity;
 this alone does not indicate mismatched refresh keys. PostgreSQL (including the
