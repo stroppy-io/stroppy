@@ -12,6 +12,7 @@ import (
 	"github.com/stroppy-io/stroppy/v6/pkg/bench/mpp"
 	"github.com/stroppy-io/stroppy/v6/pkg/bench/testkit"
 	"github.com/stroppy-io/stroppy/v6/pkg/record"
+	"github.com/stroppy-io/stroppy/v6/workloads/tpch/dbgen"
 )
 
 // TestGreenplumSchemaPlacesEveryTable pins the property that makes the MPP schema
@@ -93,6 +94,9 @@ func TestGreenplumRefreshTablesAreHeap(t *testing.T) {
 }
 
 func TestGreenplumRefreshDeletesOneSparseSet(t *testing.T) {
+	// An existing-data run skips the load that normally warms DBGEN's text pool before worker startup.
+	dbgen.EnsureInit(0.1)
+
 	const (
 		orders = "orders WHERE o_orderkey BETWEEN :first AND :last AND (o_orderkey & 24) = 0"
 		lines  = "lineitem WHERE l_orderkey BETWEEN :first AND :last AND (l_orderkey & 24) = 0"
