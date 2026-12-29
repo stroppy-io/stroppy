@@ -234,6 +234,11 @@ func cloneParamInputs(in ParamInputs) ParamInputs {
 	return out
 }
 
+// Discovering reports whether the catalog is collecting defaults for help or
+// schema inspection. Conditional flags can be advertised here without accepting
+// their inputs when the feature is inactive.
+func (p ParamDeclarations) Discovering() bool { return p.def.defaultsOnly }
+
 func (p ParamDeclarations) String(name, fallback, description string, opts ...ParamOption) (string, ParamInfo) {
 	return p.Declare(name, fallback, description, opts...)
 }

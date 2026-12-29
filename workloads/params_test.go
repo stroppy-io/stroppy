@@ -70,7 +70,7 @@ func TestBuiltInWorkloadParameterSchemas(t *testing.T) {
 			param("sql-file", bench.ParamTypeString, "", "SQL_FILE", "sqlFile"),
 			boundedIntParam("streams", 1, "STREAMS", "streams", 1),
 			param("validate-force", bench.ParamTypeBool, false, "VALIDATE_FORCE", "validateForce"),
-			param("warehouse", bench.ParamTypeString, "<redacted>", "WAREHOUSE", "warehouse"),
+			param("warehouse", bench.ParamTypeString, "s3://warehouse", "WAREHOUSE", "warehouse"),
 			param("ydb-store-mode", bench.ParamTypeString, "column", "YDB_STORE_MODE", "ydbStoreMode"),
 		}},
 		{"tpch/tx", []bench.ParamSchema{

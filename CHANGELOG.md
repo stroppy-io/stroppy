@@ -13,6 +13,7 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 ### Added
 
 - TPC-DS on Trino and Impala now reports QphDS for complete benchmarks when `--load-report` verifies a fresh `tpcds/s3` load.
+- Workload authors can use `d.Param.Discovering()` to show conditional flags in help without accepting them when the feature is off.
 - TPC-H on Trino and Impala now runs non-atomic refreshes and reports QphH for complete `full` runs. Load Iceberg tables in the same command or verify a separate `tpch/s3` load with `--load-report`. ([#338](https://github.com/stroppy-io/stroppy/pull/338))
 - `tpcds -d ydb --benchmark=true` now runs both maintenance tests on column and row tables and reports QphDS after a complete fresh run. Refreshes are non-atomic. ([#337](https://github.com/stroppy-io/stroppy/pull/337))
 

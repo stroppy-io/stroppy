@@ -176,18 +176,23 @@ func TestLoadReportParameterSafety(t *testing.T) {
 func TestCatalogSelectorsRequireLoadReport(t *testing.T) {
 	catalog, err := bench.NewCatalog(Test)
 	require.NoError(t, err)
+	t.Setenv("NAMESPACE", "other")
 
 	for _, driver := range []bench.DriverTypeName{bench.DriverTrino, bench.DriverImpala} {
-		for _, inputs := range []bench.ParamInputs{
-			{CLI: map[string]string{"benchmark": "true", "namespace": "other"}},
-			{
-				CLI:            map[string]string{"benchmark": "true"},
-				WorkloadConfig: map[string]json.RawMessage{"catalogUri": json.RawMessage(`"https://other.example"`)},
-			},
-		} {
-			_, err := catalog.Resolve(Test.Name, inputs, map[string]bench.DriverConfig{"": {Kind: driver}})
-			require.ErrorContains(t, err, "requires --load-report")
-		}
+		drivers := map[string]bench.DriverConfig{"": {Kind: driver}}
+		inputs := bench.ParamInputs{CLI: map[string]string{"benchmark": "true"}}
+		desc, err := catalog.Resolve(Test.Name, inputs, drivers)
+		require.NoError(t, err)
+		require.NotContains(t, desc.Values, "namespace")
+
+		inputs.WorkloadConfig = map[string]json.RawMessage{"namespace": json.RawMessage(`"other"`)}
+		_, err = catalog.Resolve(Test.Name, inputs, drivers)
+		require.ErrorContains(t, err, "namespace")
+
+		inputs.WorkloadConfig = nil
+		inputs.CLI["namespace"] = "other"
+		_, err = catalog.Resolve(Test.Name, inputs, drivers)
+		require.ErrorContains(t, err, "namespace")
 	}
 }
 

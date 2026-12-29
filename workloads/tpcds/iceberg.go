@@ -46,8 +46,8 @@ func (w *workload) configureLoadReport(d *bench.Def, benchmark bool, set int64) 
 	var info bench.ParamInfo
 
 	w.loadReport, info = d.Param.String("load-report", "", "Verify a fresh tpcds/s3 JSON report and count its load time.")
-	if err := w.loader.catalogParameters(d, w.driver, info.Explicit()); err != nil {
-		return err
+	if info.Explicit() || d.Param.Discovering() {
+		w.loader.catalogParameters(d, w.driver)
 	}
 
 	if !info.Explicit() {

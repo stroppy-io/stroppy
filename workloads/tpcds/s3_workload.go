@@ -94,34 +94,16 @@ type s3TableStat struct {
 
 func init() { bench.Register(S3) }
 
-func (w *s3Workload) catalogParameters(d *bench.Def, driver bench.DriverTypeName, enabled bool) error {
-	var err error
-
-	// A namespace flag must never appear to redirect unqualified maintenance SQL.
-	// Ambient settings may belong to a separate loader invocation.
-	param := func(name, fallback, description string, opts ...bench.ParamOption) string {
-		value, info := d.Param.String(name, fallback, description, opts...)
-		if !enabled && (info.Source == bench.ParamSourceCLI || info.Source == bench.ParamSourceConfig) {
-			err = fmt.Errorf("%w: --%s requires --load-report", errLoadReport, name)
-		}
-
-		return value
-	}
-
-	var mask []bench.ParamOption
-	if !enabled {
-		mask = []bench.ParamOption{bench.Secret()}
-	}
-
-	w.catalogURI = param("catalog-uri", "http://localhost:8181",
+func (w *s3Workload) catalogParameters(d *bench.Def, driver bench.DriverTypeName) {
+	w.catalogURI, _ = d.Param.String("catalog-uri", "http://localhost:8181",
 		"Iceberg REST catalog URL.", bench.Secret())
-	w.catalogWarehouse = param("catalog-warehouse", "",
+	w.catalogWarehouse, _ = d.Param.String("catalog-warehouse", "",
 		"Iceberg REST catalog warehouse identifier; empty uses the warehouse location.", bench.Secret())
-	w.catalogCredential = param("catalog-credential", "",
+	w.catalogCredential, _ = d.Param.String("catalog-credential", "",
 		"Iceberg REST OAuth2 credential as client_id:client_secret.", bench.Secret())
-	w.catalogScope = param("catalog-scope", "",
+	w.catalogScope, _ = d.Param.String("catalog-scope", "",
 		"Iceberg REST OAuth2 scope; empty uses the iceberg-go default.")
-	w.catalogOAuth2ServerURI = param("catalog-oauth2-server-uri", "",
+	w.catalogOAuth2ServerURI, _ = d.Param.String("catalog-oauth2-server-uri", "",
 		"Iceberg REST OAuth2 token endpoint override.", bench.Secret())
 
 	warehouse := "s3://warehouse"
@@ -129,19 +111,15 @@ func (w *s3Workload) catalogParameters(d *bench.Def, driver bench.DriverTypeName
 		warehouse = "s3a://warehouse"
 	}
 
-	w.warehouse = param("warehouse", warehouse, "S3 warehouse location; Impala defaults to s3a://warehouse.", mask...)
-	w.namespace = param("namespace", "tpcds", "Iceberg namespace of the TPC-DS tables.")
-	w.endpoint = param("s3-endpoint", "", "S3 endpoint override; empty uses AWS S3.", bench.Secret())
-	w.region = param("s3-region", "", "S3 region; empty uses the AWS default region.")
-
-	return err
+	w.warehouse, _ = d.Param.String("warehouse", warehouse, "S3 warehouse location; Impala defaults to s3a://warehouse.")
+	w.namespace, _ = d.Param.String("namespace", "tpcds", "Iceberg namespace of the TPC-DS tables.")
+	w.endpoint, _ = d.Param.String("s3-endpoint", "", "S3 endpoint override; empty uses AWS S3.", bench.Secret())
+	w.region, _ = d.Param.String("s3-region", "", "S3 region; empty uses the AWS default region.")
 }
 
 func defineS3(d *bench.Def) error {
 	w := &s3Workload{}
-	if err := w.catalogParameters(d, bench.DriverS3, true); err != nil {
-		return err
-	}
+	w.catalogParameters(d, bench.DriverS3)
 
 	w.scaleFactor, _ = d.Param.Float64("scale-factor", 1, "TPC-DS scale factor.")
 	w.workers, _ = d.Param.Int("load-workers", 4, "Parallel Parquet writers per table.", bench.Min(1))
