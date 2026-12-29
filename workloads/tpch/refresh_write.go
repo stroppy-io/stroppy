@@ -233,6 +233,65 @@ func insertRefreshRows(ctx context.Context, exec refreshExecutor, table string, 
 	return exec.Exec(ctx, "INSERT INTO "+table+" ("+strings.Join(columns, ",")+") VALUES "+strings.Join(groups, ","), args)
 }
 
+// GP has no order-key indexes. Scan each table once to validate the whole set
+// and once to delete it. DBGEN reserves bits 3 and 4 for the sparse sequence:
+// sets 1..999 delete sequence zero, not the RF1 keys interleaved in this range.
+func deleteGreenplumRefresh(
+	ctx context.Context, session *bench.Session, generator *tpchgen.RefreshGenerator, attempt *refreshAttempt,
+) error {
+	const (
+		orders = "orders WHERE o_orderkey BETWEEN :first AND :last AND (o_orderkey & 24) = 0"
+		lines  = "lineitem WHERE l_orderkey BETWEEN :first AND :last AND (l_orderkey & 24) = 0"
+	)
+
+	type counts struct{ Total, Matched int64 }
+
+	count := generator.Count()
+	args := map[string]any{"first": generator.DeleteKey(0), "last": generator.DeleteKey(count - 1)}
+
+	var lineCount int64
+
+	opts := bench.BeginOpts{Isolation: bench.IsoSerializable, Name: "tpch_rf2"}
+
+	err := session.BeginTx(ctx, opts, func(tx *bench.Tx) error {
+		old, err := tx.QueryValue[counts](ctx,
+			"SELECT COUNT(*) AS total, COUNT(DISTINCT o_orderkey) AS matched FROM "+orders, args)
+		if err != nil {
+			return err
+		}
+
+		if old.Total != count || old.Matched != count {
+			return fmt.Errorf("%w: expected %d old orders, got %d with %d distinct keys",
+				errRefreshData, count, old.Total, old.Matched)
+		}
+
+		items, err := tx.QueryValue[counts](ctx,
+			"SELECT COUNT(*) AS total, COUNT(DISTINCT l_orderkey) AS matched FROM "+lines, args)
+		if err != nil {
+			return err
+		}
+
+		if items.Matched != count {
+			return fmt.Errorf("%w: missing old lineitems", errRefreshData)
+		}
+
+		lineCount = items.Total
+
+		if err := tx.Exec(ctx, "DELETE FROM "+lines, args); err != nil {
+			return err
+		}
+
+		return tx.Exec(ctx, "DELETE FROM "+orders, args)
+	})
+	if err != nil {
+		return fmt.Errorf("RF2 set %d: %w", attempt.Set, err)
+	}
+
+	attempt.Orders, attempt.Lineitems = count, lineCount
+
+	return nil
+}
+
 func deleteRefresh(
 	ctx context.Context, session *bench.Session, generator *tpchgen.RefreshGenerator,
 	attempt *refreshAttempt, driverType bench.DriverTypeName,

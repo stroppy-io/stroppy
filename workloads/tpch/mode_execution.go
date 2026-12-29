@@ -151,7 +151,7 @@ func (w *workload) modeRefreshInitializer(
 
 		dbgen.EnsureInit(w.scaleFactor)
 		local := &workload{
-			scaleFactor: w.scaleFactor, driverType: w.driverType,
+			scaleFactor: w.scaleFactor, driverType: w.driverType, isGP: w.isGP,
 			refresh: &refreshState{}, refreshMetrics: w.refreshMetrics,
 		}
 

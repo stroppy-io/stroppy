@@ -32,6 +32,7 @@ type workload struct {
 	sql               *bench.SQL
 	schema            *bench.SQL // sql, except on the MPP dialect where the schema has its own file
 	driverType        bench.DriverTypeName
+	isGP              bool
 	isPicodata        bool
 	needsEndDates     bool
 	scaleFactor       float64
@@ -271,6 +272,8 @@ func (w *workload) loadSQL(d *bench.Def, gp bool) error {
 	}
 
 	w.schema = w.sql
+
+	w.isGP = gp
 	if gp {
 		w.schema, err = d.Queries.Load(files, "schema.gp.sql")
 	}
