@@ -211,6 +211,20 @@ func TestIcebergCustomerKeyBound(t *testing.T) {
 	}
 }
 
+func requireBlockedCreateTables(t *testing.T, run *report.Run) {
+	t.Helper()
+
+	for _, step := range run.Steps {
+		if step.Name == "create_tables" {
+			require.Equal(t, "blocked", step.Status)
+
+			return
+		}
+	}
+
+	t.Fatal("missing create_tables step")
+}
+
 func TestIcebergSchemaMismatchStopsBeforeReset(t *testing.T) {
 	recorder := &record.Recorder{}
 	recorder.Reply("SELECT current_schema", record.Response{Rows: [][]any{{"other"}}})
@@ -226,11 +240,7 @@ func TestIcebergSchemaMismatchStopsBeforeReset(t *testing.T) {
 	run, err := testkit.Record(t.Context(), test, recorder, bench.RunOptions{})
 	require.ErrorContains(t, err, "Trino schema must match namespace")
 
-	for _, step := range run.Steps {
-		if step.Name == "create_tables" {
-			require.Equal(t, "blocked", step.Status)
-		}
-	}
+	requireBlockedCreateTables(t, run)
 }
 
 func TestImpalaCleanupFailureNamesDatabase(t *testing.T) {
@@ -598,9 +608,5 @@ func TestImpalaMismatchBlocksReset(t *testing.T) {
 	run, err := testkit.Record(t.Context(), test, recorder, bench.RunOptions{})
 	require.ErrorContains(t, err, "Impala location")
 
-	for _, step := range run.Steps {
-		if step.Name == "create_tables" {
-			require.Equal(t, "blocked", step.Status)
-		}
-	}
+	requireBlockedCreateTables(t, run)
 }
