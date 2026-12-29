@@ -12,6 +12,9 @@ import (
 )
 
 func TestLoadReportOutputCollision(t *testing.T) {
+	t.Setenv("LOAD_REPORT", "")
+	require.NoError(t, os.Unsetenv("LOAD_REPORT"))
+
 	catalog, err := bench.NewCatalog(bench.Test{Name: "tpcds", Define: func(d *bench.Def) error {
 		d.Param.String("load-report", "", "")
 

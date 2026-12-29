@@ -259,9 +259,14 @@ func (w *workload) executeGraph(
 		}
 	}()
 
+	if w.loadReport != "" {
+		step("read_load_report", w.readLoadReport)
+	}
+
 	var maintenance bench.NodeRef
 	if benchmarkErr == nil {
-		maintenance = g.Node("generate_maintenance", dialectChoice.Step(benchmarkWork.generateMaintenance))
+		maintenance = g.Node("generate_maintenance", dialectChoice.Step(benchmarkWork.generateMaintenance)).
+			AfterSuccess(previous...)
 		if benchmark {
 			previous = []bench.NodeRef{maintenance}
 		}
@@ -275,7 +280,6 @@ func (w *workload) executeGraph(
 	}
 
 	if w.loadReport != "" {
-		step("read_load_report", w.readLoadReport)
 		step(w.icebergSetup(), w.prepareIceberg)
 	} else {
 		step("create_schema", w.create)

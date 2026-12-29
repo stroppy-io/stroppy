@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/stroppy-io/stroppy/v6/pkg/bench"
+	"github.com/stroppy-io/stroppy/v6/pkg/bench/mpp"
 	"github.com/stroppy-io/stroppy/v6/pkg/bench/testkit"
 	"github.com/stroppy-io/stroppy/v6/pkg/record"
 	"github.com/stroppy-io/stroppy/v6/pkg/report"
@@ -139,6 +140,8 @@ func TestVerifiedIcebergScore(t *testing.T) {
 }
 
 func TestLoadReportParameterSafety(t *testing.T) {
+	unsetProcessEnv(t, "LOAD_REPORT", "WAREHOUSE")
+
 	catalog, err := bench.NewCatalog(Test)
 	require.NoError(t, err)
 
@@ -174,6 +177,8 @@ func TestLoadReportParameterSafety(t *testing.T) {
 }
 
 func TestCatalogSelectorsRequireLoadReport(t *testing.T) {
+	unsetProcessEnv(t, "LOAD_REPORT")
+
 	catalog, err := bench.NewCatalog(Test)
 	require.NoError(t, err)
 	t.Setenv("NAMESPACE", "other")
@@ -196,6 +201,33 @@ func TestCatalogSelectorsRequireLoadReport(t *testing.T) {
 	}
 }
 
+func TestRejectedLoadReportBlocksGeneration(t *testing.T) {
+	unsetProcessEnv(t, "WAREHOUSE")
+
+	for _, driver := range []bench.DriverTypeName{bench.DriverTrino, bench.DriverImpala} {
+		recorder := &record.Recorder{}
+		path := filepath.Join(t.TempDir(), "missing.json")
+		test := bench.Test{Name: "missing-load", Define: func(d *bench.Def) error {
+			w := &workload{driver: driver, scaleFactor: 0.01, loadReport: path, streams: 4, genStream: -1, throughput: true}
+			settings := bench.RunParameters(&d.Param, bench.RunDefaults{})
+
+			return w.executeGraph(d, &mpp.Selection{}, settings, true, 1, true)
+		}}
+		run, err := testkit.Record(t.Context(), test, recorder, bench.RunOptions{})
+		require.ErrorIs(t, err, os.ErrNotExist)
+
+		statuses := map[string]string{}
+		for _, step := range run.Steps {
+			statuses[step.Name] = step.Status
+		}
+
+		require.Equal(t, "failed", statuses["read_load_report"])
+		require.Equal(t, "blocked", statuses["generate_maintenance"])
+		require.Equal(t, "blocked", statuses["prepare_maintenance"])
+		require.Empty(t, recorder.Operations())
+	}
+}
+
 func TestLoadReportFileLimits(t *testing.T) {
 	_, err := readLoadFile(t.Context(), os.DevNull)
 	require.ErrorIs(t, err, errLoadReport)
@@ -214,6 +246,8 @@ func TestLoadReportFileLimits(t *testing.T) {
 }
 
 func TestLoadReportRequiresWholeFreshBenchmark(t *testing.T) {
+	unsetProcessEnv(t, "WAREHOUSE")
+
 	catalog, err := bench.NewCatalog(Test)
 	require.NoError(t, err)
 
