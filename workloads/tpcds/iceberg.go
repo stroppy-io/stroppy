@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"strings"
@@ -45,7 +46,9 @@ func (w *workload) configureLoadReport(d *bench.Def, benchmark bool, set int64) 
 	var info bench.ParamInfo
 
 	w.loadReport, info = d.Param.String("load-report", "", "Verify a fresh tpcds/s3 JSON report and count its load time.")
-	w.loader.catalogParameters(d, w.driver)
+	if err := w.loader.catalogParameters(d, w.driver, info.Explicit()); err != nil {
+		return err
+	}
 
 	if !info.Explicit() {
 		return nil
@@ -87,8 +90,44 @@ func (w *workload) icebergSetup() string {
 	return "analyze"
 }
 
+// A load report is metadata, not a stream. Use the same 32 MiB inspection
+// budget as report history, including when a file grows after the stat.
+const maxLoadReportBytes = 32 << 20
+
+func readLoadFile(ctx context.Context, path string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+
+	if !info.Mode().IsRegular() || info.Size() > maxLoadReportBytes {
+		return nil, fmt.Errorf("%w: expected a regular file up to 32 MiB", errLoadReport)
+	}
+
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+
+	data, err := io.ReadAll(io.LimitReader(file, maxLoadReportBytes+1))
+	if err != nil {
+		return nil, err
+	}
+
+	if len(data) > maxLoadReportBytes {
+		return nil, fmt.Errorf("%w: report exceeds 32 MiB", errLoadReport)
+	}
+
+	return data, ctx.Err()
+}
+
 func (w *workload) readLoadReport(ctx context.Context, b *bench.Bench) (err error) {
-	data, err := os.ReadFile(w.loadReport)
+	data, err := readLoadFile(ctx, w.loadReport)
 	if err != nil {
 		return err
 	}

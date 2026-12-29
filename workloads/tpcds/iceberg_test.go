@@ -1,8 +1,11 @@
 package tpcds
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -157,6 +160,8 @@ func TestLoadReportParameterSafety(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "s3a://warehouse", desc.Values["warehouse"].Value)
 
+	t.Setenv("WAREHOUSE", "s3://example:sentinel@host/bucket")
+
 	for _, name := range []string{"CATALOG_URI", "CATALOG_WAREHOUSE", "CATALOG_OAUTH2_SERVER_URI", "S3_ENDPOINT"} {
 		t.Setenv(name, "https://example:sentinel@localhost/path?token=sentinel")
 	}
@@ -166,6 +171,41 @@ func TestLoadReportParameterSafety(t *testing.T) {
 	data, err := json.Marshal(run)
 	require.NoError(t, err)
 	require.NotContains(t, string(data), "sentinel")
+}
+
+func TestCatalogSelectorsRequireLoadReport(t *testing.T) {
+	catalog, err := bench.NewCatalog(Test)
+	require.NoError(t, err)
+
+	for _, driver := range []bench.DriverTypeName{bench.DriverTrino, bench.DriverImpala} {
+		for _, inputs := range []bench.ParamInputs{
+			{CLI: map[string]string{"benchmark": "true", "namespace": "other"}},
+			{
+				CLI:            map[string]string{"benchmark": "true"},
+				WorkloadConfig: map[string]json.RawMessage{"catalogUri": json.RawMessage(`"https://other.example"`)},
+			},
+		} {
+			_, err := catalog.Resolve(Test.Name, inputs, map[string]bench.DriverConfig{"": {Kind: driver}})
+			require.ErrorContains(t, err, "requires --load-report")
+		}
+	}
+}
+
+func TestLoadReportFileLimits(t *testing.T) {
+	_, err := readLoadFile(t.Context(), os.DevNull)
+	require.ErrorIs(t, err, errLoadReport)
+
+	path := filepath.Join(t.TempDir(), "oversized.json")
+	require.NoError(t, os.WriteFile(path, nil, 0o600))
+	require.NoError(t, os.Truncate(path, maxLoadReportBytes+1))
+	_, err = readLoadFile(t.Context(), path)
+	require.ErrorIs(t, err, errLoadReport)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, err = readLoadFile(ctx, path)
+	require.ErrorIs(t, err, context.Canceled)
 }
 
 func TestLoadReportRequiresWholeFreshBenchmark(t *testing.T) {
