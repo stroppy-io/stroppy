@@ -313,8 +313,14 @@ func checkTrinoMetadata(ctx context.Context, b *bench.Bench, name, expected stri
 
 func (i *icebergBenchmark) checkTrino(ctx context.Context, b *bench.Bench) error {
 	if i.skipVerification {
-		if err := i.bindTrinoTarget(ctx, b); err != nil {
+		if err := i.bindTrustedTables(ctx, b); err != nil {
 			return err
+		}
+
+		for _, stat := range i.loader.report.Tables {
+			if err := checkTrinoMetadata(ctx, b, stat.Name, stat.metadataLocation); err != nil {
+				return err
+			}
 		}
 
 		// Even a trusted load must not replay a partially committed RF1. Its
@@ -351,27 +357,34 @@ func (i *icebergBenchmark) checkTrino(ctx context.Context, b *bench.Bench) error
 	return nil
 }
 
-// Trust waives snapshot freshness, not the identity of the tables RF1 will mutate.
-func (i *icebergBenchmark) bindTrinoTarget(ctx context.Context, b *bench.Bench) (err error) {
+// Trust waives snapshot freshness, not table identity. Resolve the current
+// metadata for the engine without requiring the original snapshot or scanning rows.
+func (i *icebergBenchmark) bindTrustedTables(ctx context.Context, b *bench.Bench) (err error) {
 	if err := i.loader.connect(ctx); err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, i.loader.closeCatalog(ctx, b)) }()
 
 	cfg := i.loader.config()
-	for _, stat := range i.loader.report.Tables {
+	for index := range i.loader.report.Tables {
+		stat := &i.loader.report.Tables[index]
+
 		tbl, err := cfg.ReuseTable(ctx, i.loader.catalog, stat.Name)
 		if err != nil {
 			return err
 		}
 
-		if icebergs3.IdentityOf(tbl).UUID != stat.UUID {
+		identity := icebergs3.IdentityOf(tbl)
+		if identity.UUID != stat.UUID {
 			return inputModeError("Iceberg table UUID differs from load-report for " + stat.Name)
 		}
 
-		if err := checkTrinoMetadata(ctx, b, stat.Name, tbl.MetadataLocation()); err != nil {
-			return err
+		if identity.SnapshotID == 0 {
+			return inputModeError("missing current Iceberg snapshot for " + stat.Name)
 		}
+
+		stat.metadataLocation = tbl.MetadataLocation()
+		stat.liveSnapshot = identity.SnapshotID
 	}
 
 	return nil
@@ -395,6 +408,12 @@ func impalaWriteSession(ctx context.Context, b *bench.Bench) (*bench.Session, er
 // A fresh database keeps query and refresh sessions on the same managed copies
 // without dropping existing registrations or writing through the REST sources.
 func (i *icebergBenchmark) provision(ctx context.Context, b *bench.Bench, schema *bench.SQL) error {
+	if i.skipVerification {
+		if err := i.bindTrustedTables(ctx, b); err != nil {
+			return err
+		}
+	}
+
 	session, err := i.managedSession(ctx, b)
 	if err != nil {
 		return err
@@ -406,12 +425,18 @@ func (i *icebergBenchmark) provision(ctx context.Context, b *bench.Bench, schema
 			return err
 		}
 
-		target := i.database + "." + stat.Name
-
-		from := source
-		if !i.skipVerification {
-			from += fmt.Sprintf(" FOR SYSTEM_VERSION AS OF %d", stat.SnapshotID)
+		snapshot := stat.SnapshotID
+		if i.skipVerification {
+			snapshot = stat.liveSnapshot
 		}
+
+		location := i.loader.config().TableLocation(stat.Name)
+		if err := verifyImpalaSource(ctx, session, source, location, snapshot); err != nil {
+			return err
+		}
+
+		target := i.database + "." + stat.Name
+		from := fmt.Sprintf("%s FOR SYSTEM_VERSION AS OF %d", source, snapshot)
 
 		create := "CREATE TABLE " + target + " STORED AS ICEBERG TBLPROPERTIES ('format-version'='2') " +
 			"AS SELECT * FROM " + from
@@ -419,15 +444,17 @@ func (i *icebergBenchmark) provision(ctx context.Context, b *bench.Bench, schema
 			return fmt.Errorf("copy %s: %w", stat.Name, err)
 		}
 
-		if !i.skipVerification {
-			rows, err := session.QueryValue[int64](ctx, "SELECT COUNT(*) FROM "+target, nil)
-			if err != nil {
-				return err
-			}
+		if i.skipVerification {
+			continue
+		}
 
-			if rows != stat.Rows {
-				return inputModeError("Impala row count differs from load for " + stat.Name)
-			}
+		rows, err := session.QueryValue[int64](ctx, "SELECT COUNT(*) FROM "+target, nil)
+		if err != nil {
+			return err
+		}
+
+		if rows != stat.Rows {
+			return inputModeError("Impala row count differs from load for " + stat.Name)
 		}
 	}
 
@@ -481,6 +508,17 @@ func (i *icebergBenchmark) checkImpalaSource(
 		return err
 	}
 
+	if err := verifyImpalaSource(ctx, session, source, tbl.Location(), snapshot.SnapshotID); err != nil {
+		return err
+	}
+
+	// Do not retain the old registration across replacement of the REST table.
+	return session.Exec(ctx, "DROP TABLE "+source, nil)
+}
+
+func verifyImpalaSource(
+	ctx context.Context, session *bench.Session, source, expectedLocation string, snapshotID int64,
+) error {
 	rows, err := session.RawRows(ctx, "DESCRIBE FORMATTED "+source, nil)
 	if err != nil {
 		return err
@@ -496,8 +534,8 @@ func (i *icebergBenchmark) checkImpalaSource(
 		}
 	}
 
-	if location == "" || strings.TrimRight(location, "/") != strings.TrimRight(tbl.Location(), "/") {
-		return inputModeError("Impala location differs from REST for " + name + "; refusing reset")
+	if location == "" || strings.TrimRight(location, "/") != strings.TrimRight(expectedLocation, "/") {
+		return inputModeError("Impala location differs from REST for " + source)
 	}
 
 	// Time travel alone would also accept a fork that retained the old snapshot.
@@ -507,12 +545,11 @@ func (i *icebergBenchmark) checkImpalaSource(
 	}
 
 	if len(history) == 0 || len(history[len(history)-1]) < 2 ||
-		fmt.Sprint(history[len(history)-1][1]) != strconv.FormatInt(snapshot.SnapshotID, 10) {
-		return inputModeError("Impala current snapshot differs from REST for " + name + "; refusing reset")
+		fmt.Sprint(history[len(history)-1][1]) != strconv.FormatInt(snapshotID, 10) {
+		return inputModeError("Impala current snapshot differs from REST for " + source)
 	}
 
-	// Do not retain the old registration across replacement of the REST table.
-	return session.Exec(ctx, "DROP TABLE "+source, nil)
+	return nil
 }
 
 // Keep the unique name even if the server commits CREATE but the reply is lost.

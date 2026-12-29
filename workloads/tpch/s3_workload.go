@@ -94,6 +94,7 @@ type s3TableStat struct {
 	UUID             string `json:"uuid"`
 	SnapshotID       int64  `json:"snapshot_id"`
 	metadataLocation string
+	liveSnapshot     int64
 }
 
 func init() { bench.Register(S3) }

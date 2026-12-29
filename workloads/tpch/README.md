@@ -196,9 +196,10 @@ By default Stroppy checks the table schemas, UUIDs, current snapshots and row
 counts against the load. `--skip-load-verification=true` explicitly trusts the
 report instead of checking snapshot freshness and row counts. Catalog URL,
 `--catalog-warehouse`, warehouse location, namespace, schema and scale must
-still match. For Trino, the identity checks need only read access to REST.
-The live table UUIDs must match the report, and Trino must see the same
-current metadata files as REST. These checks cannot distinguish two catalogs
+still match. Identity checks need only read access to REST. The live table
+UUIDs must match the report. Impala must resolve the REST locations and
+current snapshots before copying them. Trino must see the same current
+metadata files as REST. These checks cannot distinguish two catalogs
 that register the same UUIDs and metadata files. In that case, confirm the
 Trino connection selects the intended catalog before running refreshes.
 

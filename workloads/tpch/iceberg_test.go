@@ -542,6 +542,39 @@ func TestImpalaRejectsHistoricalSnapshotBeforeReset(t *testing.T) {
 	require.ErrorContains(t, err, "Impala current snapshot")
 }
 
+func TestImpalaMismatchBlocksCopy(t *testing.T) {
+	uri := bindingCatalog(t, "s3a://warehouse")
+	raw, err := files.ReadFile("schema.impala.sql")
+	require.NoError(t, err)
+
+	for _, skip := range []bool{false, true} {
+		recorder := &record.Recorder{}
+		recorder.Reply("DESCRIBE FORMATTED test_copy.source_region", record.Response{Rows: [][]any{
+			{"Location:", "s3a://other/tpch/region"},
+		}})
+
+		test := bench.Test{Name: "impala-copy", Define: func(d *bench.Def) error {
+			i := icebergBenchmark{database: "test_copy", created: true, skipVerification: skip, impalaCatalog: "other"}
+			i.loader = s3Workload{namespace: "tpch", catalogURI: uri, warehouse: "s3a://warehouse"}
+			i.loader.report.Tables = []s3TableStat{
+				{Name: "region", UUID: "dc3c93ef-b8ff-4806-a579-45b60930a584", SnapshotID: 41},
+			}
+
+			d.Execution.Step("provision", func(ctx context.Context, b *bench.Bench) error {
+				return i.provision(ctx, b, bench.ParseSQL(string(raw)))
+			})
+
+			return d.Execution.Err()
+		}}
+		_, err = testkit.Record(t.Context(), test, recorder, bench.RunOptions{})
+		require.ErrorContains(t, err, "Impala location")
+
+		for _, op := range recorder.Operations() {
+			require.NotContains(t, op.SQL, "CREATE TABLE test_copy.region")
+		}
+	}
+}
+
 func TestImpalaMismatchBlocksReset(t *testing.T) {
 	uri := bindingCatalog(t, "s3a://warehouse")
 	raw, err := files.ReadFile("schema.impala.sql")
