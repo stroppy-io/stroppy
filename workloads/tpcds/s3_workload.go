@@ -20,6 +20,7 @@ import (
 	"github.com/stroppy-io/stroppy/v6/pkg/driver/s3"
 	"github.com/stroppy-io/stroppy/v6/pkg/gen"
 	"github.com/stroppy-io/stroppy/v6/pkg/icebergs3"
+	"github.com/stroppy-io/stroppy/v6/pkg/report"
 	"github.com/stroppy-io/stroppy/v6/workloads/tpcds/tpcdsgen"
 )
 
@@ -56,6 +57,7 @@ type s3Workload struct {
 	loadRetries  int
 	reset        bool
 	provisioned  bool
+	fresh        bool
 	identities   map[string]icebergs3.TableIdentity
 
 	catalog *rest.Catalog
@@ -63,21 +65,21 @@ type s3Workload struct {
 	report  s3LoadReport
 }
 
-// s3LoadReport is the dataset identity consumed by query benchmarks and
-// comparison tooling. It describes what was written, not how fast.
 type s3LoadReport struct {
-	CatalogURI      string        `json:"catalog_uri"`
-	Warehouse       string        `json:"warehouse"`
-	Namespace       string        `json:"namespace"`
-	ScaleFactor     float64       `json:"scale_factor"`
-	Workers         int           `json:"load_workers"`
-	Tables          []s3TableStat `json:"tables"`
-	TotalRows       int64         `json:"total_rows"`
-	TotalFiles      int           `json:"total_files"`
-	TotalBytes      int64         `json:"total_bytes"`
-	GenerateSeconds float64       `json:"generate_seconds"`
-	WriteSeconds    float64       `json:"write_seconds"`
-	SchemaSHA256    string        `json:"schema_sha256"`
+	CatalogURI       string        `json:"catalog_uri"`
+	CatalogWarehouse string        `json:"catalog_warehouse"`
+	LoadSeconds      float64       `json:"load_seconds,omitempty"`
+	Warehouse        string        `json:"warehouse"`
+	Namespace        string        `json:"namespace"`
+	ScaleFactor      float64       `json:"scale_factor"`
+	Workers          int           `json:"load_workers"`
+	Tables           []s3TableStat `json:"tables"`
+	TotalRows        int64         `json:"total_rows"`
+	TotalFiles       int           `json:"total_files"`
+	TotalBytes       int64         `json:"total_bytes"`
+	GenerateSeconds  float64       `json:"generate_seconds"`
+	WriteSeconds     float64       `json:"write_seconds"`
+	SchemaSHA256     string        `json:"schema_sha256"`
 }
 
 type s3TableStat struct {
@@ -86,14 +88,13 @@ type s3TableStat struct {
 	Rows       int64  `json:"rows"`
 	Files      int    `json:"files"`
 	Bytes      int64  `json:"bytes"`
+	UUID       string `json:"uuid"`
 	SnapshotID int64  `json:"snapshot_id"`
 }
 
 func init() { bench.Register(S3) }
 
-func defineS3(d *bench.Def) error {
-	w := &s3Workload{}
-
+func (w *s3Workload) catalogParameters(d *bench.Def, driver bench.DriverTypeName) {
 	w.catalogURI, _ = d.Param.String("catalog-uri", "http://localhost:8181", "Iceberg REST catalog URL.")
 	w.catalogWarehouse, _ = d.Param.String("catalog-warehouse", "",
 		"Iceberg REST catalog warehouse identifier; empty uses the warehouse location.")
@@ -103,10 +104,23 @@ func defineS3(d *bench.Def) error {
 		"Iceberg REST OAuth2 scope; empty uses the iceberg-go default.")
 	w.catalogOAuth2ServerURI, _ = d.Param.String("catalog-oauth2-server-uri", "",
 		"Iceberg REST OAuth2 token endpoint override.")
-	w.warehouse, _ = d.Param.String("warehouse", "s3://warehouse", "S3 warehouse location; the bucket must exist.")
-	w.namespace, _ = d.Param.String("namespace", "tpcds", "Iceberg namespace to create and load tables into.")
+
+	var warehouseInfo bench.ParamInfo
+
+	w.warehouse, warehouseInfo = d.Param.String("warehouse", "s3://warehouse",
+		"S3 warehouse location; Impala defaults to s3a://warehouse.")
+	if driver == bench.DriverImpala && !warehouseInfo.Explicit() {
+		w.warehouse = "s3a://warehouse"
+	}
+
+	w.namespace, _ = d.Param.String("namespace", "tpcds", "Iceberg namespace of the TPC-DS tables.")
 	w.endpoint, _ = d.Param.String("s3-endpoint", "", "S3 endpoint override; empty uses AWS S3.")
 	w.region, _ = d.Param.String("s3-region", "", "S3 region; empty uses the AWS default region.")
+}
+
+func defineS3(d *bench.Def) error {
+	w := &s3Workload{}
+	w.catalogParameters(d, bench.DriverS3)
 	w.scaleFactor, _ = d.Param.Float64("scale-factor", 1, "TPC-DS scale factor.")
 	w.workers, _ = d.Param.Int("load-workers", 4, "Parallel Parquet writers per table.", bench.Min(1))
 	w.fileRows, _ = d.Param.Int("file-rows", 65536,
@@ -147,7 +161,8 @@ func defineS3(d *bench.Def) error {
 
 	w.report = s3LoadReport{
 		CatalogURI: icebergs3.RedactURL(w.catalogURI), Warehouse: icebergs3.RedactURL(w.warehouse),
-		Namespace: w.namespace, ScaleFactor: w.scaleFactor, Workers: w.workers,
+		CatalogWarehouse: icebergs3.RedactURL(w.catalogWarehouseName()),
+		Namespace:        w.namespace, ScaleFactor: w.scaleFactor, Workers: w.workers,
 	}
 
 	d.Report.Contribute("tpcds.s3_load", 1, w.loadContribution)
@@ -196,8 +211,12 @@ func (w *s3Workload) connect(ctx context.Context) error {
 	return nil
 }
 
-func (w *s3Workload) loadContribution(_ bench.ReportContext) (bench.ReportContribution, error) {
+func (w *s3Workload) loadContribution(snapshot bench.ReportContext) (bench.ReportContribution, error) {
 	value := w.report
+	if w.fresh && snapshot.Status == report.StatusCompleted && len(value.Tables) == len(tpcdsTables) {
+		value.LoadSeconds = initialLoadSeconds(snapshot.Steps)
+	}
+
 	value.Tables = append([]s3TableStat(nil), w.report.Tables...)
 	value.TotalRows, value.TotalFiles, value.TotalBytes = 0, 0, 0
 
@@ -382,7 +401,14 @@ func (w *s3Workload) load(ctx context.Context, b *bench.Bench) (err error) {
 		return err
 	}
 
+	// A non-purging load can still be fresh, but appending to any table
+	// disqualifies the whole dataset from initial-load timing.
+	w.fresh = true
 	for i := range w.tables {
+		if w.tables[i].Tbl.CurrentSnapshot() != nil {
+			w.fresh = false
+		}
+
 		if err := w.loadTable(ctx, b, &w.tables[i]); err != nil {
 			return err
 		}
@@ -415,7 +441,7 @@ func (w *s3Workload) loadTable(ctx context.Context, b *bench.Bench, entry *icebe
 	w.report.Tables = append(w.report.Tables, s3TableStat{
 		Name: entry.Schema.Name, Location: location,
 		Rows: result.Rows, Files: len(result.Paths),
-		Bytes: result.Bytes, SnapshotID: entry.Tbl.CurrentSnapshot().SnapshotID,
+		Bytes: result.Bytes, UUID: icebergs3.IdentityOf(entry.Tbl).UUID, SnapshotID: entry.Tbl.CurrentSnapshot().SnapshotID,
 	})
 	w.report.GenerateSeconds += result.GenerateSeconds
 	w.report.WriteSeconds += result.WriteSeconds
@@ -448,6 +474,10 @@ func (w *s3Workload) verify(ctx context.Context, b *bench.Bench) (err error) {
 		rows, err := cfg.VerifyTable(ctx, entry)
 		if err != nil {
 			return err
+		}
+
+		if w.fresh && rows != w.report.Tables[i].Rows {
+			return fmt.Errorf("%w: %s row count differs from load", errS3Configuration, entry.Schema.Name)
 		}
 
 		b.Log.Info("TPC-DS table verified", "table", w.namespace+"."+entry.Schema.Name, "rows", rows)

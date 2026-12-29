@@ -463,10 +463,50 @@ SeaweedFS rejects the trailer-framed metadata uploads otherwise.
 `--benchmark=true` runs the v4.0 sequence over tables preloaded by `tpcds/s3`:
 power, throughput 1, maintenance 1, throughput 2, maintenance 2. Query engines
 have no transactions, so each engine statement commits on its own and the
-maintenance marker is refreshed after each set. The initial `tpcds/s3` load is
-outside this invocation, so `sequence_valid` remains false and QphDS@SF is withheld.
-Compare per-phase timings at the same scale, stream count, cache state, and resource
-budget. For query-only comparisons with MPP, use `--query-benchmark` on both sides.
+maintenance marker is refreshed after each set. Without `--load-report` the initial
+load is unmeasured, so `sequence_valid` remains false and QphDS@SF is withheld.
+For query-only comparisons with MPP, use `--query-benchmark` on both sides.
+
+### Score a fresh load
+
+Save the JSON report from a complete `tpcds/s3` load. Use a new namespace:
+`--reset=false` avoids purging tables but **appends** if they already exist.
+
+```bash
+./build/stroppy run tpcds/s3 --namespace ds_fresh --scale-factor 1 \
+  --s3-endpoint http://localhost:19000 --reset=false --report-file load.json
+./build/stroppy run tpcds -d trino \
+  -D url='http://trino@localhost:8080?catalog=iceberg&schema=ds_fresh' \
+  --namespace ds_fresh --s3-endpoint http://localhost:19000 --scale-factor 1 \
+  --benchmark=true --streams 4 --refresh-set 1 --load-report load.json
+```
+
+Use the same catalog, warehouse, namespace and scale for both commands. Pass
+non-default catalog and storage settings again; the report supplies no credentials
+or connection settings. Stroppy checks the schema, all 24 table UUIDs and current
+snapshots against REST, and the engine's view of the data. Use the original,
+unmodified report. Older reports without fresh-load timing, appends, changed
+snapshots, partial schedules and later refresh sets are rejected. Keep other
+writers off the tables throughout the benchmark.
+
+`T_Load` includes `tpcds/s3` wall time for `create_tables` and `load_data`
+(`load_seconds`, carried into the benchmark as `s3_load_seconds`), plus
+`prepare_maintenance` and either Trino `analyze` or Impala `provision_iceberg`.
+It excludes the separate verification steps and idle time between commands.
+Do not run `ANALYZE` separately: Stroppy runs it on all Trino tables before power.
+Trino maintenance changes the source, so the same report cannot be replayed.
+
+For Impala, load a separate fresh namespace with `--warehouse s3a://warehouse`.
+Use `-d impala` and select a dedicated **empty** database in the URL, for example
+`-D url='impala://localhost:21050/ds_run_1?auth=NOSASL'`. Create it first at a
+new storage location. The `tpcds_rest` alias must point at the loader's catalog.
+Stroppy refuses `default` or a nonempty database, registers the source tables,
+and copies the verified snapshots into managed Iceberg v2 tables. The registrations
+and copies remain in that database, including any partial setup after a failure.
+Use a new empty database for another scored run. For maintenance continuation,
+omit `--load-report` and use the existing copies and `next_set` as described below.
+
+### Phase timings without a load report
 
 Trino runs maintenance directly on the Iceberg v2 tables in the REST catalog.
 Staging tables get unique names inside the `tpcds` namespace and are dropped

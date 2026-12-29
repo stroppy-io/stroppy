@@ -62,6 +62,7 @@ type benchmarkState struct {
 	NonAtomicRefresh bool                 `json:"non_atomic_refresh,omitempty"`
 	SequenceValid    bool                 `json:"sequence_valid"`
 	Score            *float64             `json:"qphds_at_sf,omitempty"`
+	S3LoadSeconds    float64              `json:"s3_load_seconds,omitempty"`
 	TLD              float64              `json:"t_ld"`
 	TPT              float64              `json:"t_pt"`
 	TTT              float64              `json:"t_tt"`
@@ -398,21 +399,21 @@ func benchmarkQueryOrder(queries []namedQuery, stream int) ([]namedQuery, error)
 	return out, nil
 }
 
-func benchmarkLoadSeconds(
-	snapshot bench.ReportContext, queryOnly bool,
-) (float64, bool) {
+func (w *workload) benchmarkLoadSeconds(snapshot bench.ReportContext) (float64, bool) {
 	wanted := map[string]bool{
 		"create_schema": false, "load_data": false, "create_indexes": false,
 		"analyze": false, "prepare_maintenance": false,
 	}
 
-	if queryOnly {
-		// Preloaded object-store data has no measured generation/upload/catalog
-		// load window in this invocation, so setup cannot substitute for T_Load.
-		return 0, false
-	}
-
 	var seconds float64
+	if queryOnlyDriver(w.driver) {
+		seconds = w.benchmark.S3LoadSeconds
+		if seconds <= 0 {
+			return 0, false
+		}
+
+		wanted = map[string]bool{w.icebergSetup(): false, "prepare_maintenance": false}
+	}
 
 	for _, step := range snapshot.Steps {
 		if _, ok := wanted[step.Name]; ok {
@@ -433,7 +434,7 @@ func benchmarkLoadSeconds(
 func (w *workload) benchmarkContribution(snapshot bench.ReportContext) (bench.ReportContribution, error) {
 	value := *w.benchmark
 	value.TLD, value.TPT, value.TTT, value.TDM = 0, 0, 0, 0
-	loadSeconds, loaded := benchmarkLoadSeconds(snapshot, queryOnlyDriver(w.driver))
+	loadSeconds, loaded := w.benchmarkLoadSeconds(snapshot)
 	value.SequenceValid = loaded && snapshot.Status == report.StatusCompleted && len(value.Phases) == 5 &&
 		len(value.Attempts) == 11*w.streams && value.FirstSet == 1
 	value.TLD = .01 * float64(w.streams) * loadSeconds / 3600
@@ -471,7 +472,7 @@ func (w *workload) benchmarkContribution(snapshot bench.ReportContext) (bench.Re
 		value.Reason = "Incomplete, failed or partial sequence; QphDS@SF is withheld."
 	}
 
-	if queryOnlyDriver(w.driver) {
+	if queryOnlyDriver(w.driver) && value.S3LoadSeconds == 0 {
 		value.Reason += " Preloaded object-store data has no measured initial load."
 	}
 

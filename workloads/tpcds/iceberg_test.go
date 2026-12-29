@@ -1,0 +1,205 @@
+package tpcds
+
+import (
+	"encoding/json"
+	"errors"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/stroppy-io/stroppy/v6/pkg/bench"
+	"github.com/stroppy-io/stroppy/v6/pkg/bench/testkit"
+	"github.com/stroppy-io/stroppy/v6/pkg/record"
+	"github.com/stroppy-io/stroppy/v6/pkg/report"
+)
+
+func TestBenchmarkLoadReport(t *testing.T) {
+	w := &workload{scaleFactor: 1, loader: s3Workload{
+		catalogURI: "http://localhost:8181", warehouse: "s3://warehouse", namespace: "tpcds", fresh: true,
+	}}
+	l := &w.loader
+	_, err := l.loadSchema()
+	require.NoError(t, err)
+
+	l.report.CatalogURI, l.report.Warehouse = l.catalogURI, l.warehouse
+	l.report.CatalogWarehouse, l.report.Namespace = l.catalogWarehouseName(), l.namespace
+	l.report.ScaleFactor = 1
+	l.report.GenerateSeconds, l.report.WriteSeconds = 700, 900
+
+	for _, name := range tpcdsTables {
+		l.report.Tables = append(l.report.Tables, s3TableStat{
+			Name: name, UUID: name, SnapshotID: 2, Rows: 42, Location: l.dataLocation(name),
+		})
+	}
+
+	run := report.Run{Kind: report.Kind, Workload: S3.Name, Driver: string(bench.DriverS3), Status: report.StatusCompleted}
+	for _, step := range []string{"create_tables", "load_data", "verify", "close_catalog"} {
+		run.Steps = append(run.Steps, report.Step{
+			Name: step, Status: string(bench.Completed), Executions: 1, DurationSeconds: 30,
+		})
+	}
+
+	contribute := func() s3LoadReport {
+		c, err := l.loadContribution(bench.ReportContext{Status: run.Status, Steps: run.Steps})
+		require.NoError(t, err)
+
+		return c.Data.(s3LoadReport)
+	}
+	load := contribute()
+	require.InDelta(t, 60., load.LoadSeconds, 1e-10)
+
+	l.fresh = false
+
+	require.Zero(t, contribute().LoadSeconds)
+
+	l.fresh = true
+
+	setReport := func(value *s3LoadReport) {
+		data, err := json.Marshal(value)
+		require.NoError(t, err)
+
+		run.WorkloadReports = []report.WorkloadReport{{
+			Kind: "tpcds.s3_load", Schema: 1, Status: report.WorkloadReportOK, Data: data,
+		}}
+	}
+	setReport(&load)
+	require.NoError(t, w.acceptLoadReport(&run))
+	require.Len(t, l.identities, 24)
+
+	for i := range 3 {
+		run.Steps[i].Status = string(bench.Skipped)
+
+		require.Zero(t, contribute().LoadSeconds)
+		require.ErrorIs(t, w.acceptLoadReport(&run), errLoadReport)
+		run.Steps[i].Status = string(bench.Completed)
+	}
+
+	run.Status = report.StatusCompletedWithErrors
+	require.ErrorIs(t, w.acceptLoadReport(&run), errLoadReport)
+	run.Status = report.StatusCompleted
+
+	for name, mutate := range map[string]func(*s3LoadReport){
+		"append or old report": func(v *s3LoadReport) { v.LoadSeconds = 0 },
+		"inconsistent time":    func(v *s3LoadReport) { v.LoadSeconds++ },
+		"wrong scale":          func(v *s3LoadReport) { v.ScaleFactor++ },
+		"wrong namespace":      func(v *s3LoadReport) { v.Namespace += "2" },
+		"different catalog":    func(v *s3LoadReport) { v.CatalogURI += "/other" },
+		"different selector":   func(v *s3LoadReport) { v.CatalogWarehouse = "other" },
+		"different schema":     func(v *s3LoadReport) { v.SchemaSHA256 = "other" },
+		"missing table":        func(v *s3LoadReport) { v.Tables = v.Tables[:23] },
+		"duplicate table":      func(v *s3LoadReport) { v.Tables[1] = v.Tables[0] },
+		"missing UUID":         func(v *s3LoadReport) { v.Tables[0].UUID = "" },
+		"missing snapshot":     func(v *s3LoadReport) { v.Tables[0].SnapshotID = 0 },
+		"wrong location":       func(v *s3LoadReport) { v.Tables[0].Location += "/other" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			bad := load
+			bad.Tables = append([]s3TableStat(nil), load.Tables...)
+			mutate(&bad)
+			setReport(&bad)
+			require.ErrorIs(t, w.acceptLoadReport(&run), errLoadReport)
+		})
+	}
+}
+
+func TestVerifiedIcebergScore(t *testing.T) {
+	for _, driver := range []bench.DriverTypeName{bench.DriverTrino, bench.DriverImpala} {
+		setup := "analyze"
+		if driver == bench.DriverImpala {
+			setup = "provision_iceberg"
+		}
+
+		w, snapshot := benchmarkReportFixture()
+		w.driver = driver
+		w.benchmark.S3LoadSeconds = 2700
+
+		snapshot.Steps = nil
+		for _, name := range []string{"read_load_report", setup, "prepare_maintenance"} {
+			snapshot.Steps = append(snapshot.Steps, report.Step{Name: name, Status: "completed", DurationSeconds: 900})
+		}
+
+		c, err := w.benchmarkContribution(snapshot)
+		require.NoError(t, err)
+
+		value := c.Data.(benchmarkState)
+		require.True(t, value.SequenceValid)
+		require.InDelta(t, .05, value.TLD, 1e-10)
+		require.NotNil(t, value.Score)
+		require.InDelta(t, 418., *value.Score, 1e-10)
+		require.NotContains(t, value.Reason, "no measured")
+
+		snapshot.Steps[1].Status = "skipped"
+		c, err = w.benchmarkContribution(snapshot)
+		require.NoError(t, err)
+		require.Nil(t, c.Data.(benchmarkState).Score)
+	}
+}
+
+func TestLoadReportRequiresWholeFreshBenchmark(t *testing.T) {
+	catalog, err := bench.NewCatalog(Test)
+	require.NoError(t, err)
+
+	for _, driver := range []bench.DriverTypeName{bench.DriverTrino, bench.DriverImpala} {
+		setup := "analyze"
+		if driver == bench.DriverImpala {
+			setup = "provision_iceberg"
+		}
+
+		params := map[string]string{"load-report": "load.json", "benchmark": "true"}
+		options := bench.RunOptions{
+			Drivers: map[string]bench.DriverConfig{"": {Kind: driver}}, Params: bench.ParamInputs{CLI: params},
+		}
+		_, err := catalog.ResolveRun(Test.Name, options)
+		require.NoError(t, err)
+
+		for _, step := range []string{"read_load_report", setup, "prepare_maintenance", "throughput_1", "maintenance_2"} {
+			options.NoSteps = []string{step}
+			_, err = catalog.ResolveRun(Test.Name, options)
+			require.ErrorContains(t, err, step)
+		}
+
+		options.NoSteps = nil
+		params["refresh-set"] = "2"
+		_, err = catalog.ResolveRun(Test.Name, options)
+		require.ErrorIs(t, err, errBenchmarkFresh)
+
+		params["benchmark"] = "false"
+		_, err = catalog.ResolveRun(Test.Name, options)
+		require.ErrorIs(t, err, errLoadReport)
+	}
+}
+
+func TestIcebergSetupFailureWithholdsLoad(t *testing.T) {
+	for _, driver := range []bench.DriverTypeName{bench.DriverTrino, bench.DriverImpala} {
+		recorder := &record.Recorder{}
+		w := &workload{driver: driver, benchmark: &benchmarkState{}}
+		w.loader.report.LoadSeconds = 123
+
+		if driver == bench.DriverImpala {
+			recorder.Reply("SELECT current_database()", record.Response{Rows: [][]any{{"occupied"}}})
+			recorder.Reply("SHOW TABLES", record.Response{Rows: [][]any{{"unrelated"}}})
+		} else {
+			recorder.Reply("ANALYZE web_returns", record.Response{Err: errors.New("stats unavailable")})
+		}
+
+		test := bench.Test{Name: "measured", Define: func(d *bench.Def) error {
+			d.Execution.Step(w.icebergSetup(), w.prepareIceberg)
+
+			return d.Execution.Err()
+		}}
+
+		_, err := testkit.Record(t.Context(), test, recorder, bench.RunOptions{})
+		if driver == bench.DriverImpala {
+			require.ErrorContains(t, err, "empty dedicated Impala database")
+		} else {
+			require.ErrorContains(t, err, "stats unavailable")
+		}
+
+		require.Zero(t, w.benchmark.S3LoadSeconds)
+
+		for _, op := range recorder.Operations() {
+			require.NotContains(t, op.SQL, "DROP")
+			require.NotContains(t, op.SQL, "CREATE")
+		}
+	}
+}

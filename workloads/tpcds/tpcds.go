@@ -48,6 +48,8 @@ type workload struct {
 
 	scaleFactor   float64
 	loadWorkers   int
+	loadReport    string
+	loader        s3Workload
 	useUnlogged   bool
 	ydbStoreMode  string
 	schemaFile    string
@@ -163,6 +165,10 @@ func define(d *bench.Def) error {
 	db := d.Drivers.Declare("default", bench.DriverConfig{})
 	w.driver = db.Kind()
 
+	if err := w.configureLoadReport(d, benchmark, refreshSet); err != nil {
+		return err
+	}
+
 	if !tpcdsSupported(w.driver) {
 		if w.driver == bench.DriverS3 {
 			return errS3Driver
@@ -268,19 +274,24 @@ func (w *workload) executeGraph(
 		step("drop_schema", w.drop)
 	}
 
-	step("create_schema", w.create)
+	if w.loadReport != "" {
+		step("read_load_report", w.readLoadReport)
+		step(w.icebergSetup(), w.prepareIceberg)
+	} else {
+		step("create_schema", w.create)
 
-	if w.driver == bench.DriverImpala {
-		// External-table metadata is cached by file path; refresh it after a
-		// tpcds/s3 reload so queries do not open files the reset removed.
-		step("refresh_schema", w.refreshSchema)
-	}
+		if w.driver == bench.DriverImpala {
+			// External-table metadata is cached by file path; refresh it after a
+			// tpcds/s3 reload so queries do not open files the reset removed.
+			step("refresh_schema", w.refreshSchema)
+		}
 
-	if benchmark && w.driver == bench.DriverImpala {
-		// Impala's external tables are read-only: DELETE and UPDATE need
-		// managed Iceberg v2 tables. Provision them from the external copy
-		// before maintenance measures anything.
-		step("provision_iceberg", w.provisionIceberg)
+		if benchmark && w.driver == bench.DriverImpala {
+			// Impala's external tables are read-only: DELETE and UPDATE need
+			// managed Iceberg v2 tables. Provision them from the external copy
+			// before maintenance measures anything.
+			step("provision_iceberg", w.provisionIceberg)
+		}
 	}
 
 	if queryOnlyDriver(w.driver) {
@@ -490,11 +501,7 @@ func (w *workload) provisionIceberg(ctx context.Context, b *bench.Bench) error {
 			return fmt.Errorf("provision %s drop: %w", table, err)
 		}
 
-		targetColumns := strings.ReplaceAll(columns, "DECIMAL(7,2)", "DECIMAL(38,2)")
-
-		targetColumns = strings.ReplaceAll(targetColumns, "wr_order_number INT", "wr_order_number BIGINT")
-		if err := w.execEngineRetry(ctx, b, "CREATE TABLE "+target+" ("+targetColumns+") "+
-			"STORED AS ICEBERG TBLPROPERTIES('format-version'='2')"); err != nil {
+		if err := w.execEngineRetry(ctx, b, impalaTargetDDL(target, columns)); err != nil {
 			return fmt.Errorf("provision %s create: %w", table, err)
 		}
 
@@ -537,6 +544,13 @@ func (w *workload) waitEngineRowsPositive(ctx context.Context, b *bench.Bench, t
 		case <-time.After(250 * time.Millisecond):
 		}
 	}
+}
+
+func impalaTargetDDL(target, columns string) string {
+	columns = strings.ReplaceAll(columns, "DECIMAL(7,2)", "DECIMAL(38,2)")
+	columns = strings.ReplaceAll(columns, "wr_order_number INT", "wr_order_number BIGINT")
+
+	return "CREATE TABLE " + target + " (" + columns + ") STORED AS ICEBERG TBLPROPERTIES('format-version'='2')"
 }
 
 func schemaColumns(ddl string) (string, error) {
@@ -871,7 +885,7 @@ func (w *workload) analyze(ctx context.Context, b *bench.Bench) func() error {
 		switch w.driver {
 		case bench.DriverPostgres, bench.DriverYugabyte:
 			return b.Exec(ctx, "ANALYZE", nil)
-		case bench.DriverCRDB:
+		case bench.DriverCRDB, bench.DriverTrino:
 			// CockroachDB rejects a bare ANALYZE and takes one table at a time. TPC-DS is
 			// otherwise unsupported there — its rollup queries are unimplemented (CRDB
 			// issue #46280) — but this keeps the step honest if someone tries.
@@ -887,7 +901,7 @@ func (w *workload) analyze(ctx context.Context, b *bench.Bench) func() error {
 				}
 			}
 		case bench.DriverPicodata, bench.DriverYDB, bench.DriverNoop, bench.DriverCSV,
-			bench.DriverS3, bench.DriverRecording, bench.DriverTrino, bench.DriverImpala:
+			bench.DriverS3, bench.DriverRecording, bench.DriverImpala:
 			// no ANALYZE; planner runs on index stats from create_indexes.
 		}
 

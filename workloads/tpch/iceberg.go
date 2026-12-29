@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"regexp"
-	"strconv"
 	"strings"
 
 	"github.com/apache/iceberg-go/catalog"
@@ -245,7 +244,7 @@ func (i *icebergBenchmark) checkTrinoSchema(ctx context.Context, b *bench.Bench)
 
 	if i.loader.reset {
 		return i.checkResetTarget(ctx, func(name string, tbl *table.Table) error {
-			return checkTrinoMetadata(ctx, b, name, tbl.MetadataLocation())
+			return icebergs3.CheckTrinoMetadata(ctx, b, name, tbl.MetadataLocation())
 		})
 	}
 
@@ -295,22 +294,6 @@ func (i *icebergBenchmark) checkResetTarget(ctx context.Context, check func(stri
 	return nil
 }
 
-// A schema change can replace the metadata file without changing the snapshot.
-func checkTrinoMetadata(ctx context.Context, b *bench.Bench, name, expected string) error {
-	query := `SELECT file FROM "` + name + `$metadata_log_entries" ORDER BY "timestamp" DESC, file DESC LIMIT 1`
-
-	file, err := b.QueryValue[string](ctx, query, nil)
-	if err != nil {
-		return err
-	}
-
-	if file == "" || file != expected {
-		return inputModeError("Trino metadata differs from the REST catalog for " + name)
-	}
-
-	return nil
-}
-
 func (i *icebergBenchmark) checkTrino(ctx context.Context, b *bench.Bench) error {
 	if i.skipVerification {
 		if err := i.bindTrustedTables(ctx, b); err != nil {
@@ -318,7 +301,7 @@ func (i *icebergBenchmark) checkTrino(ctx context.Context, b *bench.Bench) error
 		}
 
 		for _, stat := range i.loader.report.Tables {
-			if err := checkTrinoMetadata(ctx, b, stat.Name, stat.metadataLocation); err != nil {
+			if err := icebergs3.CheckTrinoMetadata(ctx, b, stat.Name, stat.metadataLocation); err != nil {
 				return err
 			}
 		}
@@ -349,7 +332,7 @@ func (i *icebergBenchmark) checkTrino(ctx context.Context, b *bench.Bench) error
 			return inputModeError("Trino snapshot differs from the load for " + stat.Name)
 		}
 
-		if err := checkTrinoMetadata(ctx, b, stat.Name, stat.metadataLocation); err != nil {
+		if err := icebergs3.CheckTrinoMetadata(ctx, b, stat.Name, stat.metadataLocation); err != nil {
 			return err
 		}
 	}
@@ -431,7 +414,7 @@ func (i *icebergBenchmark) provision(ctx context.Context, b *bench.Bench, schema
 		}
 
 		location := i.loader.config().TableLocation(stat.Name)
-		if err := verifyImpalaSource(ctx, session, source, location, snapshot); err != nil {
+		if err := icebergs3.VerifyImpalaSource(ctx, session, source, location, snapshot); err != nil {
 			return err
 		}
 
@@ -508,48 +491,12 @@ func (i *icebergBenchmark) checkImpalaSource(
 		return err
 	}
 
-	if err := verifyImpalaSource(ctx, session, source, tbl.Location(), snapshot.SnapshotID); err != nil {
+	if err := icebergs3.VerifyImpalaSource(ctx, session, source, tbl.Location(), snapshot.SnapshotID); err != nil {
 		return err
 	}
 
 	// Do not retain the old registration across replacement of the REST table.
 	return session.Exec(ctx, "DROP TABLE "+source, nil)
-}
-
-func verifyImpalaSource(
-	ctx context.Context, session *bench.Session, source, expectedLocation string, snapshotID int64,
-) error {
-	rows, err := session.RawRows(ctx, "DESCRIBE FORMATTED "+source, nil)
-	if err != nil {
-		return err
-	}
-
-	var location string
-
-	for _, row := range rows {
-		if len(row) >= 2 && strings.TrimSpace(fmt.Sprint(row[0])) == "Location:" {
-			location = strings.TrimSpace(fmt.Sprint(row[1]))
-
-			break
-		}
-	}
-
-	if location == "" || strings.TrimRight(location, "/") != strings.TrimRight(expectedLocation, "/") {
-		return inputModeError("Impala location differs from REST for " + source)
-	}
-
-	// Time travel alone would also accept a fork that retained the old snapshot.
-	history, err := session.RawRows(ctx, "DESCRIBE HISTORY "+source, nil)
-	if err != nil {
-		return err
-	}
-
-	if len(history) == 0 || len(history[len(history)-1]) < 2 ||
-		fmt.Sprint(history[len(history)-1][1]) != strconv.FormatInt(snapshotID, 10) {
-		return inputModeError("Impala current snapshot differs from REST for " + source)
-	}
-
-	return nil
 }
 
 // Keep the unique name even if the server commits CREATE but the reply is lost.
