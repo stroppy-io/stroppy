@@ -260,6 +260,36 @@ func TestEngineFailedDeleteReportsCommittedRows(t *testing.T) {
 	require.Zero(t, work.benchmark.NextSet)
 }
 
+func TestScoredTrinoCountsTransformedReturns(t *testing.T) {
+	const query = "SELECT id FROM staged_returns WHERE valid"
+
+	for _, selected := range []int64{0, 11} {
+		recorder := &record.Recorder{}
+		recorder.Reply("SELECT COUNT(*) FROM ("+query+") affected", record.Response{Rows: [][]any{{selected}}})
+
+		w := &workload{driver: bench.DriverTrino, loadReport: "load.json"}
+
+		var committed int64
+
+		test := bench.Test{Name: "filtered-returns", Define: func(d *bench.Def) error {
+			d.Execution.Step("insert", func(ctx context.Context, b *bench.Bench) error {
+				var err error
+
+				committed, err = w.insertStagedChunk(ctx, b, "catalog_returns", query, 26)
+
+				return err
+			})
+
+			return d.Execution.Err()
+		}}
+		_, err := testkit.Record(t.Context(), test, recorder, bench.RunOptions{})
+		require.NoError(t, err)
+		require.Equal(t, selected, committed)
+		require.Len(t, recorder.Operations(), 2)
+		require.Equal(t, "INSERT INTO catalog_returns "+query, recorder.Operations()[1].SQL)
+	}
+}
+
 func TestEngineScannerContinuesAcrossChunks(t *testing.T) {
 	recorder := &record.Recorder{}
 	test := bench.Test{Name: "chunks", Define: func(d *bench.Def) error {
