@@ -30,8 +30,15 @@ func TestBaselinePrimaryKey(t *testing.T) {
 			require.NoError(t, json.Unmarshal(data, &run))
 			require.Equal(t, report.StatusCompleted, run.Status)
 			require.Zero(t, run.Errors.TerminalErrors)
+			require.NotNil(t, run.Metrics["insert_rows_total"].Total)
+			require.InDelta(t, 100, *run.Metrics["insert_rows_total"].Total, 0)
 			require.NotNil(t, run.Metrics["successful_transactions_total"].Total)
 			require.InDelta(t, 5, *run.Metrics["successful_transactions_total"].Total, 0)
+			queries := run.Metrics["tx_queries_per_tx"]
+			require.NotNil(t, queries.Count)
+			require.Equal(t, uint64(5), *queries.Count)
+			require.NotNil(t, queries.Sum)
+			require.InDelta(t, 20, *queries.Sum, 0)
 			var completed []string
 			for _, step := range run.Steps {
 				if step.Status == "completed" {
