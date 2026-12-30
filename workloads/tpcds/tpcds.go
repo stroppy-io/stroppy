@@ -746,15 +746,7 @@ func (w *workload) streamQueries(stream int) ([]namedQuery, error) {
 		dialect = "mariadb"
 	}
 
-	queries, err := generateStream(dialect, w.scaleFactor, w.seed, stream)
-	if w.driver == bench.DriverYDB && !w.ydbColumn {
-		// The legacy row-table planner rejects CTEs and aggregate ordering.
-		for i := range queries {
-			queries[i].sql = `PRAGMA YqlSelect="force";` + "\n" + queries[i].sql
-		}
-	}
-
-	return queries, err
+	return generateStream(dialect, w.scaleFactor, w.seed, stream)
 }
 
 // dsqgenDialect maps a driver kind to the dialect name dsqgen knows. The borrowed
