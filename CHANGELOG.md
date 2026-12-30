@@ -10,6 +10,10 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 
 ## [Unreleased]
 
+### Fixed
+
+- `stroppy run baseline` now creates a valid probe table and can repeat inserts on Picodata and YDB.
+
 ## [6.9.0] - 2026-12-29
 
 ### Added

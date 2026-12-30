@@ -8,6 +8,7 @@ package baseline
 import (
 	"context"
 	"runtime"
+	"sync/atomic"
 	"time"
 
 	"github.com/stroppy-io/stroppy/v6/pkg/bench"
@@ -28,6 +29,8 @@ const (
 )
 
 type workload struct {
+	driver      bench.DriverTypeName
+	probeID     atomic.Int64
 	iso         bench.TxIsolationName
 	rows        int64
 	loadWorkers int
@@ -53,7 +56,8 @@ func define(d *bench.Def) error {
 	)
 	iso, _ := d.Param.String("tx-isolation", "", "Transaction isolation override.")
 	db := d.Drivers.Declare("default", bench.DriverConfig{})
-	w.iso = db.ResolveIsolation(bench.TxIsolationName(iso), resolveIsolation(db.Kind(), ""))
+	w.driver = db.Kind()
+	w.iso = db.ResolveIsolation(bench.TxIsolationName(iso), resolveIsolation(w.driver, ""))
 	g := d.Execution.Graph("baseline")
 	drop := g.Node("drop_schema", w.drop)
 	create := g.Node("create_schema", w.create).After(drop)
@@ -69,11 +73,18 @@ func (w *workload) drop(ctx context.Context, b *bench.Bench) error {
 }
 
 func (w *workload) create(ctx context.Context, b *bench.Bench) error {
-	return b.Exec(
-		ctx,
-		"CREATE TABLE "+probeTable+" (id BIGINT, v BIGINT, filler TEXT)",
-		nil,
-	)
+	var columns string
+
+	switch w.driver {
+	case bench.DriverPicodata:
+		columns = "id BIGINT NOT NULL, v BIGINT, filler TEXT, PRIMARY KEY (id)"
+	case bench.DriverYDB:
+		columns = "id Int64 NOT NULL, v Int64, filler Utf8, PRIMARY KEY (id)"
+	default:
+		columns = "id BIGINT, v BIGINT, filler TEXT"
+	}
+
+	return b.Exec(ctx, "CREATE TABLE "+probeTable+" ("+columns+")", nil)
 }
 
 func (w *workload) load(ctx context.Context, b *bench.Bench) error {
@@ -102,14 +113,19 @@ func (w *workload) transaction(ctx context.Context, tx *bench.Tx) error {
 		"UPDATE " + probeTable + " SET v = v + 1 WHERE id = 1",
 		"UPDATE " + probeTable + " SET v = v + 2 WHERE id = 2",
 		"UPDATE " + probeTable + " SET filler = 'probe' WHERE id = 3",
-		"INSERT INTO " + probeTable + " (id, v, filler) VALUES (0, 0, 'probe')",
 	} {
 		if err := tx.Exec(ctx, sql, nil); err != nil {
 			return err
 		}
 	}
 
-	return nil
+	const insert = "INSERT INTO " + probeTable + " (id, v, filler) VALUES "
+	if w.driver == bench.DriverPicodata || w.driver == bench.DriverYDB {
+		// Loaded IDs are positive; probe IDs must be unique across workers.
+		return tx.Exec(ctx, insert+"(:id, 0, 'probe')", map[string]any{"id": w.probeID.Add(-1)})
+	}
+
+	return tx.Exec(ctx, insert+"(0, 0, 'probe')", nil)
 }
 
 func resolveIsolation(dt bench.DriverTypeName, override bench.TxIsolationName) bench.TxIsolationName {
