@@ -105,7 +105,7 @@ func TestYDBTransformRewritesQuery49OrderBy(t *testing.T) {
 
 func TestYDBTransformConvertsStddevNaNToNull(t *testing.T) {
 	got := ydbTransform("query17", `select stddev_samp(ss_quantity)/avg(ss_quantity) from store_sales`)
-	if !strings.Contains(got, "Math::IsNaN(stddev_samp(ss_quantity))") ||
+	if !strings.Contains(got, "count(ss_quantity) < 2") ||
 		!strings.Contains(got, "then null else stddev_samp(ss_quantity)") {
 		t.Fatalf("stddev_samp NaN guard missing:\n%s", got)
 	}
@@ -205,6 +205,40 @@ func TestYDBQualificationSQLKeepsPragmas(t *testing.T) {
 	if strings.Contains(out, "Regenerate with make gen-tpcds-qualification") ||
 		!strings.Contains(out, "workloads/tpcds/ydb.sql is maintained separately") {
 		t.Fatalf("YDB qualification header claims unsupported regeneration:\n%s", out[:300])
+	}
+}
+
+func TestYDBGroupedProjections(t *testing.T) {
+	res, err := Generate(YDB, 10, 19620718, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]string{
+		"query8":  {"select Unicode::Substring(ca_zip", "from (select ca_zip,count(*) cnt", "group by ca_zip"},
+		"query23": {"Unicode::Substring(i_item_desc", "group by item_prefix,i_item_sk,d_date"},
+		"query62": {"Unicode::Substring(w_warehouse_name", "group by warehouse_prefix", "order by warehouse_prefix"},
+		"query85": {"Unicode::Substring(r_reason_desc", "group by r_reason_desc, reason_prefix", "order by reason_prefix"},
+		"query99": {"Unicode::Substring(w_warehouse_name", "group by warehouse_prefix", "order by warehouse_prefix"},
+		"query36": {"group by rollup(i_category,i_class)", "case when lochierarchy = 0 then i_category"},
+		"query70": {"group by rollup(s_state,s_county)", "case when lochierarchy = 0 then s_state"},
+		"query86": {"group by rollup(i_category,i_class)", "case when lochierarchy = 0 then i_category"},
+	}
+	for _, q := range res.Queries {
+		for _, statement := range SplitStatements(q.SQL) {
+			if !strings.HasPrefix(statement, `PRAGMA YqlSelect="force";`) {
+				t.Fatalf("%s missing YqlSelect", q.Name)
+			}
+			sql := strings.Join(strings.Fields(statement), " ")
+			for _, fragment := range want[q.Name] {
+				if !strings.Contains(sql, fragment) {
+					t.Errorf("%s missing %q", q.Name, fragment)
+				}
+			}
+		}
+		delete(want, q.Name)
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing queries: %v", want)
 	}
 }
 

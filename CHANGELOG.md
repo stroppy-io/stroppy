@@ -10,6 +10,10 @@ Group lines under `Added` / `Changed` / `Fixed` / `Removed`. Append a PR link
 
 ## [Unreleased]
 
+### Fixed
+
+- Generated TPC-DS queries now run on YDB 26.3 row and column tables without failing on aggregate ordering, grouping or common table expressions. ([#348](https://github.com/stroppy-io/stroppy/pull/348))
+
 ## [6.9.0] - 2026-12-29
 
 ### Added

@@ -48,7 +48,11 @@ func ydbTransform(query, sql string) string {
 	return strings.Join(out, ";\n")
 }
 
-const ydbPragmas = "PRAGMA AnsiImplicitCrossJoin;\nPRAGMA YqlSelectAllowUnnamedGroupByExpr;"
+// YDB 26.3 can select the legacy planner for either storage mode. It rejects
+// CTEs and aggregate ordering, so pin the planner on every generated statement.
+const ydbPragmas = `PRAGMA YqlSelect="force";
+PRAGMA AnsiImplicitCrossJoin;
+PRAGMA YqlSelectAllowUnnamedGroupByExpr;`
 
 func ydbRewriteStatement(query, stmt string) string {
 	stmt = ydbCollateRe.ReplaceAllString(stmt, "")
@@ -60,6 +64,7 @@ func ydbRewriteStatement(query, stmt string) string {
 	stmt = ydbIntCastRe.ReplaceAllString(stmt, "as Int64")
 	stmt = rewriteFunctionCalls(stmt, "round", ydbRoundArgs)
 	stmt = rewriteFunctionCalls(stmt, "upper", ydbUpperArgs)
+	stmt = ydbGroupedProjections(query, stmt)
 	stmt = rewriteFunctionCalls(stmt, "substr", ydbSubstrArgs)
 	stmt = rewriteFunctionCalls(stmt, "stddev_samp", ydbStddevSampArgs)
 	switch query {
@@ -306,12 +311,39 @@ func ydbRoundArgs(args []string) string {
 	return fmt.Sprintf("Math::Round(%s, -(%s))", value, precision)
 }
 
+// YqlSelect in 26.3 cannot hash Unicode UDFs in grouped projections. Compute
+// prefixes outside the grouping level, keeping the full ZIP and reason keys
+// where the template groups by more than the displayed prefix.
+func ydbGroupedProjections(query, stmt string) string {
+	switch query {
+	case "query8":
+		return strings.Replace(stmt, "select ca_zip\n      from (select substr(ca_zip,1,5) ca_zip,count(*) cnt",
+			"select substr(ca_zip,1,5) ca_zip\n      from (select ca_zip,count(*) cnt", 1)
+	case "query23":
+		stmt = strings.ReplaceAll(stmt, "substr(i_item_desc,1,30)", "item_prefix")
+		return strings.Replace(stmt, ",item\n", ",(select i_item_sk, substr(i_item_desc,1,30) as item_prefix from item) i\n", 1)
+	case "query62", "query99":
+		stmt = strings.ReplaceAll(stmt, "substr(w_warehouse_name,1,20)", "warehouse_prefix")
+		return strings.Replace(stmt, ",warehouse\n",
+			",(select w_warehouse_sk, substr(w_warehouse_name,1,20) as warehouse_prefix from warehouse) w\n", 1)
+	case "query85":
+		stmt = strings.ReplaceAll(stmt, "substr(r_reason_desc,1,20)", "reason_prefix")
+		stmt = strings.Replace(stmt, "date_dim, reason",
+			"date_dim, (select r_reason_sk, r_reason_desc, substr(r_reason_desc,1,20) as reason_prefix from reason) r", 1)
+		return strings.Replace(stmt, "group by r_reason_desc", "group by r_reason_desc, reason_prefix", 1)
+	default:
+		return wrapGroupingOrder(query, stmt)
+	}
+}
+
 func ydbStddevSampArgs(args []string) string {
 	if len(args) != 1 {
 		return "stddev_samp(" + strings.Join(args, ", ") + ")"
 	}
 	arg := strings.TrimSpace(args[0])
-	return fmt.Sprintf("(case when Math::IsNaN(stddev_samp(%s)) then null else stddev_samp(%s) end)", arg, arg)
+	// Avoid Math::IsNaN in the grouped SELECT. The sample deviation is
+	// undefined for fewer than two non-null observations.
+	return fmt.Sprintf("(case when count(%s) < 2 then null else stddev_samp(%s) end)", arg, arg)
 }
 
 func ydbUpperArgs(args []string) string {
